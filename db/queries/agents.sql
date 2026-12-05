@@ -34,11 +34,11 @@ select * from rules where agent_id = $1;
 select r.* from rules r join agents a on a.id = r.agent_id where a.owner_id = $1;
 
 -- name: ListAllowedSellers :many
-select host from allowed_sellers where agent_id = $1 order by host;
+select host from allowed_sellers where agent_id = $1 order by host collate "C";
 
 -- name: ListAllowedSellersForOwner :many
 select s.agent_id, s.host from allowed_sellers s join agents a on a.id = s.agent_id
-where a.owner_id = $1 order by s.host;
+where a.owner_id = $1 order by s.host collate "C";
 
 -- name: UpdateRules :one
 update rules set per_purchase_micro = $2, daily_micro = $3, any_seller = $4, blocked_categories = $5, version = version + 1

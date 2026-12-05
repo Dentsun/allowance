@@ -577,3 +577,49 @@ func TestStoredReplies_AreSealed(t *testing.T) {
 		t.Errorf("%d stored replies are plain text", n)
 	}
 }
+
+// Go sorts bytewise and en_US.utf8 ignores punctuation first, so these two hosts order differently in each.
+func TestAgentSellers_SameOrderEverywhere(t *testing.T) {
+	e := newEnv(t)
+	_, token := e.signUp("a@example.com")
+	body := `{"name":"Scout","rules":{"per_purchase":"1","daily":"5","allowed_sellers":["ab.test","a-c.test"]}}`
+	rec, a := e.createAgent(token, "k1", body)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	want := strings.Join(a.Rules.AllowedSellers, ",")
+	path := "/v1/agents/" + a.Id.String()
+	var one api.Agent
+	decode(t, e.call(http.MethodGet, path, token, "", ""), &one)
+	var list []api.Agent
+	decode(t, e.call(http.MethodGet, "/v1/agents", token, "", ""), &list)
+	if got := strings.Join(one.Rules.AllowedSellers, ","); got != want {
+		t.Errorf("GET agent sellers = %s, create reply = %s", got, want)
+	}
+	if got := strings.Join(list[0].Rules.AllowedSellers, ","); got != want {
+		t.Errorf("list sellers = %s, create reply = %s", got, want)
+	}
+	patched := e.call(http.MethodPatch, path, token, "p1", `{"rules":{"allowed_sellers":["ab.test","a-c.test"]}}`)
+	var got api.Agent
+	decode(t, patched, &got)
+	if patched.Code != 200 || got.Rules.Version != 1 {
+		t.Errorf("an identical seller list must not bump the version: %d %s", patched.Code, patched.Body)
+	}
+}
+
+func TestKeyBearingReplies_AreNotCacheable(t *testing.T) {
+	e := newEnv(t)
+	_, token := e.signUp("a@example.com")
+	created, a := e.createAgent(token, "c1", createBody)
+	replayed, _ := e.createAgent(token, "c1", createBody)
+	path := "/v1/agents/" + a.Id.String() + "/key"
+	rotated := e.call(http.MethodPost, path, token, "r1", "")
+	rotatedAgain := e.call(http.MethodPost, path, token, "r1", "")
+	for name, rec := range map[string]*httptest.ResponseRecorder{
+		"create": created, "create replay": replayed, "rotate": rotated, "rotate replay": rotatedAgain,
+	} {
+		if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+			t.Errorf("%s: Cache-Control = %q, want no-store", name, got)
+		}
+	}
+}

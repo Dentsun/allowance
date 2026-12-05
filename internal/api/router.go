@@ -43,7 +43,7 @@ func NewRouter(d Deps) http.Handler {
 	// A group, not ChiServerOptions.Middlewares: the generated wrapper binds parameters before those run,
 	// so a missing header would answer 400 where an unauthenticated caller must get 401.
 	r.Group(func(v1 chi.Router) {
-		v1.Use(limitBody, guard(d.Tokens), scope(d.Pool), idempotency(d.Pool, d.FingerprintKey, d.Replies))
+		v1.Use(noStore, limitBody, guard(d.Tokens), scope(d.Pool), idempotency(d.Pool, d.FingerprintKey, d.Replies))
 		HandlerWithOptions(srv, ChiServerOptions{
 			BaseRouter: v1,
 			ErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, _ error) {
@@ -52,6 +52,14 @@ func NewRouter(d Deps) http.Handler {
 		})
 	})
 	return r
+}
+
+// noStore keeps proxies from caching /v1 replies, some of which carry a live agent key.
+func noStore(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		next.ServeHTTP(w, r)
+	})
 }
 
 func limitBody(next http.Handler) http.Handler {

@@ -227,7 +227,7 @@ func (q *Queries) ListAgentsForOwner(ctx context.Context, ownerID uuid.UUID) ([]
 }
 
 const listAllowedSellers = `-- name: ListAllowedSellers :many
-select host from allowed_sellers where agent_id = $1 order by host
+select host from allowed_sellers where agent_id = $1 order by host collate "C"
 `
 
 func (q *Queries) ListAllowedSellers(ctx context.Context, agentID uuid.UUID) ([]string, error) {
@@ -252,7 +252,7 @@ func (q *Queries) ListAllowedSellers(ctx context.Context, agentID uuid.UUID) ([]
 
 const listAllowedSellersForOwner = `-- name: ListAllowedSellersForOwner :many
 select s.agent_id, s.host from allowed_sellers s join agents a on a.id = s.agent_id
-where a.owner_id = $1 order by s.host
+where a.owner_id = $1 order by s.host collate "C"
 `
 
 type ListAllowedSellersForOwnerRow struct {
