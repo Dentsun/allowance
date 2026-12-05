@@ -5,7 +5,9 @@ package devchain
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math/big"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
@@ -22,8 +24,13 @@ const (
 
 var mintSelector = crypto.Keccak256([]byte("mint(address,uint256)"))[:4]
 
-// Mint creates micros of the token at to. Anvil mines the transaction before it answers, so the balance is
-// readable as soon as Mint returns.
+const (
+	receiptPolls = 20
+	receiptEvery = 100 * time.Millisecond
+)
+
+// Mint creates micros of the token at to. It returns once the transaction is mined with status 1, so the balance is
+// readable as soon as it returns. The node's own error text is kept: on a local dev chain it holds no secret.
 func Mint(ctx context.Context, rpcURL, token, to string, micros int64) error {
 	if !common.IsHexAddress(token) || !common.IsHexAddress(to) || micros < 1 {
 		return errors.New("devchain: mint needs a token address, a recipient address and a positive amount")
@@ -41,7 +48,28 @@ func Mint(ctx context.Context, rpcURL, token, to string, micros int64) error {
 	var hash common.Hash
 	tx := map[string]any{"from": accounts[0].Hex(), "to": common.HexToAddress(token).Hex(), "data": hexutil.Bytes(data)}
 	if err := node.CallContext(ctx, &hash, "eth_sendTransaction", tx); err != nil {
-		return errors.New("devchain: the node refused the mint")
+		return fmt.Errorf("devchain: the node refused the mint: %w", err)
 	}
-	return nil
+	return waitMined(ctx, node, hash)
+}
+
+func waitMined(ctx context.Context, node *rpc.Client, hash common.Hash) error {
+	for range receiptPolls {
+		var receipt *struct{ Status hexutil.Uint64 }
+		if err := node.CallContext(ctx, &receipt, "eth_getTransactionReceipt", hash); err != nil {
+			return fmt.Errorf("devchain: read the mint receipt: %w", err)
+		}
+		if receipt != nil {
+			if receipt.Status != 1 {
+				return errors.New("devchain: the mint transaction reverted")
+			}
+			return nil
+		}
+		select {
+		case <-time.After(receiptEvery):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return errors.New("devchain: the mint transaction was not mined in time")
 }

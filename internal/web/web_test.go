@@ -29,6 +29,7 @@ type fakeAPI struct {
 	mu     sync.Mutex
 	keys   []string // Idempotency-Key of each mutating call
 	bearer string   // Authorization of the last agents read
+	origin string   // RemoteAddr and Host of the last agents read
 }
 
 func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -60,7 +61,7 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"token": tok, "expires_at": exp})
 	case "GET /v1/agents":
 		f.mu.Lock()
-		f.bearer = r.Header.Get("Authorization")
+		f.bearer, f.origin = r.Header.Get("Authorization"), r.RemoteAddr+" "+r.Host
 		f.mu.Unlock()
 		if _, err := f.tokens.Verify(strings.TrimPrefix(f.bearer, "Bearer ")); err != nil {
 			fail(http.StatusUnauthorized, "unauthorized")
@@ -302,5 +303,33 @@ func TestStaticAndFallthrough(t *testing.T) {
 	}
 	if rec := g.do(http.MethodGet, "/v1/agents", nil, nil); rec.Code != http.StatusUnauthorized {
 		t.Errorf("/v1 should reach the API (the fake answers 401 without a token): %d", rec.Code)
+	}
+}
+
+func TestAgents_ASessionKeptAliveStillEndsAtTheCap(t *testing.T) {
+	g := newRig(t)
+	c := g.login(t)
+	for elapsed := time.Duration(0); elapsed+10*time.Minute < owners.MaxSession; elapsed += 10 * time.Minute {
+		g.clk.Advance(10 * time.Minute)
+		rec := g.do(http.MethodGet, "/agents", nil, c)
+		if c = sessionCookie(t, rec); rec.Code != http.StatusOK || c == nil {
+			t.Fatalf("after %s: %d, cookie %v", elapsed+10*time.Minute, rec.Code, c)
+		}
+	}
+	g.clk.Advance(owners.MaxSession - g.clk.Now().Sub(time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)))
+	if rec := g.do(http.MethodGet, "/agents", nil, c); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/login" {
+		t.Errorf("at the cap: %d %q, want a redirect to /login", rec.Code, rec.Header().Get("Location"))
+	}
+}
+
+func TestAgents_TheAPISeesTheBrowsersAddressAndHost(t *testing.T) {
+	g := newRig(t)
+	c := g.login(t)
+	req := httptest.NewRequest(http.MethodGet, "/agents", nil)
+	req.RemoteAddr, req.Host = "203.0.113.7:5555", "gateway.test"
+	req.AddCookie(c)
+	g.h.ServeHTTP(httptest.NewRecorder(), req)
+	if g.api.origin != "203.0.113.7:5555 gateway.test" {
+		t.Errorf("the API saw %q", g.api.origin)
 	}
 }

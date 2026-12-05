@@ -20,6 +20,8 @@ import (
 // callTimeout is longer than the pay flow's 75-second wait, so a slow payment is the gateway's answer, not ours.
 const callTimeout = 150 * time.Second
 
+const unpauseTimeout = 30 * time.Second
+
 // Runner runs scenarios against one gateway. It signs the owner up (or logs in), creates each scenario agent,
 // mints its funds, and then calls the gateway's MCP tools with the agent's own key.
 type Runner struct {
@@ -45,18 +47,20 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 // match and always resumes any service it paused.
 func (r Runner) Run(ctx context.Context, sc *Scenario) (err error) {
 	sessions, err := r.provision(ctx, sc)
-	if err != nil {
-		return err
-	}
 	defer func() {
 		for _, s := range sessions {
 			_ = s.Close()
 		}
 	}()
+	if err != nil {
+		return err
+	}
 	paused := map[string]bool{}
 	defer func() {
+		uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unpauseTimeout) // a hung docker call must not hang a Ctrl-C
+		defer cancel()
 		for service := range paused {
-			if uerr := r.Faults.Unpause(context.WithoutCancel(ctx), service); uerr != nil {
+			if uerr := r.Faults.Unpause(uctx, service); uerr != nil {
 				err = errors.Join(err, uerr)
 			}
 		}
@@ -82,6 +86,7 @@ func (s Step) describe() string {
 	return fmt.Sprintf("%s %v", s.Tool, s.Args["request_id"])
 }
 
+// provision returns the sessions it opened even when it fails, so the caller can close them.
 func (r Runner) provision(ctx context.Context, sc *Scenario) (map[string]*sdk.ClientSession, error) {
 	owner := ownerclient.New(r.Gateway)
 	if err := owner.SignUp(ctx, r.OwnerEmail, r.OwnerPassword); err != nil && !ownerclient.IsStatus(err, http.StatusConflict) {
@@ -94,14 +99,14 @@ func (r Runner) provision(ctx context.Context, sc *Scenario) (map[string]*sdk.Cl
 	for _, a := range sc.Agents {
 		key, err := r.createAgent(ctx, owner, sc.Name, a)
 		if err != nil {
-			return nil, fmt.Errorf("agent %s: %w", a.ID, err)
+			return sessions, fmt.Errorf("agent %s: %w", a.ID, err)
 		}
 		transport := &sdk.StreamableClientTransport{
 			Endpoint: r.Gateway + "/mcp", HTTPClient: &http.Client{Transport: bearer{key}, Timeout: callTimeout}, DisableStandaloneSSE: true,
 		}
 		s, err := sdk.NewClient(&sdk.Implementation{Name: "allowance-runner", Version: "v0"}, nil).Connect(ctx, transport, nil)
 		if err != nil {
-			return nil, fmt.Errorf("agent %s: connect to /mcp: %w", a.ID, err)
+			return sessions, fmt.Errorf("agent %s: connect to /mcp: %w", a.ID, err)
 		}
 		sessions[a.ID] = s
 	}

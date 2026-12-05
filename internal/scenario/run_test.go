@@ -35,11 +35,19 @@ type fakeGateway struct {
 	minted   int
 	payAuth  []string
 	payCalls atomic.Int32
+	// failCreateAt makes the nth agent creation answer 500; 0 means never.
+	failCreateAt int
+	// stateful makes /mcp hand out sessions, so closing one shows up as a DELETE.
+	stateful bool
+	deletes  atomic.Int32
 }
 
-func newFakeGateway(t *testing.T) *fakeGateway {
+func newFakeGateway(t *testing.T, opts ...func(*fakeGateway)) *fakeGateway {
 	t.Helper()
 	g := &fakeGateway{}
+	for _, o := range opts {
+		o(g)
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/owners", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusConflict)
@@ -55,6 +63,10 @@ func newFakeGateway(t *testing.T) *fakeGateway {
 		g.created = append(g.created, in.Name)
 		n := len(g.created)
 		g.mu.Unlock()
+		if n == g.failCreateAt {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 		w.WriteHeader(http.StatusCreated)
 		_, _ = fmt.Fprintf(w, `{"id":"0190a000-0000-7000-8000-00000000000%d","key":"alw_key%d","wallet_address":"0x70997970C51812dc3A010C7d01b50e0d17dc79C8"}`, n, n)
 	})
@@ -79,6 +91,8 @@ func newFakeGateway(t *testing.T) *fakeGateway {
 			g.mu.Lock()
 			g.minted++
 			g.mu.Unlock()
+		case "eth_getTransactionReceipt":
+			result = map[string]any{"status": "0x1"}
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
 	})
@@ -90,8 +104,11 @@ func newFakeGateway(t *testing.T) *fakeGateway {
 		}
 		return nil, payOut{Status: "approved", PaymentRef: "0xabc"}, nil
 	})
-	mcpHandler := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return server }, &sdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
+	mcpHandler := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return server }, &sdk.StreamableHTTPOptions{Stateless: !g.stateful, JSONResponse: true})
 	mux.Handle("/mcp", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			g.deletes.Add(1)
+		}
 		g.mu.Lock()
 		g.payAuth = append(g.payAuth, r.Header.Get("Authorization"))
 		g.mu.Unlock()
@@ -173,5 +190,35 @@ func TestRun_AMismatchNamesTheStepAndStops(t *testing.T) {
 	}
 	if got := g.payCalls.Load(); got != 1 {
 		t.Errorf("%d pay calls, want the run to stop after the first", got)
+	}
+}
+
+func TestRun_AFailedStepStillResumesThePausedService(t *testing.T) {
+	g := newFakeGateway(t)
+	sc, err := Parse([]byte(strings.Replace(runDoc, "request_id: declined}, expect: {status: declined", "request_id: declined}, expect: {status: approved", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	faults := &recordedFaults{}
+	err = runner(g, io.Discard, faults).Run(context.Background(), sc)
+	if err == nil || !strings.Contains(err.Error(), "step 4") {
+		t.Fatalf("error = %v, want one naming step 4", err)
+	}
+	if strings.Join(faults.calls, ",") != "pause anvil,unpause anvil" {
+		t.Errorf("faults = %v, want the pause followed by an unpause even though the step failed", faults.calls)
+	}
+}
+
+func TestRun_ProvisioningThatFailsPartwayClosesTheSessionsAlreadyOpen(t *testing.T) {
+	g := newFakeGateway(t, func(g *fakeGateway) { g.failCreateAt, g.stateful = 2, true })
+	sc, err := Parse([]byte(runDoc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runner(g, io.Discard, &recordedFaults{}).Run(context.Background(), sc); err == nil {
+		t.Fatal("run succeeded although the second agent could not be created")
+	}
+	if got := g.deletes.Load(); got != 1 {
+		t.Errorf("%d MCP sessions closed, want the first agent's 1", got)
 	}
 }

@@ -51,3 +51,33 @@ func TestSweepIdempotency_DropsOnlyRepliesPastTheRetentionWindow(t *testing.T) {
 		t.Errorf("kept %v, want edge and new", keys)
 	}
 }
+
+func TestRunIdempotencySweep_SweepsAtStartNotOnlyAfterTheFirstInterval(t *testing.T) {
+	pool := dbtest.New(t)
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	_, err := pool.Exec(context.Background(),
+		`insert into idempotency (owner_id, key, route, request_hash, status_code, response, created_at) values ($1, 'stale', 'POST /v1/agents', '\x00', 201, '\x00', $2)`,
+		uuid.New(), now.Add(-api.IdempotencyRetention-time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { api.RunIdempotencySweep(ctx, pool, clock.NewFake(now), time.Hour); close(done) }()
+	defer func() { cancel(); <-done }()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var n int
+		if err := pool.QueryRow(context.Background(), `select count(*) from idempotency`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the stale reply was still there 10 seconds after start, with a one-hour interval")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}

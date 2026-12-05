@@ -19,8 +19,15 @@ func SweepIdempotency(ctx context.Context, q db.DBTX, clk clock.Clock) (int64, e
 	return db.New(q).DeleteIdempotencyBefore(ctx, clk.Now().Add(-IdempotencyRetention))
 }
 
-// RunIdempotencySweep sweeps every `every` until ctx ends.
+// RunIdempotencySweep sweeps once at start, so a gateway restarted more often than `every` still sweeps, and then
+// every `every` until ctx ends.
 func RunIdempotencySweep(ctx context.Context, q db.DBTX, clk clock.Clock, every time.Duration) {
+	sweep := func() {
+		if _, err := SweepIdempotency(ctx, q, clk); err != nil && ctx.Err() == nil {
+			slog.ErrorContext(ctx, "idempotency sweep failed", "error", err)
+		}
+	}
+	sweep()
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
@@ -28,9 +35,7 @@ func RunIdempotencySweep(ctx context.Context, q db.DBTX, clk clock.Clock, every 
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			if _, err := SweepIdempotency(ctx, q, clk); err != nil && ctx.Err() == nil {
-				slog.ErrorContext(ctx, "idempotency sweep failed", "error", err)
-			}
+			sweep()
 		}
 	}
 }

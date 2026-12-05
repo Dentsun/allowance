@@ -116,6 +116,7 @@ func agentCommand(ctx context.Context, c *ownerclient.Client, verb string, args 
 		if err != nil {
 			return err
 		}
+		// shortcut: read-modify-write of the whole list, a concurrent rules edit is lost; upgrade when RulesPatch takes an expected version
 		sellers := append(append([]string{}, a.Rules.AllowedSellers...), args[1])
 		if a, err = c.PatchAgent(ctx, id, api.AgentUpdate{Rules: &api.RulesPatch{AllowedSellers: &sellers}}); err != nil {
 			return err

@@ -131,3 +131,49 @@ func TestWeb_TwentyConcurrentSubmitsOfOneFormCreateOneAgent(t *testing.T) {
 		t.Errorf("%d agents, want 1", n)
 	}
 }
+
+func signupForm(email string) url.Values {
+	return url.Values{"email": {email}, "password": {fakePassword}, "idem": {"signup-form-" + email}}
+}
+
+func signedIn(rec *httptest.ResponseRecorder) bool {
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == "allowance_session" && c.Value != "" {
+			return rec.Code == http.StatusSeeOther && rec.Header().Get("Location") == "/agents"
+		}
+	}
+	return false
+}
+
+func TestWeb_ASignupFormSubmittedTwiceCreatesOneOwnerAndSignsInBothTimes(t *testing.T) {
+	h, count := newSite(t, 4)
+	form := signupForm("twice-owner@example.com")
+	for i, rec := range []*httptest.ResponseRecorder{post(h, "/signup", form, nil), post(h, "/signup", form, nil)} {
+		if !signedIn(rec) {
+			t.Errorf("submit %d = %d %q, want 303 to /agents with a session cookie: %s", i+1, rec.Code, rec.Header().Get("Location"), rec.Body)
+		}
+	}
+	if n := count("owners"); n != 1 {
+		t.Errorf("%d owners, want 1", n)
+	}
+}
+
+func TestWeb_TwentyConcurrentSignupSubmitsCreateOneOwner(t *testing.T) {
+	h, count := newSite(t, 2)
+	form := signupForm("burst-owner@example.com")
+	recs := make([]*httptest.ResponseRecorder, 20)
+	var wg sync.WaitGroup
+	for i := range recs {
+		wg.Add(1)
+		go func() { defer wg.Done(); recs[i] = post(h, "/signup", form, nil) }()
+	}
+	wg.Wait()
+	for i, rec := range recs {
+		if !signedIn(rec) {
+			t.Errorf("submit %d = %d %q, want 303 to /agents with a session cookie: %s", i+1, rec.Code, rec.Header().Get("Location"), rec.Body)
+		}
+	}
+	if n := count("owners"); n != 1 {
+		t.Errorf("%d owners, want 1", n)
+	}
+}

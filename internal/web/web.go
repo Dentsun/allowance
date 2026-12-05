@@ -75,14 +75,19 @@ func render(w http.ResponseWriter, r *http.Request, c templ.Component) {
 	_ = c.Render(r.Context(), w) // a failed write means the browser left
 }
 
-// call runs one request through the API in process and returns its status and body. The Authorization header
-// is the session token as a bearer, exactly as an API client would send it.
+// call runs one request through the API in process and returns its status and body (500 if the request cannot be
+// built). The Authorization header is the session token as a bearer, exactly as an API client would send it. The
+// caller's address and host carry over so the API sees where the page request really came from.
 func (s *server) call(r *http.Request, method, path, token, idemKey string, body any) (int, []byte) {
 	var b strings.Builder
 	if body != nil {
 		_ = json.NewEncoder(&b).Encode(body) // the bodies here are plain structs and maps
 	}
-	req := httptest.NewRequestWithContext(r.Context(), method, path, strings.NewReader(b.String()))
+	req, err := http.NewRequestWithContext(r.Context(), method, path, strings.NewReader(b.String()))
+	if err != nil {
+		return http.StatusInternalServerError, nil
+	}
+	req.RemoteAddr, req.Host = r.RemoteAddr, r.Host
 	req.Header.Set("Content-Type", "application/json")
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -122,19 +127,17 @@ func writeSessionCookie(w http.ResponseWriter, r *http.Request, value string, ma
 }
 
 // session returns the token in the cookie when it is still valid, and sends a fresh cookie so an owner who keeps
-// using the pages stays signed in.
+// using the pages stays signed in, until owners.MaxSession after the log-in.
 func (s *server) session(w http.ResponseWriter, r *http.Request) (string, bool) {
 	c, err := r.Cookie(cookieName)
 	if err != nil {
 		return "", false
 	}
-	owner, err := s.tokens.Verify(c.Value)
+	fresh, _, err := s.tokens.Renew(c.Value)
 	if err != nil {
 		return "", false
 	}
-	if fresh, _, err := s.tokens.Issue(owner); err == nil {
-		s.setSession(w, r, fresh)
-	}
+	s.setSession(w, r, fresh)
 	return c.Value, true
 }
 

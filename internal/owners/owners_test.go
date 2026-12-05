@@ -232,3 +232,41 @@ func TestNormalizeDeliveryAddress(t *testing.T) {
 		}
 	}
 }
+
+func TestTokens_RenewKeepsTheLoginTimeAndStopsAfterTheCap(t *testing.T) {
+	clk := clock.NewFake(t0)
+	tok := newTokens(t, clk)
+	id := uuid.New()
+	token, _, err := tok.Issue(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for elapsed := time.Duration(0); elapsed+10*time.Minute < owners.MaxSession; elapsed += 10 * time.Minute {
+		clk.Advance(10 * time.Minute)
+		fresh, owner, err := tok.Renew(token)
+		if err != nil || owner != id {
+			t.Fatalf("renew after %s: %v, %v", elapsed+10*time.Minute, owner, err)
+		}
+		token = fresh
+	}
+	clk.Advance(owners.MaxSession - clk.Now().Sub(t0)) // exactly the cap since the login
+	if _, _, err := tok.Renew(token); err == nil {
+		t.Error("renewed a session that is as old as the cap")
+	}
+	if _, err := tok.Verify(token); err != nil {
+		t.Errorf("the last token still works for its own 15 minutes: %v", err)
+	}
+}
+
+func TestTokens_RenewRefusesAnExpiredOrForgedToken(t *testing.T) {
+	clk := clock.NewFake(t0)
+	tok := newTokens(t, clk)
+	token, _, _ := tok.Issue(uuid.New())
+	if _, _, err := tok.Renew("not-a-token"); err == nil {
+		t.Error("renewed garbage")
+	}
+	clk.Advance(owners.TokenLifetime)
+	if _, _, err := tok.Renew(token); err == nil {
+		t.Error("renewed an expired token")
+	}
+}
