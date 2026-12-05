@@ -12,10 +12,14 @@ import (
 
 const password = "s3cr3t-pw"
 
+// A fake key of the minimum length.
+const jwtKey = "unit-test-jwt-key-0123456789abcdef"
+
 func setEnv(t *testing.T, databaseURL, httpPort string) {
 	t.Helper()
 	t.Setenv("ALLOWANCE_DATABASE_URL", databaseURL)
 	t.Setenv("ALLOWANCE_HTTP_PORT", httpPort)
+	t.Setenv("ALLOWANCE_JWT_KEY", jwtKey)
 }
 
 func TestLoadDefaults(t *testing.T) {
@@ -103,6 +107,63 @@ func TestConfigNeverPrintsDatabasePassword(t *testing.T) {
 	for name, out := range outputs {
 		if strings.Contains(out, password) {
 			t.Errorf("%s leaks the password: %s", name, out)
+		}
+	}
+}
+
+func TestLoadReadsJWTKey(t *testing.T) {
+	setEnv(t, "", "")
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(cfg.JWTKey) != jwtKey {
+		t.Errorf("JWTKey = %q, want %q", cfg.JWTKey, jwtKey)
+	}
+}
+
+func TestLoadRequiresJWTKey(t *testing.T) {
+	setEnv(t, "", "")
+	t.Setenv("ALLOWANCE_JWT_KEY", "")
+	_, err := config.Load()
+	if err == nil {
+		t.Fatal("Load accepted a missing ALLOWANCE_JWT_KEY")
+	}
+	if !strings.Contains(err.Error(), "ALLOWANCE_JWT_KEY") {
+		t.Errorf("error does not name the variable: %v", err)
+	}
+}
+
+func TestLoadRejectsShortJWTKey(t *testing.T) {
+	short := "short-key-value-31-bytes-abcdefg"[:31]
+	setEnv(t, "", "")
+	t.Setenv("ALLOWANCE_JWT_KEY", short)
+	_, err := config.Load()
+	if err == nil {
+		t.Fatal("Load accepted a 31-byte key")
+	}
+	if !strings.Contains(err.Error(), "ALLOWANCE_JWT_KEY") || strings.Contains(err.Error(), short) {
+		t.Errorf("error must name the variable and not hold its value: %v", err)
+	}
+}
+
+func TestConfigNeverPrintsJWTKey(t *testing.T) {
+	setEnv(t, "", "")
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	outputs := map[string]string{}
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s"} {
+		outputs[verb] = fmt.Sprintf(verb, cfg)
+		outputs[verb+" pointer"] = fmt.Sprintf(verb, &cfg)
+	}
+	var buf bytes.Buffer
+	slog.New(slog.NewJSONHandler(&buf, nil)).Info("loaded", "config", cfg)
+	outputs["slog"] = buf.String()
+	for name, out := range outputs {
+		if strings.Contains(out, jwtKey) {
+			t.Errorf("%s leaks the JWT key: %s", name, out)
 		}
 	}
 }

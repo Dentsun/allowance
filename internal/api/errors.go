@@ -1,0 +1,48 @@
+package api
+
+import (
+	"log/slog"
+	"net/http"
+)
+
+// Error reasons. The message for each is a fixed sentence: never library, database or seller text.
+const (
+	reasonInvalidRequest      = "invalid_request"
+	reasonUnauthorized        = "unauthorized"
+	reasonInvalidCredentials  = "invalid_credentials" //nolint:gosec // a reason name, not a credential
+	reasonNotFound            = "not_found"
+	reasonMethodNotAllowed    = "method_not_allowed"
+	reasonEmailTaken          = "email_taken"
+	reasonIdempotencyConflict = "idempotency_conflict"
+	reasonRequestTooLarge     = "request_too_large"
+	reasonNotImplemented      = "not_implemented"
+	reasonInternalError       = "internal_error"
+)
+
+var messages = map[string]string{ //nolint:gosec // fixed sentences, not credentials
+	reasonInvalidRequest:      "The request is not valid.",
+	reasonUnauthorized:        "A valid bearer token is required.",
+	reasonInvalidCredentials:  "The email or password is wrong.",
+	reasonNotFound:            "Not found.",
+	reasonMethodNotAllowed:    "This method is not allowed on this path.",
+	reasonEmailTaken:          "An owner with this email already exists.",
+	reasonIdempotencyConflict: "This Idempotency-Key was already used for a different request.",
+	reasonRequestTooLarge:     "The request body is too large.",
+	reasonNotImplemented:      "Not built yet.",
+	reasonInternalError:       "Something went wrong on the server.",
+}
+
+func writeError(w http.ResponseWriter, status int, reason string) {
+	writeJSON(w, status, Error{Reason: reason, Message: messages[reason]})
+}
+
+func writeUnauthorized(w http.ResponseWriter) {
+	w.Header().Set("WWW-Authenticate", "Bearer")
+	writeError(w, http.StatusUnauthorized, reasonUnauthorized)
+}
+
+// writeInternal logs the cause (never a body, token or header) and answers a fixed 500.
+func writeInternal(w http.ResponseWriter, r *http.Request, what string, err error) {
+	slog.ErrorContext(r.Context(), what, "error", err)
+	writeError(w, http.StatusInternalServerError, reasonInternalError)
+}
