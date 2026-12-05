@@ -60,8 +60,7 @@ test-e2e: up
 	go test -tags e2e -count=1 ./test/e2e/...
 
 up:
-	$(COMPOSE) up -d --wait --build
-	@$(COMPOSE) logs --no-log-prefix --tail 1 token-deploy
+	@status=0; $(COMPOSE) up -d --wait --build || status=$$?; $(COMPOSE) logs --no-log-prefix --tail 1 token-deploy; exit $$status
 
 # -v removes the data volume, so the next `make up` starts with an empty database.
 down:
