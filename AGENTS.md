@@ -5,13 +5,13 @@ These rules apply to every change, by a person or an agent.
 1. The design spec is kept outside this repository (ADR 0002). The rules below, the ADRs and the component READMEs are its public record: if the code must differ from them, update them in the same pull request and say why.
 2. Regression rule: when you hit a bug, first write a test that fails because of it, then fix it, then keep the test. The pull request names that test.
 3. Never weaken, skip or delete a safety test (spending limits, one payment per request, secrets never reaching the model, tool-injection tests) to make a change pass.
-4. One build task per pull request. A task is done when its tests pass, lint and tests are green, and the component README is current.
+4. One build task per pull request. A task is done when `make lint`, `make test`, `make test-int` and `make test-e2e` pass locally and the component README is current. CI runs only on release pull requests into `main` (ADR 0006), so the local run is the check.
 5. Every new mutating endpoint and every pay tool ships with a duplicate-request test and a concurrent-request test.
 6. No new dependency or container without an ADR in `docs/adr/`.
 
 ## Safety properties
 
-Each holds at all times and has a test.
+Each holds at all times and has a test. [`docs/acceptance.md`](docs/acceptance.md) lists them with their `P` IDs, beside the acceptance scenarios (ADR 0005).
 
 - An agent can never spend past its per-purchase cap or its daily limit, however its payments interleave.
 - One payment request pays at most once, however often it is retried.
