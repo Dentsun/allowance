@@ -31,6 +31,19 @@ services:
       timeout: 3s
       retries: 15
 
+  # One-shot: deploys MockUSDC to Anvil, or skips when it is already there.
+  token-deploy:
+    build:
+      context: ../..
+      dockerfile: deploy/compose/contracts.Dockerfile
+      target: deploy
+    environment:
+      ETH_RPC_URL: http://anvil:8545
+    depends_on:
+      anvil:
+        condition: service_healthy
+    mem_limit: 512m
+
   gateway:
     build:
       context: ../..
@@ -42,6 +55,9 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      # Not a runtime need yet: with nothing depending on it, `up --wait` fails when a one-shot service exits.
+      token-deploy:
+        condition: service_completed_successfully
     mem_limit: 128m
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8081/readyz"]
