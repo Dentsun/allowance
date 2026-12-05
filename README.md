@@ -2,7 +2,7 @@
 
 A spending gateway for AI agents. An owner creates an agent, the agent gets its own USDC wallet, and the owner can connect a card issuer to give it a card as well. The agent pays through the gateway's MCP tools. The gateway enforces the owner's rules and keeps every key and card number away from the model.
 
-> Status: early. The design is written, the gateway migrates its own database, owners can sign up, log in and read or change their profile over a REST API, owners can create, change, freeze, rotate the key of and close agents (each with its own wallet key, stored encrypted), the rules and the check-and-reserve step that decides whether an agent may spend (the pay flow uses it), a wallet that reads its token balance and signs x402 payments, the pay flow (a payment is made at most once per request ID and a 30-second reconciler settles stuck ones; the MCP tool that exposes it is not built yet), the purchase read routes, a sample x402 seller, and a mock USDC token on the local chain. Testnet only, no real cards or money.
+> Status: early. The design is written, the gateway migrates its own database, owners can sign up, log in and read or change their profile over a REST API, owners can create, change, freeze, rotate the key of and close agents (each with its own wallet key, stored encrypted), the rules and the check-and-reserve step that decides whether an agent may spend (the pay flow uses it), a wallet that reads its token balance and signs x402 payments, the pay flow (a payment is made at most once per request ID and a 30-second reconciler settles stuck ones), the purchase read routes, an MCP endpoint for agents (`get_budget`, `pay_x402`, `list_purchases`), a sample x402 seller, and a mock USDC token on the local chain. Testnet only, no real cards or money.
 
 ## What it will do
 
@@ -58,6 +58,18 @@ At start the gateway applies its database migrations and exits if it cannot reac
 | `GET /v1/purchases/{id}` | Read one purchase with its status, reason, the rule and numbers that declined it, and the stored detail (never the signed payment) |
 
 Every route except sign-up and login needs `Authorization: Bearer <token>`. Every POST, PATCH and DELETE needs an `Idempotency-Key` header (1 to 255 visible ASCII characters, 0x21 to 0x7E, no spaces), except login. Sign-up keys share one namespace, so send a random key such as a UUID. Repeating a request with the same key and the same body returns the first reply, and the same key with a different body is `409 idempotency_conflict`. Errors look like `{"reason": "...", "message": "..."}`. One owner never sees another owner's agents or purchases: those IDs answer `404 not_found`.
+
+## The agent tools (MCP)
+
+Agents connect to `/mcp` over Streamable HTTP with their own key as the bearer token (`Authorization: Bearer alw_...`). It is not part of `/v1`: no owner token, no `Idempotency-Key`. A missing, unknown, rotated-away or closed-agent key is `401` before any MCP message is read; a frozen or expired agent still connects and is declined later with a reason. The server keeps no session, so a rotated key stops working on the next call.
+
+| Tool | Input | Returns |
+| --- | --- | --- |
+| `get_budget` | none | The wallet address, its available and reserved USDC, the rules (per-purchase cap, daily limit, spent today, allowed sellers, expiry, frozen) and `card` (`{"connected": false}` until an issuer is linked) |
+| `pay_x402` | `url`, `request_id`, optional `method` and `body` | `approved`, `declined` with a reason and a retry flag, `paid_no_delivery`, `expired`, `pending` or `free`; the seller's reply is in `seller_response`, cut at 32 KB. There is no amount, payee or address input |
+| `list_purchases` | optional `limit` (1 to 50, default 20) | The agent's own purchases, newest first |
+
+Seller text is data: the `pay_x402` description says so, and nothing the gateway writes (`message`, `reason`) contains it. Failures are tool errors with fixed sentences. The choice of SDK and the auth design are in [ADR 0019](docs/adr/0019-mcp-server.md).
 
 ## Part of a three-repo project
 
