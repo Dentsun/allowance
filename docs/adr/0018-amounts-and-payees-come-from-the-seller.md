@@ -47,6 +47,7 @@ Picked by Claude on Denton's delegation, 2026-12-05.
 ## Consequences
 
 - The agent tool that wraps `Pay` has no field for an amount, a payee or an address, and cannot be talked into one.
-- The signed payment is stored sealed and no read query returns it; the purchase routes build their replies from a row type that does not have the column.
+- The signed payment is stored sealed. No query written for the pay flow, the reconciler or the purchase routes selects it, and those routes build their replies from a row type that does not have the column. The rules service's older queries (`select *` and `returning *` on `purchases`) still load the sealed bytes into memory, and nothing there returns them.
+- The last reserved routes, the two purchase reads, are built, so the `not_implemented` reason and the 501 responses that ADR 0021 listed no longer exist in the contract. ADR 0021 stays as the record of the skeleton.
 - Anything that runs the gateway outside Compose and wants `http` sellers sets `ALLOWANCE_SELLER_HTTP_HOSTS`.
 - No new dependency: `net/http`, `go-ethereum` (ADR 0014 and 0016) and the existing keystore.
