@@ -2,7 +2,7 @@
 
 A spending gateway for AI agents. An owner creates an agent, the agent gets its own USDC wallet, and the owner can connect a card issuer to give it a card as well. The agent pays through the gateway's MCP tools. The gateway enforces the owner's rules and keeps every key and card number away from the model.
 
-> Status: repository skeleton. The design is written; no service code yet. Testnet only, no real cards or money.
+> Status: early. The design is written and the gateway runs with health checks; payments are not built yet. Testnet only, no real cards or money.
 
 ## What it will do
 
@@ -10,6 +10,31 @@ A spending gateway for AI agents. An owner creates an agent, the agent gets its 
 - **Card payments (optional):** connecting an issuer adds a sub-account and a card to an agent. The agent pays card checkouts by handing the gateway a checkout session ID; the gateway swaps the card for a one-time, bounded payment token and never shows the card to the model.
 - **Owner rules, checked outside the model:** allowed sellers, a per-purchase cap, a daily limit across both funding sources, an expiry, freeze and key rotation.
 - **Any MCP client:** the same tools work with Claude Desktop, Claude Code, a scripted runner for tests, or an LLM runner for demos.
+
+## Run it locally
+
+You need Go 1.25.4, Docker, `make` and `bash`.
+
+```bash
+make tools   # once: sqlc, goose, oapi-codegen and golangci-lint into ./bin
+make up      # Postgres, Anvil and the gateway, all waited on until healthy
+make down    # stop everything and delete the database volume
+```
+
+| Service | URL or address (127.0.0.1 only) |
+| --- | --- |
+| Gateway | `http://127.0.0.1:8081` (`/healthz`, `/readyz`) |
+| Postgres | `127.0.0.1:5433`, user, password and database `allowance` |
+| Anvil (local chain) | `http://127.0.0.1:8546` |
+
+Checks, all run locally before a pull request:
+
+- `make lint`
+- `make test`
+- `make test-int` (starts Postgres in a container)
+- `make test-e2e` (runs `make up` first; run `make down` afterwards)
+
+[`env.example`](env.example) lists the variables that override the ports and the database URL.
 
 ## Part of a three-repo project
 

@@ -1,0 +1,19 @@
+version: "2"
+
+run:
+  # Integration and end-to-end tests are real code: lint them too.
+  build-tags:
+    - integration
+    - e2e
+
+linters:
+  default: none
+  enable:
+    - govet
+    - staticcheck
+    - errcheck
+    - ineffassign
+    - unused
+    - gosec
+    - bodyclose
+    - sqlclosecheck

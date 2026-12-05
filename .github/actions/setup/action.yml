@@ -1,0 +1,26 @@
+name: Set up Go and tools
+description: Go from go.mod, plus the pinned tools in ./bin (ADR 0012), cached. The repository must already be checked out.
+
+inputs:
+  tools:
+    description: Install the pinned tools; false for jobs that only run go test
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version-file: go.mod
+    - id: cache
+      if: inputs.tools == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: bin
+        key: bin-${{ runner.os }}-${{ hashFiles('Makefile', 'scripts/install-golangci-lint.sh') }}
+    - if: inputs.tools == 'true' && steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: make tools
+      env:
+        # setup-go sets GOTOOLCHAIN=local; sqlc and goose need Go 1.26, so go install must download it.
+        GOTOOLCHAIN: auto

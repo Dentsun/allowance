@@ -1,0 +1,53 @@
+name: allowance
+
+services:
+  postgres:
+    image: postgres:18.7-trixie
+    environment:
+      POSTGRES_USER: allowance
+      POSTGRES_PASSWORD: allowance
+      POSTGRES_DB: allowance
+    ports:
+      - "127.0.0.1:${ALLOWANCE_PG_PORT:-5433}:5432"
+    volumes:
+      # Postgres 18 images keep data in a versioned subdirectory, so mount the parent.
+      - pgdata:/var/lib/postgresql
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U allowance -d allowance"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  anvil:
+    image: ghcr.io/foundry-rs/foundry:v1.10.1
+    entrypoint: ["anvil", "--host", "0.0.0.0", "--chain-id", "31337"]
+    ports:
+      - "127.0.0.1:${ALLOWANCE_ANVIL_PORT:-8546}:8545"
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD", "cast", "block-number"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  gateway:
+    build:
+      context: ../..
+      dockerfile: deploy/compose/gateway.Dockerfile
+    environment:
+      ALLOWANCE_DATABASE_URL: postgres://allowance:allowance@postgres:5432/allowance?sslmode=disable
+    ports:
+      - "127.0.0.1:${ALLOWANCE_HTTP_PORT:-8081}:8081"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    mem_limit: 128m
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8081/readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+volumes:
+  pgdata:
