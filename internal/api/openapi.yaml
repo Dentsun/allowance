@@ -2,9 +2,7 @@ openapi: 3.0.3
 info:
   title: Allowance gateway API
   version: 0.1.0
-  description: >
-    The owner-facing REST API. Routes marked "Not built yet." are reserved: they exist so the contract
-    does not change shape later, and they answer 501 with reason not_implemented.
+  description: The owner-facing REST API.
 security:
   - bearerAuth: []
 paths:
@@ -242,30 +240,51 @@ paths:
     get:
       operationId: listAgentPurchases
       summary: List one agent's purchases
-      description: Not built yet.
+      description: Newest first by ID. Every purchase of the agent, whatever its status.
       parameters:
         - $ref: '#/components/parameters/Id'
+        - name: limit
+          in: query
+          required: false
+          description: How many purchases to return, 1 to 100. Defaults to 50.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
       responses:
+        '200':
+          description: The agent's purchases.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Purchase'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
-        '501':
-          $ref: '#/components/responses/NotImplemented'
   /v1/purchases/{id}:
     get:
       operationId: getPurchase
       summary: Read one purchase
-      description: Not built yet.
+      description: One purchase with the decision detail, so an owner can see why it was declined.
       parameters:
         - $ref: '#/components/parameters/Id'
       responses:
+        '200':
+          description: The purchase.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Purchase'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
-        '501':
-          $ref: '#/components/responses/NotImplemented'
 components:
   securitySchemes:
     bearerAuth:
@@ -458,6 +477,60 @@ components:
             key:
               type: string
               description: The agent key (alw_ plus 43 characters). Shown only in this reply.
+    Purchase:
+      type: object
+      required: [id, agent_id, seller_host, rail, source, amount, currency, status, reason, rule, subject, values, payment_ref, detail, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        agent_id:
+          type: string
+          format: uuid
+        seller_host:
+          type: string
+        rail:
+          type: string
+          enum: [x402, checkout]
+        source:
+          type: string
+          enum: [wallet, card]
+        amount:
+          type: string
+          description: A decimal string with at least 2 decimals, in the currency below.
+        currency:
+          type: string
+        status:
+          type: string
+          enum: [reserved, paying, approved, declined, expired, paid_no_delivery, refunded]
+        reason:
+          type: string
+          description: One of the eleven reasons an agent is given, or empty when the purchase was not declined or failed.
+        rule:
+          type: string
+          description: The rule that declined it (for example per_purchase_cap), or empty.
+        subject:
+          type: string
+          description: What the rule was about (a host, a category or an expiry time), or empty.
+        values:
+          type: object
+          description: The numbers the rule compared, in micros. Empty when no rule declined it.
+          additionalProperties:
+            type: integer
+            format: int64
+        payment_ref:
+          type: string
+          description: The transaction hash of an x402 payment, or empty.
+        detail:
+          description: >
+            The raw detail the gateway stored: the decline, the non-secret record of the signed payment, how it was
+            settled, and the seller's reply as data. It never holds a signature or a key.
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
     Error:
       type: object
       required: [reason, message]
@@ -466,7 +539,7 @@ components:
           type: string
           description: >
             One of invalid_request, unauthorized, invalid_credentials, not_found, method_not_allowed,
-            email_taken, agent_closed, idempotency_conflict, request_too_large, not_implemented, internal_error.
+            email_taken, agent_closed, idempotency_conflict, request_too_large, internal_error.
         message:
           type: string
   responses:
@@ -500,12 +573,6 @@ components:
             $ref: '#/components/schemas/Error'
     RequestTooLarge:
       description: The body is over 1 MiB (reason request_too_large).
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/Error'
-    NotImplemented:
-      description: Not built yet (reason not_implemented).
       content:
         application/json:
           schema:

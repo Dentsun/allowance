@@ -4,6 +4,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -49,6 +50,75 @@ func (e AgentWithKeyStatus) Valid() bool {
 	case AgentWithKeyStatusClosed:
 		return true
 	case AgentWithKeyStatusFrozen:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PurchaseRail.
+const (
+	Checkout PurchaseRail = "checkout"
+	X402     PurchaseRail = "x402"
+)
+
+// Valid indicates whether the value is a known member of the PurchaseRail enum.
+func (e PurchaseRail) Valid() bool {
+	switch e {
+	case Checkout:
+		return true
+	case X402:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PurchaseSource.
+const (
+	Card   PurchaseSource = "card"
+	Wallet PurchaseSource = "wallet"
+)
+
+// Valid indicates whether the value is a known member of the PurchaseSource enum.
+func (e PurchaseSource) Valid() bool {
+	switch e {
+	case Card:
+		return true
+	case Wallet:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PurchaseStatus.
+const (
+	Approved       PurchaseStatus = "approved"
+	Declined       PurchaseStatus = "declined"
+	Expired        PurchaseStatus = "expired"
+	PaidNoDelivery PurchaseStatus = "paid_no_delivery"
+	Paying         PurchaseStatus = "paying"
+	Refunded       PurchaseStatus = "refunded"
+	Reserved       PurchaseStatus = "reserved"
+)
+
+// Valid indicates whether the value is a known member of the PurchaseStatus enum.
+func (e PurchaseStatus) Valid() bool {
+	switch e {
+	case Approved:
+		return true
+	case Declined:
+		return true
+	case Expired:
+		return true
+	case PaidNoDelivery:
+		return true
+	case Paying:
+		return true
+	case Refunded:
+		return true
+	case Reserved:
 		return true
 	default:
 		return false
@@ -122,7 +192,7 @@ type Credentials struct {
 type Error struct {
 	Message string `json:"message"`
 
-	// Reason One of invalid_request, unauthorized, invalid_credentials, not_found, method_not_allowed, email_taken, agent_closed, idempotency_conflict, request_too_large, not_implemented, internal_error.
+	// Reason One of invalid_request, unauthorized, invalid_credentials, not_found, method_not_allowed, email_taken, agent_closed, idempotency_conflict, request_too_large, internal_error.
 	Reason string `json:"reason"`
 }
 
@@ -140,6 +210,49 @@ type Owner struct {
 type OwnerUpdate struct {
 	DeliveryAddress string `json:"delivery_address"`
 }
+
+// Purchase defines model for Purchase.
+type Purchase struct {
+	AgentId openapi_types.UUID `json:"agent_id"`
+
+	// Amount A decimal string with at least 2 decimals, in the currency below.
+	Amount    string    `json:"amount"`
+	CreatedAt time.Time `json:"created_at"`
+	Currency  string    `json:"currency"`
+
+	// Detail The raw detail the gateway stored: the decline, the non-secret record of the signed payment, how it was settled, and the seller's reply as data. It never holds a signature or a key.
+	Detail any                `json:"detail"`
+	Id     openapi_types.UUID `json:"id"`
+
+	// PaymentRef The transaction hash of an x402 payment, or empty.
+	PaymentRef string       `json:"payment_ref"`
+	Rail       PurchaseRail `json:"rail"`
+
+	// Reason One of the eleven reasons an agent is given, or empty when the purchase was not declined or failed.
+	Reason string `json:"reason"`
+
+	// Rule The rule that declined it (for example per_purchase_cap), or empty.
+	Rule       string         `json:"rule"`
+	SellerHost string         `json:"seller_host"`
+	Source     PurchaseSource `json:"source"`
+	Status     PurchaseStatus `json:"status"`
+
+	// Subject What the rule was about (a host, a category or an expiry time), or empty.
+	Subject   string    `json:"subject"`
+	UpdatedAt time.Time `json:"updated_at"`
+
+	// Values The numbers the rule compared, in micros. Empty when no rule declined it.
+	Values map[string]int64 `json:"values"`
+}
+
+// PurchaseRail defines model for Purchase.Rail.
+type PurchaseRail string
+
+// PurchaseSource defines model for Purchase.Source.
+type PurchaseSource string
+
+// PurchaseStatus defines model for Purchase.Status.
+type PurchaseStatus string
 
 // Rules defines model for Rules.
 type Rules struct {
@@ -203,9 +316,6 @@ type InvalidRequest = Error
 // NotFound defines model for NotFound.
 type NotFound = Error
 
-// NotImplemented defines model for NotImplemented.
-type NotImplemented = Error
-
 // RequestTooLarge defines model for RequestTooLarge.
 type RequestTooLarge = Error
 
@@ -234,6 +344,12 @@ type UpdateAgentParams struct {
 type RotateAgentKeyParams struct {
 	// IdempotencyKey 1 to 255 visible ASCII characters (0x21 to 0x7E, no spaces). Sign-up keys share one namespace, so send a random key such as a UUID. The same key with the same request replays the first reply.
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
+// ListAgentPurchasesParams defines parameters for ListAgentPurchases.
+type ListAgentPurchasesParams struct {
+	// Limit How many purchases to return, 1 to 100. Defaults to 50.
+	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
 // CreateOwnerParams defines parameters for CreateOwner.
@@ -291,7 +407,7 @@ type ServerInterface interface {
 	RotateAgentKey(w http.ResponseWriter, r *http.Request, id Id, params RotateAgentKeyParams)
 	// ListAgentPurchases List one agent's purchases
 	// (GET /v1/agents/{id}/purchases)
-	ListAgentPurchases(w http.ResponseWriter, r *http.Request, id Id)
+	ListAgentPurchases(w http.ResponseWriter, r *http.Request, id Id, params ListAgentPurchasesParams)
 	// CreateOwner Sign up
 	// (POST /v1/owners)
 	CreateOwner(w http.ResponseWriter, r *http.Request, params CreateOwnerParams)
@@ -350,7 +466,7 @@ func (_ Unimplemented) RotateAgentKey(w http.ResponseWriter, r *http.Request, id
 
 // ListAgentPurchases List one agent's purchases
 // (GET /v1/agents/{id}/purchases)
-func (_ Unimplemented) ListAgentPurchases(w http.ResponseWriter, r *http.Request, id Id) {
+func (_ Unimplemented) ListAgentPurchases(w http.ResponseWriter, r *http.Request, id Id, params ListAgentPurchasesParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -655,8 +771,24 @@ func (siw *ServerInterfaceWrapper) ListAgentPurchases(w http.ResponseWriter, r *
 		return
 	}
 
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListAgentPurchasesParams
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.ListAgentPurchases(w, r, id)
+		siw.Handler.ListAgentPurchases(w, r, id, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
