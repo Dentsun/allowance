@@ -29,6 +29,13 @@ func TestReserve_InvalidRequestIsRefusedBeforeTheDatabase(t *testing.T) {
 		"bad source":      func(r *budget.Request) { r.Source = "cash" },
 		"no source":       func(r *budget.Request) { r.Source = "" },
 		"bad rail":        func(r *budget.Request) { r.Rail = "" },
+		"host with port":  func(r *budget.Request) { r.SellerHost = "shop.example:443" },
+		"ip host":         func(r *budget.Request) { r.SellerHost = "192.168.0.1" },
+		"host with path":  func(r *budget.Request) { r.SellerHost = "shop.example/x" },
+		"no currency":     func(r *budget.Request) { r.Currency = "" },
+		"other currency":  func(r *budget.Request) { r.Currency = "EUR" },
+		"blank category":  func(r *budget.Request) { r.Category = "  " },
+		"control in cat":  func(r *budget.Request) { r.Category = "a\x01b" },
 	}
 	for name, mutate := range cases {
 		req := ok

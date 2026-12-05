@@ -9,13 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/Dentsun/allowance/internal/agents"
 	"github.com/Dentsun/allowance/internal/clock"
 	"github.com/Dentsun/allowance/internal/db"
 	"github.com/Dentsun/allowance/internal/reasons"
@@ -41,7 +41,10 @@ var (
 	ErrBalanceUnavailable = errors.New("budget: wallet balance unavailable")
 )
 
-const defaultBalanceTimeout = 5 * time.Second
+const (
+	defaultBalanceTimeout = 5 * time.Second
+	currencyUSDC          = "USDC" // limits and wallet balances are both in USDC micros
+)
 
 // BalanceReader reads a wallet's spendable balance in micros.
 type BalanceReader interface {
@@ -95,10 +98,9 @@ type Outcome struct {
 // recorded as a declined purchase and returned in the Outcome, not as an error. The same DedupeKey always
 // returns the first result, without checking anything again.
 func (s *Service) Reserve(ctx context.Context, req Request) (Outcome, error) {
-	req.SellerHost = strings.ToLower(req.SellerHost)
-	if req.AmountMicro <= 0 || req.DedupeKey == "" || req.SellerHost == "" ||
-		(req.Source != "wallet" && req.Source != "card") || (req.Rail != "x402" && req.Rail != "checkout") {
-		return Outcome{}, ErrInvalidRequest
+	req, err := normalize(req)
+	if err != nil {
+		return Outcome{}, err
 	}
 
 	tx, err := s.pool.Begin(ctx)
@@ -164,6 +166,25 @@ func (s *Service) Reserve(ctx context.Context, req Request) (Outcome, error) {
 	return out, nil
 }
 
+// normalize validates the request and puts the host and category in the form the agent's rules are stored in.
+func normalize(req Request) (Request, error) {
+	host, err := agents.NormalizeHost(req.SellerHost)
+	if err != nil {
+		return Request{}, fmt.Errorf("%w: %w", ErrInvalidRequest, err)
+	}
+	req.SellerHost = host
+	if req.Category != "" {
+		if req.Category, err = agents.NormalizeCategory(req.Category); err != nil {
+			return Request{}, fmt.Errorf("%w: %w", ErrInvalidRequest, err)
+		}
+	}
+	if req.AmountMicro <= 0 || req.DedupeKey == "" || req.Currency != currencyUSDC ||
+		(req.Source != "wallet" && req.Source != "card") || (req.Rail != "x402" && req.Rail != "checkout") {
+		return Request{}, ErrInvalidRequest
+	}
+	return req, nil
+}
+
 func (s *Service) checkRules(ctx context.Context, q *db.Queries, agent db.Agent, rules db.Rule, req Request, now time.Time) (*Decline, error) {
 	values := map[string]int64{"amount_micro": req.AmountMicro}
 	switch {
@@ -182,9 +203,8 @@ func (s *Service) checkRules(ctx context.Context, q *db.Queries, agent db.Agent,
 		}
 	}
 	if req.Category != "" {
-		c := strings.ToLower(strings.TrimSpace(req.Category))
-		if slices.Contains(rules.BlockedCategories, c) {
-			return &Decline{Reason: reasons.SellerNotAllowed, Rule: RuleBlockedCategory, Subject: c, Values: values}, nil
+		if slices.Contains(rules.BlockedCategories, req.Category) {
+			return &Decline{Reason: reasons.SellerNotAllowed, Rule: RuleBlockedCategory, Subject: req.Category, Values: values}, nil
 		}
 	}
 	if req.AmountMicro > rules.PerPurchaseMicro {
@@ -230,6 +250,9 @@ func (s *Service) checkFunds(ctx context.Context, q *db.Queries, agent db.Agent,
 	defer cancel()
 	balance, err := s.balances.Balance(bctx, agent.WalletAddress)
 	if err != nil {
+		if ctx.Err() != nil { // the caller left; the processor did not fail
+			return nil, ctx.Err()
+		}
 		return nil, fmt.Errorf("%w: %w", ErrBalanceUnavailable, err)
 	}
 	available := balance - reserved
@@ -281,8 +304,8 @@ func replay(ctx context.Context, q *db.Queries, p db.Purchase) (Outcome, error) 
 		return out, nil
 	}
 	r, err := q.GetReservationByPurchase(ctx, p.ID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return out, nil
+	if errors.Is(err, pgx.ErrNoRows) { // record() writes the purchase and its reservation together
+		return Outcome{}, fmt.Errorf("budget: purchase %s has no reservation", p.ID)
 	}
 	if err != nil {
 		return Outcome{}, err

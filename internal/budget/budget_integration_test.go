@@ -718,3 +718,126 @@ func TestReserve_InvalidAmount(t *testing.T) {
 	d := r.declined(t, req(huge, "card", 1), reasons.LimitExceeded, budget.RuleDailyLimit)
 	wantValues(t, d, map[string]int64{"amount_micro": 1, "limit_micro": math.MaxInt64, "used_micro": math.MaxInt64})
 }
+
+func TestReserve_HostAndCategoryAreNormalized(t *testing.T) {
+	r := newRig(t, dbtest.New(t))
+	a := r.agent(t, agentOpts{blocked: []string{"gambling"}})
+	rq := req(a, "card", unit)
+	rq.SellerHost = "  Shop.Example "
+	out := r.approved(t, rq)
+	if out.Purchase.SellerHost != "shop.example" {
+		t.Errorf("stored host = %q", out.Purchase.SellerHost)
+	}
+	blocked := req(a, "card", unit)
+	blocked.Category = " GAMBLING "
+	if d := r.declined(t, blocked, reasons.SellerNotAllowed, budget.RuleBlockedCategory); d.Subject != "gambling" {
+		t.Errorf("subject = %q", d.Subject)
+	}
+}
+
+// record() writes a purchase and its reservation together; a replay that finds no reservation is a broken invariant.
+func TestReserve_ReplayWithoutReservationIsAnError(t *testing.T) {
+	r := newRig(t, dbtest.New(t))
+	a := r.agent(t, agentOpts{})
+	rq := req(a, "card", unit)
+	if _, err := r.q.InsertPurchase(context.Background(), db.InsertPurchaseParams{AgentID: a, SellerHost: rq.SellerHost, Rail: rq.Rail,
+		Source: rq.Source, DedupeKey: rq.DedupeKey, AmountMicro: rq.AmountMicro, Currency: rq.Currency, Status: "reserved", Raw: []byte("{}")}); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := r.svc.Reserve(context.Background(), rq); err == nil {
+		t.Errorf("got %+v, want an error", out)
+	}
+}
+
+func TestReserve_CallerCancelIsNotBalanceUnavailable(t *testing.T) {
+	r := newRig(t, dbtest.NewLimited(t, 2))
+	a := r.agent(t, agentOpts{})
+	r.bal.set(func(f *fakeBalance) { f.block = true })
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		for r.bal.callCount() == 0 {
+			time.Sleep(time.Millisecond)
+		}
+		cancel()
+	}()
+	_, err := r.svc.Reserve(ctx, req(a, "wallet", unit))
+	if !errors.Is(err, context.Canceled) || errors.Is(err, budget.ErrBalanceUnavailable) {
+		t.Fatalf("err = %v, want context.Canceled and not ErrBalanceUnavailable", err)
+	}
+	r.assertNothingWritten(t, a)
+}
+
+// Commit races Release on one reservation: whoever wins, every caller reports the final status and the counter
+// matches it.
+func TestCommitVersusRelease_Concurrent(t *testing.T) {
+	r := newRig(t, dbtest.NewLimited(t, 4))
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	a := r.agent(t, agentOpts{})
+	for round := range 6 {
+		out := r.approved(t, req(a, "card", 3*unit))
+		before := r.used(t, a, today()) - 3*unit
+		statuses := make([]string, 8)
+		errs := make([]error, 8)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for i := range statuses {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				if (i+round)%2 == 0 {
+					statuses[i], errs[i] = r.svc.Commit(ctx, out.Purchase.ID)
+				} else {
+					statuses[i], errs[i] = r.svc.Release(ctx, out.Purchase.ID)
+				}
+			}()
+		}
+		close(start)
+		wg.Wait()
+
+		final := r.reservationStatus(t, out.Purchase.ID)
+		for i := range statuses {
+			if errs[i] != nil || statuses[i] != final {
+				t.Errorf("round %d call %d: %q, %v, want %q", round, i, statuses[i], errs[i], final)
+			}
+		}
+		want := before
+		if final == "committed" {
+			want += 3 * unit
+		}
+		if got := r.used(t, a, today()); got != want {
+			t.Errorf("round %d: counter = %d after %s, want %d", round, got, final, want)
+		}
+	}
+}
+
+func TestCommit_Concurrent(t *testing.T) {
+	r := newRig(t, dbtest.NewLimited(t, 4))
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	a := r.agent(t, agentOpts{})
+	out := r.approved(t, req(a, "card", 3*unit))
+	statuses := make([]string, 10)
+	errs := make([]error, 10)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range statuses {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			statuses[i], errs[i] = r.svc.Commit(ctx, out.Purchase.ID)
+		}()
+	}
+	close(start)
+	wg.Wait()
+	for i := range statuses {
+		if errs[i] != nil || statuses[i] != "committed" {
+			t.Errorf("commit %d: %q, %v", i, statuses[i], errs[i])
+		}
+	}
+	if got := r.used(t, a, today()); got != 3*unit {
+		t.Errorf("counter = %d, want %d", got, 3*unit)
+	}
+}
