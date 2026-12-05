@@ -71,6 +71,9 @@ func TestChain_TokenAcceptsTheSignatureOnceAndRefusesTheRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := anvil.BalanceOf(t, payTo.Hex())
+	if used, err := w.AuthorizationUsed(context.Background(), from, wallet.Nonce(purchaseID)); err != nil || used {
+		t.Fatalf("before the transfer the nonce reads as used=%v, %v", used, err)
+	}
 	if _, err := anvil.Send(context.Background(), chaintest.Token, data); err != nil {
 		t.Fatalf("the token refused the signature: %v", err)
 	}
@@ -82,6 +85,9 @@ func TestChain_TokenAcceptsTheSignatureOnceAndRefusesTheRetry(t *testing.T) {
 	}
 	if !anvil.NonceUsed(t, from, wallet.Nonce(purchaseID)) {
 		t.Fatal("the token did not record keccak256(purchase ID) as used")
+	}
+	if used, err := w.AuthorizationUsed(context.Background(), from, wallet.Nonce(purchaseID)); err != nil || !used {
+		t.Fatalf("after the transfer the nonce reads as used=%v, %v", used, err)
 	}
 
 	// A retry signs the same nonce, and the token refuses it: this is "one request pays once".

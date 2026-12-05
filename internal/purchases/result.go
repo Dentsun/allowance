@@ -1,0 +1,172 @@
+package purchases
+
+import (
+	"encoding/json"
+	"fmt"
+
+	"github.com/google/uuid"
+
+	"github.com/Dentsun/allowance/internal/budget"
+	"github.com/Dentsun/allowance/internal/db"
+	"github.com/Dentsun/allowance/internal/money"
+	"github.com/Dentsun/allowance/internal/reasons"
+)
+
+// The statuses of a Result that are not purchase statuses.
+const (
+	StatusFree    = "free"    // the seller did not ask for payment, so nothing was bought and nothing is recorded
+	StatusPending = "pending" // the payment is not settled yet: send the same request ID to ask again
+)
+
+// RulePayee is the Decline rule for a seller whose payee differs from the one on file. The other rules are budget's.
+const RulePayee = "payee"
+
+const (
+	sameIDAdvice = " Send it again with the same request ID."
+	newIDAdvice  = " Send it again with a new request ID."
+)
+
+// SellerResponse is what the seller sent back, kept as data. Body is UTF-8 text, or base64 when Encoding says so.
+type SellerResponse struct {
+	Status      int    `json:"status"`
+	ContentType string `json:"content_type"`
+	Body        string `json:"body"`
+	Encoding    string `json:"encoding,omitempty"`
+}
+
+// Result is the answer to a pay request. Status is approved, declined, paid_no_delivery, expired, pending or
+// free. Every field comes from the stored purchase or from gateway sentences, never from seller text, except
+// SellerResponse, which is the seller's reply as data.
+type Result struct {
+	Status         string
+	PurchaseID     uuid.UUID
+	Reason         reasons.Reason
+	Retryable      bool
+	Message        string
+	Amount         string
+	Currency       string
+	Source         string
+	PaymentRef     string
+	SellerResponse *SellerResponse
+}
+
+// payment is the non-secret record of the signed authorization, kept in the purchase's raw detail. The wallet
+// address is the payer; the nonce is derived from the purchase ID.
+type payment struct {
+	From        string `json:"from"`
+	To          string `json:"to"`
+	Nonce       string `json:"nonce"`
+	ValidBefore int64  `json:"valid_before"`
+}
+
+// settlementDetail records how a payment was settled, for the owner reading the purchase.
+type settlementDetail struct {
+	ResolvedBy  string         `json:"resolved_by"` // caller or reconciler
+	ReplyStatus int            `json:"reply_status,omitempty"`
+	ReplyReason reasons.Reason `json:"reply_reason,omitempty"`
+}
+
+// stored is the shape of a purchase's raw detail.
+type stored struct {
+	Decline        *budget.Decline   `json:"decline,omitempty"`
+	Payment        *payment          `json:"payment,omitempty"`
+	SellerResponse *SellerResponse   `json:"seller_response,omitempty"`
+	Settlement     *settlementDetail `json:"settlement,omitempty"`
+}
+
+func parseRaw(raw []byte) stored {
+	var s stored
+	_ = json.Unmarshal(raw, &s) // a raw detail that does not parse reads as empty: the row's own columns still answer
+	return s
+}
+
+// DeclineOf returns the rule, reason and values stored on a declined purchase, or nil.
+func DeclineOf(raw []byte) *budget.Decline { return parseRaw(raw).Decline }
+
+// resultFor builds the answer from a stored purchase. First calls, replays and waiting duplicates all use it,
+// so a replay equals the first answer.
+func resultFor(p db.GetPurchaseRow) Result {
+	st := parseRaw(p.Raw)
+	r := Result{PurchaseID: p.ID, Amount: money.Format(p.AmountMicro), Currency: p.Currency, Source: p.Source}
+	switch p.Status {
+	case "approved":
+		r.Status, r.PaymentRef, r.SellerResponse = "approved", p.PaymentRef, st.SellerResponse
+	case "paid_no_delivery":
+		r.Status, r.Reason, r.PaymentRef, r.SellerResponse = "paid_no_delivery", reasons.SellerError, p.PaymentRef, st.SellerResponse
+		r.Message = "The payment was sent and the seller did not deliver. It will not be paid again."
+	case "expired":
+		r.Status, r.Reason, r.Retryable = "expired", reasons.PaymentExpired, true
+		r.Message = MessageFor(budget.Decline{Reason: reasons.PaymentExpired}) + newIDAdvice
+	case "declined":
+		d := budget.Decline{Reason: reasons.Reason(p.Reason)}
+		if st.Decline != nil {
+			d = *st.Decline
+		}
+		r.Status, r.Reason, r.Retryable, r.Message = "declined", d.Reason, d.Reason.Retryable(), MessageFor(d)
+		if r.Retryable {
+			r.Message += newIDAdvice
+		}
+	case "reserved", "paying":
+		r.Status, r.Reason, r.Retryable = StatusPending, reasons.ProcessorUnavailable, true
+		r.Message = "The payment is still being settled." + sameIDAdvice
+	default:
+		r.Status, r.Reason, r.Message = p.Status, reasons.Unknown, MessageFor(budget.Decline{Reason: reasons.Unknown})
+	}
+	return r
+}
+
+// unrecorded is the answer to a failure before any purchase was written: nothing was reserved or paid.
+func unrecorded(reason reasons.Reason) Result {
+	r := Result{Status: "declined", Reason: reason, Retryable: reason.Retryable(), Message: MessageFor(budget.Decline{Reason: reason})}
+	if r.Retryable {
+		r.Message += sameIDAdvice
+	}
+	return r
+}
+
+// MessageFor writes the sentence an agent reads for a decline. It is built from the rule, the reason and the
+// numbers the gateway checked, never from text a seller, an issuer or the chain sent.
+func MessageFor(d budget.Decline) string {
+	usdc := func(key string) string { return money.Format(d.Values[key]) + " USDC" }
+	switch d.Rule {
+	case budget.RuleFrozen:
+		return "This agent is frozen by its owner."
+	case budget.RuleExpired:
+		return "This agent expired at " + d.Subject + "."
+	case budget.RuleAllowedSellers:
+		return fmt.Sprintf("The seller %s is not on this agent's allowed list.", d.Subject)
+	case budget.RuleBlockedCategory:
+		return fmt.Sprintf("The category %s is blocked for this agent.", d.Subject)
+	case budget.RulePerPurchaseCap:
+		return fmt.Sprintf("The amount %s is over the per-purchase cap of %s.", usdc("amount_micro"), usdc("cap_micro"))
+	case budget.RuleDailyLimit:
+		return fmt.Sprintf("The amount %s does not fit the daily limit of %s, of which %s is used.", usdc("amount_micro"), usdc("limit_micro"), usdc("used_micro"))
+	case budget.RuleFunds:
+		return fmt.Sprintf("The amount %s is more than the %s available in the wallet.", usdc("amount_micro"), usdc("available_micro"))
+	case RulePayee:
+		return "The seller's payee address is not the one on file for this seller."
+	}
+	switch d.Reason {
+	case reasons.InsufficientFunds:
+		return "The wallet does not hold enough for this payment."
+	case reasons.LimitExceeded:
+		return "This payment is over a spending limit."
+	case reasons.SellerNotAllowed:
+		return "This agent may not pay this seller."
+	case reasons.AgentFrozen:
+		return "This agent is frozen by its owner."
+	case reasons.AgentExpired:
+		return "This agent has expired."
+	case reasons.NoFundingSource:
+		return "No funding source is connected for this payment."
+	case reasons.PaymentMismatch:
+		return "The seller's payment terms differ from what is on file."
+	case reasons.SellerError:
+		return "The seller did not accept the payment or offered no payment option this gateway supports."
+	case reasons.PaymentExpired:
+		return "The signed payment was not used in time and has been cancelled."
+	case reasons.ProcessorUnavailable:
+		return "The payment service did not answer in time."
+	}
+	return "The payment failed for a reason the gateway does not recognise."
+}

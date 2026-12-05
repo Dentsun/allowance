@@ -43,6 +43,7 @@ type fakeBackend struct {
 	name     string
 	version  string
 	lastData []byte
+	used     bool
 }
 
 func newFakeBackend() *fakeBackend {
@@ -71,6 +72,10 @@ func (f *fakeBackend) CallContract(_ context.Context, msg ethereum.CallMsg, _ *b
 	case "70a08231":
 		f.calls["balanceOf"]++
 		return abi.Arguments{{Type: num}}.Pack(f.balance)
+	case "e94a0102":
+		f.calls["authorizationState"]++
+		boolean, _ := abi.NewType("bool", "", nil)
+		return abi.Arguments{{Type: boolean}}.Pack(f.used)
 	default:
 		return nil, errors.New("unexpected selector " + sel)
 	}
@@ -395,5 +400,39 @@ func TestSignX402_RefusesAKeyThatIsNotTheWallets(t *testing.T) {
 	c := newChain(t, newFakeBackend(), clock.NewFake(time.Unix(1_800_000_000, 0)), priv)
 	if _, err := c.SignX402(context.Background(), "ref", other, requirement(nil), purchase(1)); err == nil {
 		t.Fatal("signed with a key that does not belong to the from address")
+	}
+}
+
+func TestAuthorizationUsed_ReadsTheTokensNonceState(t *testing.T) {
+	b := newFakeBackend()
+	c := newChain(t, b, clock.NewFake(time.Unix(1_800_000_000, 0)), nil)
+	_, from := testKey("authorization state")
+	nonce := wallet.Nonce(purchase(3))
+
+	if used, err := c.AuthorizationUsed(context.Background(), from, nonce); err != nil || used {
+		t.Fatalf("unused nonce: %v, %v", used, err)
+	}
+	// authorizationState(address,bytes32): the selector, then the wallet as one word, then the nonce.
+	if got := hex.EncodeToString(b.lastData[4:]); got != strings.Repeat("0", 24)+strings.ToLower(strings.TrimPrefix(from, "0x"))+hex.EncodeToString(nonce[:]) {
+		t.Fatalf("call arguments are %s", got)
+	}
+	b.used = true
+	if used, err := c.AuthorizationUsed(context.Background(), from, nonce); err != nil || !used {
+		t.Fatalf("used nonce: %v, %v", used, err)
+	}
+}
+
+func TestAuthorizationUsed_ErrorsAreNotCachedAndCarryNoURL(t *testing.T) {
+	b := newFakeBackend()
+	b.err = &url.Error{Op: "Post", URL: "https://rpc.example/v3/provider-key-123", Err: errors.New("connection refused")}
+	c := newChain(t, b, clock.NewFake(time.Unix(1_800_000_000, 0)), nil)
+	_, from := testKey("authorization state error")
+
+	_, err := c.AuthorizationUsed(context.Background(), from, wallet.Nonce(purchase(4)))
+	if err == nil || strings.Contains(err.Error(), "provider-key-123") {
+		t.Fatalf("error = %v, want one without the provider key", err)
+	}
+	if _, err := c.AuthorizationUsed(context.Background(), "not an address", wallet.Nonce(purchase(4))); err == nil {
+		t.Fatal("a malformed address was accepted")
 	}
 }

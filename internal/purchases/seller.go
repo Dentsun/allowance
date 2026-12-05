@@ -1,0 +1,87 @@
+package purchases
+
+import (
+	"context"
+	"encoding/base64"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+const (
+	maxSellerRead    = 1 << 20 // the most the gateway reads from a seller
+	maxStoredBody    = 32 << 10
+	maxHeaderBytes   = 64 << 10
+	firstCallTimeout = 10 * time.Second
+)
+
+// newSellerClient returns a client that follows no redirect (a 3xx is returned as the seller's reply) and
+// ignores proxy settings in the environment.
+func newSellerClient() *http.Client {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.Proxy = nil
+	t.MaxResponseHeaderBytes = maxHeaderBytes
+	return &http.Client{
+		Transport:     t,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+type sellerReply struct {
+	status int
+	header http.Header
+	body   []byte
+}
+
+// call sends the agent's request to the seller, with the payment header when there is one, and reads at most 1 MiB
+// of the reply. The timeout covers the whole exchange, body included.
+func (s *Service) call(ctx context.Context, r request, paymentHeader string, timeout time.Duration) (sellerReply, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	var body io.Reader
+	if r.body != "" {
+		body = strings.NewReader(r.body)
+	}
+	req, err := http.NewRequestWithContext(ctx, r.method, r.url, body)
+	if err != nil {
+		return sellerReply{}, err
+	}
+	if r.body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if paymentHeader != "" {
+		req.Header.Set("PAYMENT-SIGNATURE", paymentHeader)
+	}
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return sellerReply{}, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxSellerRead))
+	if err != nil {
+		return sellerReply{}, err
+	}
+	return sellerReply{status: resp.StatusCode, header: resp.Header, body: b}, nil
+}
+
+// response keeps the reply as data: the body is cut at 32 KB and stored as text when it is UTF-8 without a NUL
+// byte (Postgres JSON cannot hold one), else as base64.
+func (r sellerReply) response() SellerResponse {
+	out := SellerResponse{Status: r.status, ContentType: r.header.Get("Content-Type")}
+	body := r.body
+	if len(body) > maxStoredBody {
+		body = body[:maxStoredBody]
+		// The cut may split a rune; step back to its start so valid text stays text.
+		for i := 0; i < utf8.UTFMax-1 && !utf8.Valid(body); i++ {
+			body = body[:len(body)-1]
+		}
+	}
+	if utf8.Valid(body) && !strings.ContainsRune(string(body), 0) {
+		out.Body = string(body)
+		return out
+	}
+	out.Body, out.Encoding = base64.StdEncoding.EncodeToString(r.body[:min(len(r.body), maxStoredBody)]), "base64"
+	return out
+}

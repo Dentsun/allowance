@@ -1,6 +1,14 @@
 // Package reasons holds the eleven reasons an agent can be given for a declined or failed payment, with their
-// retry flags. The tables that map card codes, HTTP replies and chain errors onto them belong to the pay flow.
+// retry flags, and the tables that map HTTP replies and transport errors onto them. The tables for card codes
+// and issuer errors come with the card rail.
 package reasons
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/http"
+)
 
 // Reason is what an agent is told when a payment does not go through.
 type Reason string
@@ -26,4 +34,26 @@ func (r Reason) Retryable() bool {
 		return true
 	}
 	return false
+}
+
+// FromHTTPStatus maps a seller's HTTP status to a reason: a timeout status is a processor problem, any other
+// error status is the seller's, and a status below 400 is not an error at all.
+func FromHTTPStatus(status int) Reason {
+	switch {
+	case status == http.StatusRequestTimeout || status == http.StatusGatewayTimeout:
+		return ProcessorUnavailable
+	case status >= http.StatusBadRequest:
+		return SellerError
+	}
+	return Unknown
+}
+
+// FromTransport maps a failed seller call (no reply at all) to a reason: a timeout is a processor problem and
+// anything else, such as a refused connection, is the seller's.
+func FromTransport(err error) Reason {
+	var ne net.Error
+	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout()) {
+		return ProcessorUnavailable
+	}
+	return SellerError
 }

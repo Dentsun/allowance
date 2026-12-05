@@ -1,6 +1,11 @@
 package reasons_test
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
 	"testing"
 
 	"github.com/Dentsun/allowance/internal/reasons"
@@ -39,5 +44,52 @@ func TestReasons_AllElevenWithRetryFlags(t *testing.T) {
 	}
 	if len(seen) != 11 {
 		t.Errorf("%d distinct reasons, want 11", len(seen))
+	}
+}
+
+func TestFromHTTPStatus_Table(t *testing.T) {
+	table := []struct {
+		status int
+		want   reasons.Reason
+	}{
+		{200, reasons.Unknown},
+		{399, reasons.Unknown},
+		{400, reasons.SellerError},
+		{402, reasons.SellerError},
+		{404, reasons.SellerError},
+		{408, reasons.ProcessorUnavailable},
+		{500, reasons.SellerError},
+		{503, reasons.SellerError},
+		{504, reasons.ProcessorUnavailable},
+	}
+	for _, tc := range table {
+		if got := reasons.FromHTTPStatus(tc.status); got != tc.want {
+			t.Errorf("FromHTTPStatus(%d) = %s, want %s", tc.status, got, tc.want)
+		}
+	}
+}
+
+type timeoutError struct{}
+
+func (timeoutError) Error() string   { return "i/o timeout" }
+func (timeoutError) Timeout() bool   { return true }
+func (timeoutError) Temporary() bool { return true }
+
+func TestFromTransport_Table(t *testing.T) {
+	table := []struct {
+		name string
+		err  error
+		want reasons.Reason
+	}{
+		{"deadline", context.DeadlineExceeded, reasons.ProcessorUnavailable},
+		{"wrapped deadline", fmt.Errorf("Get: %w", context.DeadlineExceeded), reasons.ProcessorUnavailable},
+		{"net timeout", &net.OpError{Op: "dial", Err: timeoutError{}}, reasons.ProcessorUnavailable},
+		{"refused", errors.New("connection refused"), reasons.SellerError},
+		{"eof", io.EOF, reasons.SellerError},
+	}
+	for _, tc := range table {
+		if got := reasons.FromTransport(tc.err); got != tc.want {
+			t.Errorf("%s: FromTransport = %s, want %s", tc.name, got, tc.want)
+		}
 	}
 }
