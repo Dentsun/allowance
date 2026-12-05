@@ -16,7 +16,7 @@ agents:
   - id: expired
     rules: {per_purchase: "2.00", daily: "10.00", allowed_sellers: [seller]}
     fund: "5.00"
-    expires_in: 3s
+    expires_in: 5s
   - id: over-daily
     rules: {per_purchase: "2.00", daily: "1.00", allowed_sellers: [seller]}
     fund: "5.00"
@@ -33,7 +33,7 @@ steps:
     tool: pay_x402
     args: {url: "http://seller:8080/nft/1", request_id: b5-frozen}
     expect: {status: declined, reason: agent_frozen, retryable: false}
-  - wait: 5s
+  - wait: 8s
   - agent: expired
     tool: pay_x402
     args: {url: "http://seller:8080/nft/1", request_id: b5-expired}
