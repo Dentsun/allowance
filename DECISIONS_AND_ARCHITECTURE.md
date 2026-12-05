@@ -83,6 +83,9 @@ Status: **Accepted** (an ADR exists), **Decided** (settled in the private spec o
 | ADR 0006 | CI runs only on release pull requests into `main`; per-task checks run locally; `make smoke` run by hand | Accepted | CI on every PR | Saves time on a solo project; mirrors Drizzle's earlier rule | Medium: add CI later |
 | ADR 0007 | The all-three scenarios (B10 to B21) are checked twice: against fakes in every task, and against the real stacks in `make smoke` before a release | Accepted (picked on Denton's delegation, confirmed 2026-12-04) | See the ADR's Considered Options | Many pass conditions (a hold on a sub-account, a zero trial balance) can only be seen in Drizzle and Pour; fakes keep every task fast | Low |
 | ADR 0008 | The issuer connection is checked every five minutes (configurable); a refusal or missing agent scope marks it broken, a timeout leaves it as it was | Accepted (picked on Denton's delegation, confirmed 2026-12-04) | See the ADR's Considered Options | Card payments use the network's one-time token, so a revoked key would otherwise go unnoticed | Low |
+| ADR 0009 | Foundry (`forge`, `anvil`, `cast`) runs from the pinned `ghcr.io/foundry-rs/foundry:v1.10.1` image, as in Drizzle and Pour; `templ` is pinned in `./bin` by `make tools` | Accepted (picked on Denton's delegation, confirmed 2026-12-04) | Install Foundry locally; a `go tool` directive | Nothing installed globally; one Foundry version across the three repos | Low |
+| ADR 0010 | Local ports on 127.0.0.1: Postgres 5433, Anvil 8546, HTTP 8081, each overridable (`ALLOWANCE_PG_PORT`, `ALLOWANCE_ANVIL_PORT`, `ALLOWANCE_HTTP_PORT`); the three repos are developed in parallel | Accepted (picked on Denton's delegation, confirmed 2026-12-04) | One shared Postgres; random host ports | The three stacks run side by side and each still runs alone | Low |
+| ADR 0011 | A by-hand Base Sepolia smoke test (task A3.2, `make smoke-testnet`) with Circle's testnet USDC and faucet-funded test wallets | Accepted (picked on Denton's delegation, confirmed 2026-12-04) | Wait for Drizzle and Pour's demo milestone; run it in CI | Proves early that switching chains is configuration only | Low |
 | Brains | Three interchangeable agent brains (LLM, scripted, other) behind one interface | Decided | One fixed brain | Lets tests be deterministic and demos use real LLMs | Low |
 | Wallet and card | Every agent has its own USDC wallet; Drizzle adds a card; the seller decides which one pays; `get_budget` shows both | Decided | Card only; wallet only | Shows both on-chain and card payment paths | High |
 | Accounts | Separate owner accounts, linked to Drizzle by an API key pair; tenancy by owner | Decided | A shared login with Drizzle | A gateway never holds the owner's password | High |
@@ -146,6 +149,8 @@ Settled during the Drizzle and Pour milestone 2 interview on 2026-12-04 (see tha
 
 ## 7. Glossary
 
+- **Foundry:** the Solidity toolkit: `forge test` runs contract tests, `anvil` runs a local chain, `cast call` reads a contract.
+- **Base Sepolia:** Base's public test network (chain 84532), where USDC comes free from Circle's faucet.
 - **x402:** a way to pay over HTTP. The seller replies "402 payment required" with a price; the buyer signs a payment and retries.
 - **EIP-3009:** a USDC feature that lets a holder sign a transfer that someone else submits, so the signer needs no gas.
 - **MCP:** Model Context Protocol, how an AI agent discovers and calls tools.
@@ -159,3 +164,4 @@ Settled during the Drizzle and Pour milestone 2 interview on 2026-12-04 (see tha
 | --- | --- |
 | 2026-12-04 | File created from the repo's ADRs and private spec, and the ecosystem review. |
 | 2026-12-04 | Synced with ADRs 0007 and 0008 and `docs/acceptance.md`, which landed after the file was created. |
+| 2026-12-04 | Sprint 1 decisions (pickforme, confirmed): ADRs 0009 to 0011. |
