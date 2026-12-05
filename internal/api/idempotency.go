@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Dentsun/allowance/internal/db"
+	"github.com/Dentsun/allowance/internal/wallet"
 )
 
 // idempotencyExempt lists the mutating routes that take no key: login changes nothing, and a stored
@@ -35,6 +36,9 @@ func fingerprint(key []byte, r *http.Request, body []byte) []byte {
 	mac.Write(body)
 	return mac.Sum(nil)
 }
+
+// replyAAD binds a sealed reply to its row, so a reply copied under another key or owner does not open.
+func replyAAD(owner uuid.UUID, key string) []byte { return []byte(owner.String() + "\n" + key) }
 
 func validIdempotencyKey(k string) bool {
 	if len(k) < 1 || len(k) > 255 {
@@ -79,8 +83,9 @@ func (c *captured) flush(w http.ResponseWriter) {
 // idempotency makes every mutating call safe to repeat. It claims the key by inserting a row inside the
 // transaction that the handler then uses for its own writes (from the request context), so the key, the
 // change and the stored reply commit together. A concurrent duplicate waits on the insert until the first
-// request commits or rolls back. Only 2xx replies are stored: a failed request can be tried again.
-func idempotency(pool *pgxpool.Pool, fpKey []byte) func(http.Handler) http.Handler {
+// request commits or rolls back. Only 2xx replies are stored: a failed request can be tried again. Stored
+// replies are sealed, because a reply can carry an agent key that is shown once.
+func idempotency(pool *pgxpool.Pool, fpKey []byte, replies wallet.Keystore) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			route := r.Method + " " + routePattern(r)
@@ -123,7 +128,7 @@ func idempotency(pool *pgxpool.Pool, fpKey []byte) func(http.Handler) http.Handl
 				return
 			}
 			if claimed == 0 {
-				replay(w, r, tx, owner, key, fp)
+				replay(w, r, tx, replies, owner, key, fp)
 				return
 			}
 
@@ -135,9 +140,12 @@ func idempotency(pool *pgxpool.Pool, fpKey []byte) func(http.Handler) http.Handl
 				c.flush(w)
 				return
 			}
-			err = q.StoreIdempotentReply(ctx, db.StoreIdempotentReplyParams{
-				OwnerID: owner, Key: key, StatusCode: int32(c.status), Response: c.body.Bytes(), //nolint:gosec // an HTTP status
-			})
+			sealed, err := replies.Seal(c.body.Bytes(), replyAAD(owner, key))
+			if err == nil {
+				err = q.StoreIdempotentReply(ctx, db.StoreIdempotentReplyParams{
+					OwnerID: owner, Key: key, StatusCode: int32(c.status), Response: sealed, //nolint:gosec // an HTTP status
+				})
+			}
 			if err == nil {
 				err = tx.Commit(ctx)
 			}
@@ -151,7 +159,7 @@ func idempotency(pool *pgxpool.Pool, fpKey []byte) func(http.Handler) http.Handl
 }
 
 // replay answers a request whose key was already used: the stored reply for the same request, 409 otherwise.
-func replay(w http.ResponseWriter, r *http.Request, tx pgx.Tx, owner uuid.UUID, key string, fp []byte) {
+func replay(w http.ResponseWriter, r *http.Request, tx pgx.Tx, replies wallet.Keystore, owner uuid.UUID, key string, fp []byte) {
 	row, err := db.New(tx).GetIdempotencyRow(r.Context(), db.GetIdempotencyRowParams{OwnerID: owner, Key: key})
 	_ = tx.Rollback(context.WithoutCancel(r.Context()))
 	if err != nil {
@@ -162,7 +170,12 @@ func replay(w http.ResponseWriter, r *http.Request, tx pgx.Tx, owner uuid.UUID, 
 		writeError(w, http.StatusConflict, reasonIdempotencyConflict)
 		return
 	}
+	body, err := replies.Open(row.Response, replyAAD(owner, key))
+	if err != nil {
+		writeInternal(w, r, "idempotency: open stored reply", err)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(int(row.StatusCode))
-	_, _ = w.Write(row.Response)
+	_, _ = w.Write(body) //nolint:gosec // the JSON reply this gateway stored, not request input
 }

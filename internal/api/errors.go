@@ -13,6 +13,7 @@ const (
 	reasonNotFound            = "not_found"
 	reasonMethodNotAllowed    = "method_not_allowed"
 	reasonEmailTaken          = "email_taken"
+	reasonAgentClosed         = "agent_closed"
 	reasonIdempotencyConflict = "idempotency_conflict"
 	reasonRequestTooLarge     = "request_too_large"
 	reasonNotImplemented      = "not_implemented"
@@ -26,6 +27,7 @@ var messages = map[string]string{ //nolint:gosec // fixed sentences, not credent
 	reasonNotFound:            "Not found.",
 	reasonMethodNotAllowed:    "This method is not allowed on this path.",
 	reasonEmailTaken:          "An owner with this email already exists.",
+	reasonAgentClosed:         "This agent is closed.",
 	reasonIdempotencyConflict: "This Idempotency-Key was already used for a different request.",
 	reasonRequestTooLarge:     "The request body is too large.",
 	reasonNotImplemented:      "Not built yet.",

@@ -19,6 +19,7 @@ import (
 	"github.com/Dentsun/allowance/internal/clock"
 	"github.com/Dentsun/allowance/internal/dbtest"
 	"github.com/Dentsun/allowance/internal/owners"
+	"github.com/Dentsun/allowance/internal/wallet"
 )
 
 const fakePassword = "correct horse battery" //nolint:gosec // test value
@@ -43,7 +44,15 @@ func newEnvOn(t *testing.T, pool *pgxpool.Pool) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := api.NewRouter(api.Deps{Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: api.DeriveFingerprintKey(testKey)})
+	replies, err := wallet.NewKeystore(testKey, "idempotency replies")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wallets := newWalletKeystore(t)
+	h := api.NewRouter(api.Deps{
+		Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: api.DeriveFingerprintKey(testKey),
+		Replies: replies, Wallets: wallets, Clock: clk,
+	})
 	return &env{t: t, pool: pool, h: h, clk: clk}
 }
 
@@ -126,4 +135,19 @@ func burst(t *testing.T, n int, call func(i int, ctx context.Context) *httptest.
 		t.Fatal("the burst did not finish within 30 seconds")
 	}
 	return out
+}
+
+// newWalletKeystore is the keystore the gateway uses for wallet keys, so tests can open what it stored.
+func newWalletKeystore(t *testing.T) wallet.Keystore {
+	t.Helper()
+	ks, err := wallet.NewKeystore(testKey, "wallet keys")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ks
+}
+
+func (e *env) signUpToken(email string) string {
+	_, token := e.signUp(email)
+	return token
 }

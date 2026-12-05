@@ -15,11 +15,15 @@ const password = "s3cr3t-pw"
 // A fake key of the minimum length.
 const jwtKey = "unit-test-jwt-key-0123456789abcdef"
 
+// A fake master key of the minimum length.
+const masterKey = "unit-test-master-key-0123456789abc"
+
 func setEnv(t *testing.T, databaseURL, httpPort string) {
 	t.Helper()
 	t.Setenv("ALLOWANCE_DATABASE_URL", databaseURL)
 	t.Setenv("ALLOWANCE_HTTP_PORT", httpPort)
 	t.Setenv("ALLOWANCE_JWT_KEY", jwtKey)
+	t.Setenv("ALLOWANCE_MASTER_KEY", masterKey)
 }
 
 func TestLoadDefaults(t *testing.T) {
@@ -164,6 +168,54 @@ func TestConfigNeverPrintsJWTKey(t *testing.T) {
 	for name, out := range outputs {
 		if strings.Contains(out, jwtKey) {
 			t.Errorf("%s leaks the JWT key: %s", name, out)
+		}
+	}
+}
+
+func TestLoadReadsMasterKey(t *testing.T) {
+	setEnv(t, "", "")
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(cfg.MasterKey) != masterKey {
+		t.Errorf("MasterKey = %q, want %q", cfg.MasterKey, masterKey)
+	}
+}
+
+func TestLoadRejectsMissingOrShortMasterKey(t *testing.T) {
+	for name, value := range map[string]string{"missing": "", "31 bytes": masterKey[:31]} {
+		t.Run(name, func(t *testing.T) {
+			setEnv(t, "", "")
+			t.Setenv("ALLOWANCE_MASTER_KEY", value)
+			_, err := config.Load()
+			if err == nil {
+				t.Fatal("Load accepted it")
+			}
+			if !strings.Contains(err.Error(), "ALLOWANCE_MASTER_KEY") || (value != "" && strings.Contains(err.Error(), value)) {
+				t.Errorf("error must name the variable and not hold its value: %v", err)
+			}
+		})
+	}
+}
+
+func TestConfigNeverPrintsMasterKey(t *testing.T) {
+	setEnv(t, "", "")
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	outputs := map[string]string{}
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s"} {
+		outputs[verb] = fmt.Sprintf(verb, cfg)
+		outputs[verb+" pointer"] = fmt.Sprintf(verb, &cfg)
+	}
+	var buf bytes.Buffer
+	slog.New(slog.NewJSONHandler(&buf, nil)).Info("loaded", "config", cfg)
+	outputs["slog"] = buf.String()
+	for name, out := range outputs {
+		if strings.Contains(out, masterKey) {
+			t.Errorf("%s leaks the master key: %s", name, out)
 		}
 	}
 }

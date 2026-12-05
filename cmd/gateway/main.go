@@ -20,6 +20,7 @@ import (
 	"github.com/Dentsun/allowance/internal/clock"
 	"github.com/Dentsun/allowance/internal/config"
 	"github.com/Dentsun/allowance/internal/owners"
+	"github.com/Dentsun/allowance/internal/wallet"
 )
 
 func main() {
@@ -39,6 +40,14 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	replies, err := wallet.NewKeystore(cfg.MasterKey, "idempotency replies")
+	if err != nil {
+		return err
+	}
+	wallets, err := wallet.NewKeystore(cfg.MasterKey, "wallet keys")
+	if err != nil {
+		return err
+	}
 	owners.WarmUp()
 	pool, err := pgxpool.New(context.Background(), cfg.DatabaseURL)
 	if err != nil {
@@ -55,7 +64,7 @@ func run() error {
 
 	srv := &http.Server{
 		Addr:              net.JoinHostPort(cfg.HTTPHost, strconv.Itoa(cfg.HTTPPort)),
-		Handler:           api.NewRouter(api.Deps{Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: api.DeriveFingerprintKey(cfg.JWTKey)}),
+		Handler:           api.NewRouter(api.Deps{Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: api.DeriveFingerprintKey(cfg.JWTKey), Replies: replies, Wallets: wallets}),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

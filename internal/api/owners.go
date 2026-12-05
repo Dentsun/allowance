@@ -10,8 +10,10 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/Dentsun/allowance/internal/clock"
 	"github.com/Dentsun/allowance/internal/db"
 	"github.com/Dentsun/allowance/internal/owners"
+	"github.com/Dentsun/allowance/internal/wallet"
 )
 
 const uniqueViolation = "23505"
@@ -19,8 +21,10 @@ const uniqueViolation = "23505"
 // server implements ServerInterface. A handler that runs under the idempotency transaction must use q(r)
 // for every query and never the pool: a second connection per request deadlocks under load.
 type server struct {
-	pool   *pgxpool.Pool
-	tokens *owners.Tokens
+	pool    *pgxpool.Pool
+	tokens  *owners.Tokens
+	wallets wallet.Keystore
+	clock   clock.Clock
 }
 
 func (s *server) q(r *http.Request) *db.Queries {

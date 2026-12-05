@@ -61,7 +61,7 @@ func (e *env) routesUnder(prefix string) [][2]string {
 }
 
 // checkScope calls every route under prefix as A: B's ID, an unknown ID and a malformed ID must give one
-// identical 404, and A's own ID must reach the handler (501 while the routes are reserved).
+// identical 404, and A's own ID must reach the handler (anything but 404).
 func (e *env) checkScope(prefix, token string, own, foreign uuid.UUID) {
 	e.t.Helper()
 	for _, r := range e.routesUnder(prefix) {
@@ -78,8 +78,8 @@ func (e *env) checkScope(prefix, token string, own, foreign uuid.UUID) {
 				e.t.Errorf("%s %s %s id: %d %s, want the unknown-id answer %d %s", r[0], r[1], name, c, b, code, want)
 			}
 		}
-		if c, b := call(own.String()); c != http.StatusNotImplemented || !strings.Contains(b, `"not_implemented"`) {
-			e.t.Errorf("%s %s own id: %d %s, want 501 not_implemented", r[0], r[1], c, b)
+		if c, b := call(own.String()); c == http.StatusNotFound {
+			e.t.Errorf("%s %s own id: %d %s, want the handler to answer", r[0], r[1], c, b)
 		}
 	}
 }
