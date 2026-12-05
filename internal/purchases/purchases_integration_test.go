@@ -1,0 +1,653 @@
+//go:build integration
+
+package purchases_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/big"
+	"net/url"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/ethereum/go-ethereum"
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/google/uuid"
+
+	"github.com/Dentsun/allowance/internal/budget"
+	"github.com/Dentsun/allowance/internal/chaintest"
+	"github.com/Dentsun/allowance/internal/db"
+	"github.com/Dentsun/allowance/internal/dbtest"
+	"github.com/Dentsun/allowance/internal/purchases"
+	"github.com/Dentsun/allowance/internal/reasons"
+	"github.com/Dentsun/allowance/internal/wallet"
+	"github.com/Dentsun/allowance/internal/x402"
+)
+
+// B4, B6: one payment, approved, with the money moved exactly once.
+
+func TestPay_PaysOnceAndApproves(t *testing.T) {
+	r := newRig(t)
+	s := newSeller(t, r.anvil)
+	a := r.agent(agentOpts{})
+
+	res := r.pay(a, s.url("/nft/1"), "buy-1")
+	if res.Status != "approved" || res.Amount != "1.50" || res.Currency != "USDC" || res.Source != "wallet" || res.PaymentRef != s.txHash() || res.PaymentRef == "" {
+		t.Fatalf("result = %+v (tx %s)", res, s.txHash())
+	}
+	if res.SellerResponse == nil || res.SellerResponse.Status != 200 || res.SellerResponse.Body != `{"nft":"1"}` {
+		t.Fatalf("seller response = %+v", res.SellerResponse)
+	}
+	if got := r.onChain(a); got != 10*unit-1_500_000 {
+		t.Fatalf("wallet holds %d, want exactly 1.50 less than 10", got)
+	}
+	p := r.purchase(a, "buy-1")
+	if p.Status != "approved" || p.ReservationStatus != "committed" || r.used(a) != 1_500_000 || p.Ref != s.txHash() {
+		t.Fatalf("purchase %+v, counter %d", p, r.used(a))
+	}
+	if len(p.Signed) == 0 || strings.Contains(string(p.Signed), "signature") {
+		t.Fatal("the signed payment is missing or stored in the clear")
+	}
+	plain, err := r.sealer.Open(p.Signed, []byte("purchases:"+p.ID.String()))
+	if err != nil || !strings.Contains(string(plain), s.sawSignatures()[0]) {
+		t.Fatalf("the sealed payment does not hold the signature the seller received: %v", err)
+	}
+}
+
+func TestPay_DuplicateReturnsSameResult(t *testing.T) {
+	r := newRig(t)
+	s := newSeller(t, r.anvil)
+	a := r.agent(agentOpts{})
+
+	first := r.pay(a, s.url("/nft/1"), "dup-1")
+	probes := s.probes.Load()
+	second := r.pay(a, s.url("/nft/1"), "dup-1")
+	if !reflect.DeepEqual(first, second) {
+		t.Fatalf("replay differs:\n first  %+v\n second %+v", first, second)
+	}
+	if s.signed.Load() != 1 || s.probes.Load() != probes || r.purchaseCount(a) != 1 || r.onChain(a) != 10*unit-1_500_000 {
+		t.Fatalf("a replay reached the seller or paid again: %d signed, %d probes (was %d)", s.signed.Load(), s.probes.Load(), probes)
+	}
+}
+
+func TestP3_Concurrent20SamePayMakesOnePayment(t *testing.T) {
+	r := newRigOn(t, dbtest.NewLimited(t, 4))
+	s := newSeller(t, r.anvil)
+	a := r.agent(agentOpts{})
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	results := make([]purchases.Result, 20)
+	errs := make([]error, 20)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range results {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			results[i], errs[i] = r.svc.Pay(ctx, a, purchases.Input{URL: s.url("/nft/1"), RequestID: "same"})
+		}()
+	}
+	close(start)
+	wg.Wait()
+	if ctx.Err() != nil {
+		t.Fatal("the burst did not finish within 30 seconds")
+	}
+	for i := range results {
+		if errs[i] != nil {
+			t.Fatalf("call %d: %v", i, errs[i])
+		}
+		if !reflect.DeepEqual(results[i], results[0]) {
+			t.Fatalf("call %d differs:\n %+v\n %+v", i, results[i], results[0])
+		}
+	}
+	if results[0].Status != "approved" || s.signed.Load() != 1 || r.purchaseCount(a) != 1 || r.onChain(a) != 10*unit-1_500_000 {
+		t.Fatalf("result %+v, %d signed requests, %d purchases, wallet %d", results[0], s.signed.Load(), r.purchaseCount(a), r.onChain(a))
+	}
+}
+
+func TestP3_DifferentRequestIDsPayTwice(t *testing.T) {
+	r := newRig(t)
+	s := newSeller(t, r.anvil)
+	a := r.agent(agentOpts{})
+
+	one, two := r.pay(a, s.url("/nft/1"), "id-1"), r.pay(a, s.url("/nft/1"), "id-2")
+	if one.Status != "approved" || two.Status != "approved" || one.PurchaseID == two.PurchaseID || one.PaymentRef == two.PaymentRef {
+		t.Fatalf("results %+v and %+v", one, two)
+	}
+	if s.signed.Load() != 2 || r.onChain(a) != 10*unit-3*unit || r.used(a) != 3*unit {
+		t.Fatalf("%d payments, wallet %d, counter %d", s.signed.Load(), r.onChain(a), r.used(a))
+	}
+}
+
+// B5: a rule says no, the answer is stored and replayed, and nothing goes to the seller after its 402.
+
+func TestPay_RuleDeclinesAreStoredAndReplayed(t *testing.T) {
+	soon := func(r *rig) *time.Time { d := r.clk.Now().Add(-time.Hour); return &d }
+	table := []struct {
+		name   string
+		setup  func(r *rig) agentOpts
+		before func(r *rig, s *testSeller, a db.Agent)
+		reason reasons.Reason
+		rule   string
+	}{
+		{name: "seller not allowed", setup: func(*rig) agentOpts { return agentOpts{sellers: []string{"other.example"}} }, reason: reasons.SellerNotAllowed, rule: budget.RuleAllowedSellers},
+		{name: "per-purchase cap", setup: func(*rig) agentOpts { return agentOpts{per: unit} }, reason: reasons.LimitExceeded, rule: budget.RulePerPurchaseCap},
+		{name: "frozen", setup: func(*rig) agentOpts { return agentOpts{status: "frozen"} }, reason: reasons.AgentFrozen, rule: budget.RuleFrozen},
+		{name: "expired", setup: func(r *rig) agentOpts { return agentOpts{expires: soon(r)} }, reason: reasons.AgentExpired, rule: budget.RuleExpired},
+		{name: "daily limit", setup: func(*rig) agentOpts { return agentOpts{daily: 2 * unit} }, reason: reasons.LimitExceeded, rule: budget.RuleDailyLimit,
+			before: func(r *rig, s *testSeller, a db.Agent) { // 1.50 is already spent today, so a second 1.50 does not fit in 2.00
+				if res := r.pay(a, s.url("/nft/0"), "earlier"); res.Status != "approved" {
+					t.Fatalf("setup payment: %+v", res)
+				}
+			}},
+		{name: "funds", setup: func(*rig) agentOpts { return agentOpts{mint: -1} }, reason: reasons.InsufficientFunds, rule: budget.RuleFunds},
+	}
+	for _, tc := range table {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			s := newSeller(t, r.anvil)
+			a := r.agent(tc.setup(r))
+			if tc.before != nil {
+				tc.before(r, s, a)
+			}
+			signedBefore := s.signed.Load()
+
+			res := r.pay(a, s.url("/nft/1"), "declined-1")
+			if res.Status != "declined" || res.Reason != tc.reason || res.Retryable || res.Message == "" || res.SellerResponse != nil {
+				t.Fatalf("result = %+v", res)
+			}
+			p := r.purchase(a, "declined-1")
+			if d := purchases.DeclineOf([]byte(p.Raw)); p.Status != "declined" || p.ReservationStatusFound || d == nil || d.Rule != tc.rule {
+				t.Fatalf("stored purchase %+v, decline %+v", p, d)
+			}
+			probes := s.probes.Load()
+			if again := r.pay(a, s.url("/nft/1"), "declined-1"); !reflect.DeepEqual(again, res) {
+				t.Fatalf("replay differs:\n %+v\n %+v", again, res)
+			}
+			if s.signed.Load() != signedBefore || s.probes.Load() != probes {
+				t.Fatal("the seller was sent a payment, or the replay reached the seller")
+			}
+		})
+	}
+}
+
+func TestPay_SellerDown_SellerError_NoRow(t *testing.T) {
+	r := newRig(t)
+	s := newSeller(t, r.anvil)
+	a := r.agent(agentOpts{})
+	dead := s.url("/nft/1")
+	s.srv.Close()
+
+	res := r.pay(a, dead, "down-1")
+	if res.Status != "declined" || res.Reason != reasons.SellerError || !res.Retryable || res.PurchaseID != uuid.Nil {
+		t.Fatalf("result = %+v", res)
+	}
+	if r.purchaseCount(a) != 0 || r.reservationCount(a) != 0 || r.used(a) != 0 {
+		t.Fatal("a seller that was down left a purchase, a reservation or a counter behind")
+	}
+	// The same request ID works once a seller answers.
+	live := newSeller(t, r.anvil)
+	if res := r.pay(a, live.url("/nft/1"), "down-1"); res.Status != "approved" {
+		t.Fatalf("retry with the same request ID: %+v", res)
+	}
+}
+
+func TestPay_ChainRPCDown_ProcessorUnavailable_NoRow(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		down func(r *rig, down bool)
+	}{
+		{"balance read", func(r *rig, down bool) { r.balance.fail.Store(down) }},
+		{"domain read", func(r *rig, down bool) {
+			r.chain.set(func(f *faultChain) {
+				f.domainErr = nil
+				if down {
+					f.domainErr = errors.New("node unreachable")
+				}
+			})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			s := newSeller(t, r.anvil)
+			a := r.agent(agentOpts{})
+			tc.down(r, true)
+
+			res := r.pay(a, s.url("/nft/1"), "rpc-1")
+			if res.Status != "declined" || res.Reason != reasons.ProcessorUnavailable || !res.Retryable {
+				t.Fatalf("result = %+v", res)
+			}
+			if r.purchaseCount(a) != 0 || r.reservationCount(a) != 0 || r.used(a) != 0 || s.signed.Load() != 0 {
+				t.Fatal("an unreachable chain left state behind or sent a payment")
+			}
+			tc.down(r, false)
+			if res := r.pay(a, s.url("/nft/1"), "rpc-1"); res.Status != "approved" {
+				t.Fatalf("retry with the same request ID: %+v", res)
+			}
+		})
+	}
+}
+
+func TestPay_CallerLeavingDuringTheBalanceReadGetsTheContextError(t *testing.T) {
+	r := newRig(t)
+	s := newSeller(t, r.anvil)
+	a := r.agent(agentOpts{})
+	r.balance.block.Store(true)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	_, err := r.svc.Pay(ctx, a, purchases.Input{URL: s.url("/nft/1"), RequestID: "leaves-1"})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want the caller's own deadline and not a processor_unavailable answer", err)
+	}
+	if r.purchaseCount(a) != 0 || s.signed.Load() != 0 {
+		t.Fatal("a caller that left during the balance read left state behind")
+	}
+}
+
+func TestPay_SellerNon402IsReturnedAsIs_NoRow(t *testing.T) {
+	r := newRig(t)
+	s := newSeller(t, r.anvil)
+	s.setMode(modeNo402)
+	a := r.agent(agentOpts{})
+
+	res := r.pay(a, s.url("/nft/1"), "free-1")
+	if res.Status != purchases.StatusFree || res.SellerResponse == nil || res.SellerResponse.Status != 200 || res.SellerResponse.Body != "free nft" || res.SellerResponse.ContentType != "text/plain" {
+		t.Fatalf("result = %+v", res)
+	}
+	if r.purchaseCount(a) != 0 || r.reservationCount(a) != 0 {
+		t.Fatal("a free reply recorded a purchase")
+	}
+}
+
+func TestPay_NoSupportedOption_SellerError(t *testing.T) {
+	other := common.HexToAddress("0x000000000000000000000000000000000000dEaD").Hex()
+	for _, tc := range []struct {
+		name   string
+		offer  func(*x402.Requirements)
+		noHead bool
+	}{
+		{"another token", func(o *x402.Requirements) { o.Asset = other }, false},
+		{"another chain", func(o *x402.Requirements) { o.Network = "eip155:1" }, false},
+		{"another scheme", func(o *x402.Requirements) { o.Scheme = "upto" }, false},
+		{"permit2 transfer", func(o *x402.Requirements) { o.Extra = []byte(`{"assetTransferMethod":"permit2"}`) }, false},
+		{"an amount that is not a number", func(o *x402.Requirements) { o.Amount = "1.5" }, false},
+		{"no header on the 402", nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			s := newSeller(t, r.anvil)
+			if tc.noHead {
+				s.setMode(mode402NoHeader)
+			}
+			s.setOption(tc.offer)
+			a := r.agent(agentOpts{})
+
+			res := r.pay(a, s.url("/nft/1"), "option-1")
+			if res.Status != "declined" || res.Reason != reasons.SellerError || !res.Retryable {
+				t.Fatalf("result = %+v", res)
+			}
+			if r.purchaseCount(a) != 0 || r.reservationCount(a) != 0 || s.signed.Load() != 0 {
+				t.Fatal("an unusable offer left state behind or was paid")
+			}
+		})
+	}
+}
+
+func TestPay_PayeeMismatch_ReleasesAndDeclines(t *testing.T) {
+	r := newRig(t)
+	s := newSeller(t, r.anvil)
+	a := r.agent(agentOpts{payee: "0x000000000000000000000000000000000000dEaD"})
+
+	res := r.pay(a, s.url("/nft/1"), "payee-1")
+	if res.Status != "declined" || res.Reason != reasons.PaymentMismatch || res.Retryable || !strings.Contains(res.Message, "payee") {
+		t.Fatalf("result = %+v", res)
+	}
+	p := r.purchase(a, "payee-1")
+	if d := purchases.DeclineOf([]byte(p.Raw)); p.Status != "declined" || p.ReservationStatus != "released" || d == nil || d.Rule != purchases.RulePayee || r.used(a) != 0 {
+		t.Fatalf("purchase %+v, decline %+v, counter %d", p, d, r.used(a))
+	}
+	if s.signed.Load() != 0 || r.onChain(a) != 10*unit {
+		t.Fatal("a payment was signed for the wrong payee")
+	}
+	if again := r.pay(a, s.url("/nft/1"), "payee-1"); !reflect.DeepEqual(again, res) {
+		t.Fatalf("replay differs: %+v", again)
+	}
+}
+
+func TestPay_PayeeOnFileMatchesWithoutCase(t *testing.T) {
+	r := newRig(t)
+	s := newSeller(t, r.anvil)
+	a := r.agent(agentOpts{payee: strings.ToLower(payTo.Hex())})
+	if res := r.pay(a, s.url("/nft/1"), "payee-ok"); res.Status != "approved" {
+		t.Fatalf("result = %+v", res)
+	}
+}
+
+// B4, B9: the seller failed after taking the payment, or never took it; the token says which.
+
+func TestSettle_SellerErrorButMoneyMoved_PaidNoDelivery(t *testing.T) {
+	r := newRig(t)
+	s := newSeller(t, r.anvil)
+	s.setMode(modeSettleThen500)
+	a := r.agent(agentOpts{})
+
+	res := r.pay(a, s.url("/nft/1"), "nd-1")
+	if res.Status != "paid_no_delivery" || res.Reason != reasons.SellerError || res.Retryable || res.PurchaseID == uuid.Nil {
+		t.Fatalf("result = %+v", res)
+	}
+	p := r.purchase(a, "nd-1")
+	if p.Status != "paid_no_delivery" || p.ReservationStatus != "committed" || r.used(a) != 1_500_000 || r.onChain(a) != 10*unit-1_500_000 {
+		t.Fatalf("purchase %+v, counter %d, wallet %d", p, r.used(a), r.onChain(a))
+	}
+	if again := r.pay(a, s.url("/nft/1"), "nd-1"); !reflect.DeepEqual(again, res) {
+		t.Fatalf("replay differs: %+v", again)
+	}
+}
+
+func TestSettle_BadHeaderButMoneyMoved_Approved(t *testing.T) {
+	r := newRig(t)
+	s := newSeller(t, r.anvil)
+	s.setMode(modeBadHeader)
+	a := r.agent(agentOpts{})
+
+	res := r.pay(a, s.url("/nft/1"), "bad-1")
+	if res.Status != "approved" || res.PaymentRef != "" {
+		t.Fatalf("result = %+v", res)
+	}
+	if p := r.purchase(a, "bad-1"); p.ReservationStatus != "committed" || r.onChain(a) != 10*unit-1_500_000 {
+		t.Fatalf("purchase %+v, wallet %d", p, r.onChain(a))
+	}
+}
+
+func TestSettle_SellerErrorMoneyNotMoved_ExpiresAfterWindow(t *testing.T) {
+	r := newRig(t)
+	s := newSeller(t, r.anvil)
+	s.setMode(mode500)
+	a := r.agent(agentOpts{})
+	done := r.payAsync(context.Background(), a, s.url("/nft/1"), "exp-1")
+
+	r.waitFor("the payment to be sent", func() bool { return s.signed.Load() == 1 })
+	r.clk.Advance(71 * time.Second) // the signed window is 60 seconds, plus the 10 second slack
+	res := <-done
+	if res.Status != "expired" || res.Reason != reasons.PaymentExpired || !res.Retryable {
+		t.Fatalf("result = %+v", res)
+	}
+	p := r.purchase(a, "exp-1")
+	if p.Status != "expired" || p.ReservationStatus != "released" || r.used(a) != 0 || r.onChain(a) != 10*unit {
+		t.Fatalf("purchase %+v, counter %d, wallet %d", p, r.used(a), r.onChain(a))
+	}
+	// Retrying means a new request ID, and the old signature is unused and expired.
+	s.setMode(modeOK)
+	if res := r.pay(a, s.url("/nft/1"), "exp-2"); res.Status != "approved" {
+		t.Fatalf("new request ID: %+v", res)
+	}
+}
+
+func TestSettle_StillInsideWindowWaits(t *testing.T) {
+	r := newRig(t)
+	s := newSeller(t, r.anvil)
+	s.setMode(mode500)
+	a := r.agent(agentOpts{})
+	done := r.payAsync(context.Background(), a, s.url("/nft/1"), "wait-1")
+
+	r.waitFor("the chain to be asked three times", func() bool { return r.chain.authorizationCalls() >= 3 })
+	select {
+	case res := <-done:
+		t.Fatalf("Pay answered inside the window: %+v", res)
+	default:
+	}
+	if p := r.purchase(a, "wait-1"); p.Status != "paying" || p.ReservationStatus != "reserved" {
+		t.Fatalf("purchase %+v, want paying and reserved while the window is open", p)
+	}
+	r.clk.Advance(71 * time.Second)
+	if res := <-done; res.Status != "expired" {
+		t.Fatalf("result = %+v", res)
+	}
+}
+
+func TestSettle_AuthorizationStateErrorLeavesPaying(t *testing.T) {
+	r := newRig(t)
+	s := newSeller(t, r.anvil)
+	s.setMode(mode500)
+	a := r.agent(agentOpts{})
+	r.chain.set(func(f *faultChain) { f.authErr = errors.New("node unreachable") })
+
+	res := r.pay(a, s.url("/nft/1"), "auth-1")
+	if res.Status != purchases.StatusPending || res.Reason != reasons.ProcessorUnavailable || !res.Retryable || !strings.Contains(res.Message, "same request ID") {
+		t.Fatalf("result = %+v", res)
+	}
+	if p := r.purchase(a, "auth-1"); p.Status != "paying" || p.ReservationStatus != "reserved" {
+		t.Fatalf("purchase %+v, want paying and reserved", p)
+	}
+	// The chain answers again, the window has passed and the nonce is unused: the reconciler expires it.
+	r.chain.set(func(f *faultChain) { f.authErr = nil })
+	r.clk.Advance(71 * time.Second)
+	if err := r.rec.Once(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if p := r.purchase(a, "auth-1"); p.Status != "expired" || p.ReservationStatus != "released" {
+		t.Fatalf("after the reconciler: %+v", p)
+	}
+}
+
+func TestSettle_InvalidatesBalanceCacheBeforeCommit(t *testing.T) {
+	r := newRig(t)
+	s := newSeller(t, r.anvil)
+	a := r.agent(agentOpts{})
+	var atInvalidate string
+	r.chain.set(func(f *faultChain) {
+		f.onInvalidate = func() {
+			if p := r.purchase(a, "inv-1"); p.ReservationStatusFound {
+				atInvalidate = p.ReservationStatus
+			}
+		}
+	})
+
+	if res := r.pay(a, s.url("/nft/1"), "inv-1"); res.Status != "approved" {
+		t.Fatalf("result = %+v", res)
+	}
+	if atInvalidate != "reserved" {
+		t.Fatalf("the reservation was %q when the cache was dropped, want reserved (committed only after)", atInvalidate)
+	}
+	// Reserve cached the balance before the payment; a stale entry would still read 10.
+	if got, err := r.chain.Balance(context.Background(), a.WalletAddress); err != nil || got != 10*unit-1_500_000 {
+		t.Fatalf("balance after paying = %d, %v; the cache was not dropped", got, err)
+	}
+}
+
+// B9: a crash after the signed payment is stored. The reconciler finishes it and nothing is paid twice.
+
+// crashAfterPaying leaves a purchase paying: a seller that holds the payment, and a caller that goes away.
+func crashAfterPaying(t *testing.T, r *rig, s *testSeller, a db.Agent, id string) {
+	t.Helper()
+	s.setMode(modeHold)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := r.payAsync(ctx, a, s.url("/nft/1"), id)
+	r.waitFor("the held payment to arrive", func() bool { return s.signed.Load() == 1 })
+	cancel()
+	res := <-done
+	if res.Status != purchases.StatusPending || res.Reason != reasons.ProcessorUnavailable {
+		t.Fatalf("the cancelled caller was told %+v, want pending", res)
+	}
+	p := r.purchase(a, id)
+	if p.Status != "paying" || p.ReservationStatus != "reserved" || len(p.Signed) == 0 || strings.Contains(p.Raw, "signature") {
+		t.Fatalf("purchase after the caller left: %+v", p)
+	}
+}
+
+func TestCrash_AfterPayingStored_ReconcilerSettlesOnce(t *testing.T) {
+	r := newRig(t)
+	s := newSeller(t, r.anvil)
+	a := r.agent(agentOpts{})
+	crashAfterPaying(t, r, s, a, "crash-1")
+
+	s.settleHeld() // the seller put the payment on the chain after the gateway stopped listening
+	r.clk.Advance(71 * time.Second)
+	var wg sync.WaitGroup
+	for range 5 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := r.rec.Once(context.Background()); err != nil {
+				t.Errorf("Once: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if err := r.rec.Once(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	p := r.purchase(a, "crash-1")
+	if p.Status != "paid_no_delivery" || p.ReservationStatus != "committed" || r.used(a) != 1_500_000 || r.onChain(a) != 10*unit-1_500_000 {
+		t.Fatalf("purchase %+v, counter %d, wallet %d", p, r.used(a), r.onChain(a))
+	}
+	if s.signed.Load() != 1 {
+		t.Fatalf("the seller saw %d payments; the reconciler must never resend", s.signed.Load())
+	}
+	if res := r.pay(a, s.url("/nft/1"), "crash-1"); res.Status != "paid_no_delivery" || res.Retryable {
+		t.Fatalf("replay after the crash: %+v", res)
+	}
+}
+
+func TestCrash_NeverUsed_ReconcilerExpires(t *testing.T) {
+	r := newRig(t)
+	s := newSeller(t, r.anvil)
+	a := r.agent(agentOpts{})
+	crashAfterPaying(t, r, s, a, "never-1")
+
+	r.clk.Advance(71 * time.Second)
+	if err := r.rec.Once(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	p := r.purchase(a, "never-1")
+	if p.Status != "expired" || p.Reason != "payment_expired" || p.ReservationStatus != "released" || r.used(a) != 0 || r.onChain(a) != 10*unit {
+		t.Fatalf("purchase %+v, counter %d, wallet %d", p, r.used(a), r.onChain(a))
+	}
+	if res := r.pay(a, s.url("/nft/1"), "never-1"); res.Status != "expired" || !res.Retryable {
+		t.Fatalf("replay: %+v", res)
+	}
+	s.setMode(modeOK)
+	if res := r.pay(a, s.url("/nft/1"), "never-2"); res.Status != "approved" {
+		t.Fatalf("new request ID after the expiry: %+v", res)
+	}
+}
+
+func TestReconciler_ReservedTooLongExpires(t *testing.T) {
+	r := newRig(t)
+	a := r.agent(agentOpts{})
+	out, err := r.budget.Reserve(context.Background(), budget.Request{AgentID: a.ID, DedupeKey: "stuck-1", Rail: "x402", Source: "wallet", SellerHost: "localhost", Currency: "USDC", AmountMicro: 1_500_000})
+	if err != nil || out.Reservation == nil {
+		t.Fatalf("Reserve: %+v, %v", out, err)
+	}
+	r.clk.Advance(2*time.Minute + time.Second)
+	if err := r.rec.Once(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	p := r.purchase(a, "stuck-1")
+	if p.Status != "expired" || p.ReservationStatus != "released" || r.used(a) != 0 {
+		t.Fatalf("purchase %+v, counter %d", p, r.used(a))
+	}
+}
+
+func TestReconciler_SkipsFreshAndInWindow(t *testing.T) {
+	r := newRig(t)
+	s := newSeller(t, r.anvil)
+	a := r.agent(agentOpts{})
+	if _, err := r.budget.Reserve(context.Background(), budget.Request{AgentID: a.ID, DedupeKey: "fresh-1", Rail: "x402", Source: "wallet", SellerHost: "localhost", Currency: "USDC", AmountMicro: unit}); err != nil {
+		t.Fatal(err)
+	}
+	crashAfterPaying(t, r, s, a, "window-1")
+
+	if err := r.rec.Once(context.Background()); err != nil { // nothing is ten seconds old yet
+		t.Fatal(err)
+	}
+	r.clk.Advance(30 * time.Second) // both are old enough to list, neither is due
+	if err := r.rec.Once(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if p := r.purchase(a, "fresh-1"); p.Status != "reserved" || p.ReservationStatus != "reserved" {
+		t.Fatalf("a reserved purchase under two minutes old was touched: %+v", p)
+	}
+	if p := r.purchase(a, "window-1"); p.Status != "paying" {
+		t.Fatalf("a paying purchase inside its window was touched: %+v", p)
+	}
+}
+
+func TestReconciler_RunStopsWithItsContext(t *testing.T) {
+	r := newRig(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { r.rec.Run(ctx); close(done) }()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not stop after its context ended")
+	}
+}
+
+// Secrets never leave the gateway: not in a stored detail, a result or a log line.
+
+func TestPay_NoSignatureInRowsResultsOrLogs(t *testing.T) {
+	logs := captureLogs(t)
+	r := newRig(t)
+	s := newSeller(t, r.anvil)
+	a := r.agent(agentOpts{})
+
+	var all []string
+	for i, mode := range []string{modeOK, modeSettleThen500, mode500, modeBadHeader} {
+		s.setMode(mode)
+		id := fmt.Sprintf("secret-%d", i)
+		failing := errors.New("node unreachable")
+		if mode != mode500 {
+			failing = nil // a payment left paying with an unreadable chain logs its error
+		}
+		r.chain.set(func(f *faultChain) { f.authErr = failing })
+		res := r.pay(a, s.url("/nft/1"), id)
+		all = append(all, fmt.Sprintf("%+v", res), r.purchase(a, id).Raw)
+	}
+	// A failing node whose error carries a provider key in its URL.
+	leaky := &faultChain{Chain: wallet.NewChain(urlErrBackend{}, chaintest.ChainID, chaintest.Token, r.clk, nil)}
+	svc := purchases.NewService(r.pool, r.clk, r.budget, leaky, r.sealer, purchases.Settings{ChainID: chaintest.ChainID, Token: chaintest.Token, HTTPHosts: []string{"localhost"}})
+	if res, err := svc.Pay(context.Background(), a, purchases.Input{URL: s.url("/nft/1"), RequestID: "leaky-1"}); err != nil || res.Reason != reasons.ProcessorUnavailable {
+		t.Fatalf("leaky chain: %+v, %v", res, err)
+	}
+	all = append(all, logs.String())
+
+	signatures := s.sawSignatures()
+	if len(signatures) != 4 {
+		t.Fatalf("seller saw %d signatures, want 4", len(signatures))
+	}
+	haystack := strings.Join(all, "\n")
+	for _, sig := range signatures {
+		if strings.Contains(haystack, strings.TrimPrefix(sig, "0x")) {
+			t.Fatalf("a signature appears in a row, a result or a log line")
+		}
+	}
+	if strings.Contains(haystack, "provider-key-123") {
+		t.Fatal("a provider key from an RPC error appears in a log line")
+	}
+	for _, p := range []string{"secret-0", "secret-1"} {
+		var n int
+		if err := r.pool.QueryRow(context.Background(), "select count(*) from purchases where dedupe_key = $1 and raw::text like '%0x%'", p).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("expected the non-secret payment record in %s: %d, %v", p, n, err)
+		}
+	}
+}
+
+type urlErrBackend struct{}
+
+func (urlErrBackend) CallContract(context.Context, ethereum.CallMsg, *big.Int) ([]byte, error) {
+	return nil, &url.Error{Op: "Post", URL: "https://rpc.example/v3/provider-key-123", Err: errors.New("connection refused")}
+}
+
+func (urlErrBackend) ChainID(context.Context) (*big.Int, error) {
+	return nil, &url.Error{Op: "Post", URL: "https://rpc.example/v3/provider-key-123", Err: errors.New("connection refused")}
+}
