@@ -586,6 +586,25 @@ func TestReconciler_SkipsFreshAndInWindow(t *testing.T) {
 	}
 }
 
+func TestReconciler_PayingRowWithoutPaymentRecord_IsLoggedByID(t *testing.T) {
+	logs := captureLogs(t)
+	r := newRig(t)
+	s := newSeller(t, r.anvil)
+	a := r.agent(agentOpts{})
+	crashAfterPaying(t, r, s, a, "norecord-1")
+	if _, err := r.pool.Exec(context.Background(), "update purchases set raw = '{}' where agent_id = $1 and dedupe_key = 'norecord-1'", a.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	r.clk.Advance(71 * time.Second)
+	if err := r.rec.Once(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if id := r.purchase(a, "norecord-1").ID.String(); !strings.Contains(logs.String(), id) {
+		t.Fatalf("a paying purchase with no payment record was skipped without a log line naming %s: %s", id, logs.String())
+	}
+}
+
 func TestReconciler_RunStopsWithItsContext(t *testing.T) {
 	r := newRig(t)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -600,6 +619,104 @@ func TestReconciler_RunStopsWithItsContext(t *testing.T) {
 }
 
 // Secrets never leave the gateway: not in a stored detail, a result or a log line.
+
+// Failures between the reserve and the stored payment must release the reservation and send nothing.
+
+func TestPay_ReconcilerExpiresBeforeStore_NothingSent(t *testing.T) {
+	r := newRig(t)
+	s := newSeller(t, r.anvil)
+	a := r.agent(agentOpts{})
+	r.chain.set(func(f *faultChain) {
+		f.beforeSign = func(context.Context) { // the reconciler gives up on this purchase while Pay is still signing
+			r.touch(a, "late-1")
+			r.clk.Advance(2*time.Minute + time.Second)
+			if err := r.rec.Once(context.Background()); err != nil {
+				t.Errorf("Once: %v", err)
+			}
+		}
+	})
+
+	res := r.pay(a, s.url("/nft/1"), "late-1")
+	if res.Status != "expired" || !res.Retryable {
+		t.Fatalf("result = %+v, want expired", res)
+	}
+	if s.signed.Load() != 0 {
+		t.Fatalf("the seller received %d signed payments for a purchase the reconciler had released", s.signed.Load())
+	}
+	p := r.purchase(a, "late-1")
+	if p.Status != "expired" || p.ReservationStatus != "released" || len(p.Signed) != 0 || r.used(a) != 0 || r.onChain(a) != 10*unit {
+		t.Fatalf("purchase %+v, counter %d, wallet %d", p, r.used(a), r.onChain(a))
+	}
+}
+
+func TestPay_SignRefusesRequirements_ReleasesAsSellerError(t *testing.T) {
+	r := newRig(t)
+	s := newSeller(t, r.anvil)
+	a := r.agent(agentOpts{})
+	r.chain.set(func(f *faultChain) { f.signErr = wallet.ErrUnsupportedRequirements })
+
+	res := r.pay(a, s.url("/nft/1"), "refused-1")
+	if res.Status != "declined" || res.Reason != reasons.SellerError || !res.Retryable {
+		t.Fatalf("result = %+v", res)
+	}
+	p := r.purchase(a, "refused-1")
+	if p.Status != "declined" || p.Reason != "seller_error" || p.ReservationStatus != "released" || r.used(a) != 0 || s.signed.Load() != 0 {
+		t.Fatalf("purchase %+v, counter %d, signed %d", p, r.used(a), s.signed.Load())
+	}
+}
+
+func TestPay_SignFails_ReleasesAsUnknown(t *testing.T) {
+	logs := captureLogs(t)
+	r := newRig(t)
+	s := newSeller(t, r.anvil)
+	a := r.agent(agentOpts{})
+	r.chain.set(func(f *faultChain) { f.signErr = errors.New("signer exploded") })
+
+	res := r.pay(a, s.url("/nft/1"), "fault-1")
+	if res.Status != "declined" || res.Reason != reasons.Unknown || res.Retryable {
+		t.Fatalf("result = %+v", res)
+	}
+	p := r.purchase(a, "fault-1")
+	if p.Status != "declined" || p.Reason != "unknown" || p.ReservationStatus != "released" || r.used(a) != 0 || s.signed.Load() != 0 {
+		t.Fatalf("purchase %+v, counter %d, signed %d", p, r.used(a), s.signed.Load())
+	}
+	if !strings.Contains(logs.String(), "signer exploded") {
+		t.Fatal("the fault was not logged")
+	}
+}
+
+// A caller that leaves after the reserve did not make the purchase fail: it stays reserved, is answered pending
+// and is expired by the reconciler, so the same request ID is never stuck on a permanent unknown.
+func TestPay_CallerLeavesAfterReserve_StaysReservedAndPending(t *testing.T) {
+	r := newRig(t)
+	s := newSeller(t, r.anvil)
+	a := r.agent(agentOpts{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r.chain.set(func(f *faultChain) { f.beforeSign = func(context.Context) { cancel() } })
+	r.syncClock()
+
+	res, err := r.svc.Pay(ctx, a, purchases.Input{URL: s.url("/nft/1"), RequestID: "gone-1"})
+	if err != nil || res.Status != purchases.StatusPending || res.Reason != reasons.ProcessorUnavailable {
+		t.Fatalf("result = %+v, %v, want pending", res, err)
+	}
+	if p := r.purchase(a, "gone-1"); p.Status != "reserved" || p.ReservationStatus != "reserved" || s.signed.Load() != 0 {
+		t.Fatalf("purchase %+v, signed %d", p, s.signed.Load())
+	}
+
+	r.chain.set(func(f *faultChain) { f.beforeSign = nil })
+	r.touch(a, "gone-1")
+	r.clk.Advance(2*time.Minute + time.Second)
+	if err := r.rec.Once(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if res := r.pay(a, s.url("/nft/1"), "gone-1"); res.Status != "expired" || !res.Retryable {
+		t.Fatalf("replay after the reconciler: %+v", res)
+	}
+	if res := r.pay(a, s.url("/nft/1"), "gone-2"); res.Status != "approved" {
+		t.Fatalf("new request ID: %+v", res)
+	}
+}
 
 func TestPay_NoSignatureInRowsResultsOrLogs(t *testing.T) {
 	logs := captureLogs(t)
@@ -631,6 +748,8 @@ func TestPay_NoSignatureInRowsResultsOrLogs(t *testing.T) {
 	if len(signatures) != 4 {
 		t.Fatalf("seller saw %d signatures, want 4", len(signatures))
 	}
+	// The REST detail is the stored raw passed through, and internal/api's tests plant a marker in signed_payment
+	// to prove the routes never return it.
 	haystack := strings.Join(all, "\n")
 	for _, sig := range signatures {
 		if strings.Contains(haystack, strings.TrimPrefix(sig, "0x")) {

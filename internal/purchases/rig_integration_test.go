@@ -45,6 +45,8 @@ type faultChain struct {
 	authErr      error
 	authCalls    int
 	onInvalidate func()
+	beforeSign   func(ctx context.Context) // runs when Pay asks for a signature, before the real one
+	signErr      error
 }
 
 func (f *faultChain) set(fn func(*faultChain)) {
@@ -61,6 +63,19 @@ func (f *faultChain) Domain(ctx context.Context) (wallet.Domain, error) {
 		return wallet.Domain{}, err
 	}
 	return f.Chain.Domain(ctx)
+}
+
+func (f *faultChain) SignX402(ctx context.Context, ref, from string, req x402.Requirements, id uuid.UUID) (x402.ExactEVMPayload, error) {
+	f.mu.Lock()
+	hook, err := f.beforeSign, f.signErr
+	f.mu.Unlock()
+	if hook != nil {
+		hook(ctx)
+	}
+	if err != nil {
+		return x402.ExactEVMPayload{}, err
+	}
+	return f.Chain.SignX402(ctx, ref, from, req, id)
 }
 
 func (f *faultChain) AuthorizationUsed(ctx context.Context, from string, nonce [32]byte) (bool, error) {

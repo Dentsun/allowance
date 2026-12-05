@@ -95,7 +95,7 @@ func resultFor(p db.GetPurchaseRow) Result {
 		r.Status, r.Reason, r.PaymentRef, r.SellerResponse = "paid_no_delivery", reasons.SellerError, p.PaymentRef, st.SellerResponse
 		r.Message = "The payment was sent and the seller did not deliver. It will not be paid again."
 	case "expired":
-		r.Status, r.Reason, r.Retryable = "expired", reasons.PaymentExpired, true
+		r.Status, r.Reason, r.Retryable, r.SellerResponse = "expired", reasons.PaymentExpired, true, st.SellerResponse
 		r.Message = MessageFor(budget.Decline{Reason: reasons.PaymentExpired}) + newIDAdvice
 	case "declined":
 		d := budget.Decline{Reason: reasons.Reason(p.Reason)}

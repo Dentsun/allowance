@@ -2,6 +2,7 @@ package purchases
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -65,7 +66,10 @@ func (r *Reconciler) settleOne(ctx context.Context, p db.GetPurchaseRow) error {
 		return s.transition(ctx, p.ID, transition{from: "reserved", to: "expired", reason: string(reasons.PaymentExpired)})
 	}
 	pay := parseRaw(p.Raw).Payment
-	if pay == nil || now.Before(time.Unix(pay.ValidBefore, 0).Add(settleSlack)) {
+	if pay == nil {
+		return errors.New("a paying purchase has no readable payment record") // Once logs it with the purchase ID
+	}
+	if now.Before(time.Unix(pay.ValidBefore, 0).Add(settleSlack)) {
 		return nil
 	}
 	_, err := s.settle(ctx, p.ID, *pay, nil, false)

@@ -162,8 +162,11 @@ func (s *Service) Pay(ctx context.Context, agent db.Agent, in Input) (Result, er
 		return Result{Status: StatusFree, SellerResponse: &resp, Message: "The seller did not ask for payment, so nothing was paid."}, nil
 	}
 	required, err := x402.ParsePaymentRequired(reply.header.Get(x402.HeaderRequired))
+	if err != nil {
+		return unrecorded(reasons.SellerError), nil
+	}
 	option, ok := required.Select(s.network, s.asset)
-	if err != nil || !ok {
+	if !ok {
 		return unrecorded(reasons.SellerError), nil
 	}
 	amount, err := option.AmountMicro()
@@ -293,8 +296,13 @@ func (s *Service) abandon(ctx context.Context, id uuid.UUID, d budget.Decline) (
 	return s.result(ctx, id)
 }
 
-// abandonOnFault logs an internal fault, releases the purchase as unknown and returns the fault only if even that failed.
+// abandonOnFault logs an internal fault, releases the purchase as unknown and returns the fault only if even that
+// failed. A caller that left is not a fault: the purchase stays reserved, the answer is pending, and the reconciler
+// expires it, so the same request ID is not stuck on a permanent unknown.
 func (s *Service) abandonOnFault(ctx context.Context, id uuid.UUID, fault error) (Result, error) {
+	if ctx.Err() != nil {
+		return s.result(ctx, id)
+	}
 	slog.ErrorContext(ctx, "pay: internal fault before the payment was stored", "purchase_id", id, "error", fault)
 	res, err := s.abandon(ctx, id, budget.Decline{Reason: reasons.Unknown})
 	if err != nil {

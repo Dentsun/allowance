@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/Dentsun/allowance/internal/x402"
 )
 
 const (
@@ -52,7 +54,7 @@ func (s *Service) call(ctx context.Context, r request, paymentHeader string, tim
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if paymentHeader != "" {
-		req.Header.Set("PAYMENT-SIGNATURE", paymentHeader)
+		req.Header.Set(x402.HeaderSignature, paymentHeader)
 	}
 	resp, err := s.client.Do(req)
 	if err != nil {
