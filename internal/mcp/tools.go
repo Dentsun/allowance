@@ -36,7 +36,7 @@ const (
 func addTools(s *sdk.Server, d Deps) {
 	sdk.AddTool(s, &sdk.Tool{
 		Name:        "get_budget",
-		Description: "Show your wallet address and balance, how much of it is reserved for payments in progress, and your owner's rules: the per-purchase cap, the daily limit, what you have spent today and where you may pay.",
+		Description: "Show your wallet address and balance, how much of it is reserved for payments in progress, and your owner's rules: the per-purchase cap, the daily limit, what you have spent today, where you may pay (any_seller says whether any seller is allowed; otherwise allowed_sellers lists the hosts) and the blocked categories.",
 	}, d.getBudget)
 	sdk.AddTool(s, &sdk.Tool{
 		Name: "pay_x402",
@@ -207,13 +207,13 @@ func payResult(r purchases.Result) payOutput {
 	return out
 }
 
-// cappedResponse keeps the seller's reply to 32 KB whatever the pay flow stored, cutting text on a character
+// cappedResponse keeps the seller's reply to 32 KB whatever the pay flow stored and passes on a cut the pay flow made, cutting text on a character
 // boundary and base64 on a four-character one so the rest still decodes.
 func cappedResponse(s *purchases.SellerResponse) *sellerResponse {
 	if s == nil {
 		return nil
 	}
-	out := &sellerResponse{Status: s.Status, ContentType: s.ContentType, Body: s.Body, Encoding: s.Encoding}
+	out := &sellerResponse{Status: s.Status, ContentType: s.ContentType, Body: s.Body, Encoding: s.Encoding, Truncated: s.Truncated}
 	if len(s.Body) <= maxSellerBody {
 		return out
 	}

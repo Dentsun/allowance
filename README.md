@@ -61,11 +61,11 @@ Every route except sign-up and login needs `Authorization: Bearer <token>`. Ever
 
 ## The agent tools (MCP)
 
-Agents connect to `/mcp` over Streamable HTTP with their own key as the bearer token (`Authorization: Bearer alw_...`). It is not part of `/v1`: no owner token, no `Idempotency-Key`. A missing, unknown, rotated-away or closed-agent key is `401` before any MCP message is read; a frozen or expired agent still connects and is declined later with a reason. The server keeps no session, so a rotated key stops working on the next call.
+Agents connect to `/mcp` over Streamable HTTP with their own key as the bearer token (`Authorization: Bearer alw_...`). It is not part of `/v1`: no owner token, no `Idempotency-Key`. A missing, unknown, rotated-away or closed-agent key is `401` with a `WWW-Authenticate: Bearer` challenge before any MCP message is read; a frozen or expired agent still connects and is declined later with a reason. The server keeps no session, so a rotated key stops working on the next call.
 
 | Tool | Input | Returns |
 | --- | --- | --- |
-| `get_budget` | none | The wallet address, its available and reserved USDC, the rules (per-purchase cap, daily limit, spent today, allowed sellers, expiry, frozen) and `card` (`{"connected": false}` until an issuer is linked) |
+| `get_budget` | none | The wallet address, its available and reserved USDC, the rules (per-purchase cap, daily limit, spent today, whether any seller is allowed (`any_seller`) or which hosts are (`allowed_sellers`), blocked categories, expiry, frozen) and `card` (`{"connected": false}` until an issuer is linked) |
 | `pay_x402` | `url`, `request_id`, optional `method` and `body` | `approved`, `declined` with a reason and a retry flag, `paid_no_delivery`, `expired`, `pending` or `free`; the seller's reply is in `seller_response`, cut at 32 KB. There is no amount, payee or address input |
 | `list_purchases` | optional `limit` (1 to 50, default 20) | The agent's own purchases, newest first |
 

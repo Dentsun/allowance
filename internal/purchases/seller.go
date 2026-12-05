@@ -68,10 +68,10 @@ func (s *Service) call(ctx context.Context, r request, paymentHeader string, tim
 	return sellerReply{status: resp.StatusCode, header: resp.Header, body: b}, nil
 }
 
-// response keeps the reply as data: the body is cut at 32 KB and stored as text when it is UTF-8 without a NUL
+// response keeps the reply as data: the body is cut at 32 KB (Truncated says so) and stored as text when it is UTF-8 without a NUL
 // byte (Postgres JSON cannot hold one), else as base64.
 func (r sellerReply) response() SellerResponse {
-	out := SellerResponse{Status: r.status, ContentType: r.header.Get("Content-Type")}
+	out := SellerResponse{Status: r.status, ContentType: r.header.Get("Content-Type"), Truncated: len(r.body) > maxStoredBody}
 	body := r.body
 	if len(body) > maxStoredBody {
 		body = body[:maxStoredBody]

@@ -1,6 +1,7 @@
 package purchases
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -137,16 +138,28 @@ func TestSellerResponse_StoredAsDataCutAtThirtyTwoKB(t *testing.T) {
 	})
 	t.Run("long text is cut at 32 KB", func(t *testing.T) {
 		got := reply([]byte(strings.Repeat("a", 40<<10))).response()
-		if len(got.Body) != 32<<10 || got.Encoding != "" {
-			t.Fatalf("%d bytes, encoding %q", len(got.Body), got.Encoding)
+		if len(got.Body) != 32<<10 || got.Encoding != "" || !got.Truncated {
+			t.Fatalf("%d bytes, encoding %q, truncated %v", len(got.Body), got.Encoding, got.Truncated)
+		}
+	})
+	t.Run("text of exactly 32 KB is not marked cut", func(t *testing.T) {
+		if got := reply([]byte(strings.Repeat("a", 32<<10))).response(); got.Truncated {
+			t.Fatal("marked truncated")
+		}
+	})
+	t.Run("long binary is cut at 32 KB and marked", func(t *testing.T) {
+		got := reply(bytes.Repeat([]byte{0xff}, 40<<10)).response()
+		raw, err := base64.StdEncoding.DecodeString(got.Body)
+		if err != nil || got.Encoding != "base64" || len(raw) != 32<<10 || !got.Truncated {
+			t.Fatalf("encoding %q, %d bytes, truncated %v, %v", got.Encoding, len(raw), got.Truncated, err)
 		}
 	})
 	t.Run("a cut inside a rune keeps valid text as text", func(t *testing.T) {
 		// 32768 is odd, so the two-byte rune below straddles the cut.
 		body := strings.Repeat("a", 32<<10-1) + strings.Repeat("\u00e9", 10)
 		got := reply([]byte(body)).response()
-		if got.Encoding != "" || got.Body != strings.Repeat("a", 32<<10-1) {
-			t.Fatalf("encoding %q, %d bytes", got.Encoding, len(got.Body))
+		if got.Encoding != "" || got.Body != strings.Repeat("a", 32<<10-1) || !got.Truncated {
+			t.Fatalf("encoding %q, %d bytes, truncated %v", got.Encoding, len(got.Body), got.Truncated)
 		}
 	})
 	t.Run("binary is base64", func(t *testing.T) {

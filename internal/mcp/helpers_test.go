@@ -51,3 +51,16 @@ func text(res *sdk.CallToolResult) string {
 	}
 	return out
 }
+
+// callOnce connects, calls one tool and returns the error instead of failing, so goroutines can use it.
+func callOnce(url, key, tool string, args map[string]any) (*sdk.CallToolResult, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	transport := &sdk.StreamableClientTransport{Endpoint: url, HTTPClient: &http.Client{Transport: bearer{key}}}
+	session, err := sdk.NewClient(&sdk.Implementation{Name: "test", Version: "v0"}, nil).Connect(ctx, transport, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = session.Close() }()
+	return session.CallTool(ctx, &sdk.CallToolParams{Name: tool, Arguments: args})
+}

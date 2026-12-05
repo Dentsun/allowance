@@ -141,7 +141,7 @@ func (r *rig) purchase(a db.Agent, requestID string, amount int64) budget.Outcom
 	return out
 }
 
-func (r *rig) status(key string) int {
+func (r *rig) status(key string) (int, string) {
 	r.t.Helper()
 	req, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, r.srv.URL, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
 	req.Header.Set("Content-Type", "application/json")
@@ -154,7 +154,7 @@ func (r *rig) status(key string) int {
 		r.t.Fatal(err)
 	}
 	_ = resp.Body.Close()
-	return resp.StatusCode
+	return resp.StatusCode, resp.Header.Get("WWW-Authenticate")
 }
 
 func TestAuth_OnlyALiveAgentKeyOpensTheEndpoint(t *testing.T) {
@@ -181,8 +181,12 @@ func TestAuth_OnlyALiveAgentKeyOpensTheEndpoint(t *testing.T) {
 		"live agent": {liveKey, http.StatusOK}, "frozen agent still connects": {frozenKey, http.StatusOK},
 		"the new key after rotation": {fresh.Plain, http.StatusOK},
 	} {
-		if got := r.status(tt.key); got != tt.want {
+		got, challenge := r.status(tt.key)
+		if got != tt.want {
 			t.Errorf("%s = %d, want %d", name, got, tt.want)
+		}
+		if tt.want == http.StatusUnauthorized && !strings.HasPrefix(challenge, "Bearer") {
+			t.Errorf("%s: WWW-Authenticate = %q, want a Bearer challenge", name, challenge)
 		}
 	}
 }
@@ -350,17 +354,26 @@ func TestP3_PayX402_ConcurrentCallsWithOneRequestIDMakeOneRow(t *testing.T) {
 	url, _ := sellerAsking402(t)
 	const callers = 12
 	results := make([]map[string]any, callers)
+	errs := make([]error, callers)
 	var wg sync.WaitGroup
 	for i := range callers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			s := connect(t, r.srv.URL, key)
-			results[i] = structured(t, call(t, s, "pay_x402", map[string]any{"url": url, "request_id": "race"}).StructuredContent)
+			res, err := callOnce(r.srv.URL, key, "pay_x402", map[string]any{"url": url, "request_id": "race"})
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			results[i] = structured(t, res.StructuredContent)
 		}()
 	}
 	wg.Wait()
 	for i, got := range results {
+		if errs[i] != nil {
+			t.Errorf("call %d: %v", i, errs[i])
+			continue
+		}
 		if !jsonEqual(got, results[0]) || got["status"] != "declined" {
 			t.Errorf("call %d = %v, call 0 = %v", i, got, results[0])
 		}
@@ -382,5 +395,24 @@ func TestPayX402_InvalidURLIsAToolErrorAndNothingIsSent(t *testing.T) {
 	}
 	if hits() != 0 || purchaseCount(t, r, a) != 0 {
 		t.Error("something was sent or stored")
+	}
+}
+
+func TestPayX402_LongTextReplyFromTheRealPayFlowIsMarkedTruncated(t *testing.T) {
+	r := newRig(t)
+	_, key := r.agent(agentOpts{})
+	seller := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = w.Write([]byte(strings.Repeat("a", 100<<10)))
+	}))
+	t.Cleanup(seller.Close)
+	url := strings.Replace(seller.URL, "127.0.0.1", "localhost", 1)
+	res := call(t, connect(t, r.srv.URL, key), "pay_x402", map[string]any{"url": url, "request_id": "long"})
+	if res.IsError {
+		t.Fatalf("tool error: %s", text(res))
+	}
+	got := structured(t, res.StructuredContent)["seller_response"].(map[string]any)
+	if body := got["body"].(string); got["truncated"] != true || len(body) != maxSellerBody {
+		t.Fatalf("truncated=%v, body %d bytes; want true and %d", got["truncated"], len(got["body"].(string)), maxSellerBody)
 	}
 }
