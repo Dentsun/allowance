@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -13,13 +14,17 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Dentsun/allowance/db/migrations"
 	"github.com/Dentsun/allowance/internal/api"
+	"github.com/Dentsun/allowance/internal/budget"
 	"github.com/Dentsun/allowance/internal/clock"
 	"github.com/Dentsun/allowance/internal/config"
+	"github.com/Dentsun/allowance/internal/db"
 	"github.com/Dentsun/allowance/internal/owners"
+	"github.com/Dentsun/allowance/internal/purchases"
 	"github.com/Dentsun/allowance/internal/wallet"
 )
 
@@ -48,6 +53,10 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	signedPayments, err := wallet.NewKeystore(cfg.MasterKey, "signed payments")
+	if err != nil {
+		return err
+	}
 	owners.WarmUp()
 	pool, err := pgxpool.New(context.Background(), cfg.DatabaseURL)
 	if err != nil {
@@ -62,6 +71,20 @@ func run() error {
 		return err
 	}
 
+	// The dial does not connect, so a wrong URL shows up at the first payment. Its error repeats the URL, which may
+	// hold a provider key, so it is replaced.
+	eth, err := ethclient.DialContext(context.Background(), cfg.ChainRPCURL)
+	if err != nil {
+		return errors.New("dial the chain RPC: ALLOWANCE_CHAIN_RPC_URL is not usable")
+	}
+	defer eth.Close()
+	signer := wallet.NewSoftwareSigner(wallets, func(ctx context.Context, ref string) ([]byte, error) {
+		return db.New(pool).GetWalletKey(ctx, ref)
+	})
+	chain := wallet.NewChain(eth, cfg.ChainID, cfg.TokenAddress, clock.System{}, signer)
+	pay := purchases.NewService(pool, clock.System{}, budget.NewService(pool, clock.System{}, chain), chain, signedPayments,
+		purchases.Settings{ChainID: cfg.ChainID, Token: cfg.TokenAddress, HTTPHosts: cfg.SellerHTTPHosts})
+
 	srv := &http.Server{
 		Addr:              net.JoinHostPort(cfg.HTTPHost, strconv.Itoa(cfg.HTTPPort)),
 		Handler:           api.NewRouter(api.Deps{Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: api.DeriveFingerprintKey(cfg.JWTKey), Replies: replies, Wallets: wallets}),
@@ -69,6 +92,18 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	// The reconciler writes to the pool, so it must have stopped before the deferred pool.Close runs.
+	reconcileCtx, stopReconciler := context.WithCancel(ctx)
+	reconcilerDone := make(chan struct{})
+	go func() {
+		defer close(reconcilerDone)
+		purchases.NewReconciler(pay).Run(reconcileCtx)
+	}()
+	defer func() {
+		stopReconciler()
+		<-reconcilerDone
+	}()
 
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()
