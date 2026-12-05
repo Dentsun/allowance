@@ -85,7 +85,7 @@ func abiString(t *testing.T, word string) string {
 		t.Fatalf("string result too short: %q", word)
 	}
 	length, ok := new(big.Int).SetString(word[64:128], 16)
-	if !ok || !length.IsInt64() || int(length.Int64())*2 > len(word)-128 {
+	if !ok || length.Cmp(big.NewInt(int64((len(word)-128)/2))) > 0 {
 		t.Fatalf("bad string length in %q", word)
 	}
 	raw, err := hex.DecodeString(word[128 : 128+int(length.Int64())*2])
@@ -145,15 +145,20 @@ func TestDeployerCanMint(t *testing.T) {
 	var receipt struct {
 		Status string `json:"status"`
 	}
+	found := false
 	for range 50 {
 		raw := rpc(t, "eth_getTransactionReceipt", txHash)
 		if string(raw) != "null" {
 			if err := json.Unmarshal(raw, &receipt); err != nil {
 				t.Fatal(err)
 			}
+			found = true
 			break
 		}
 		time.Sleep(100 * time.Millisecond)
+	}
+	if !found {
+		t.Fatalf("no receipt for %s after 5s", txHash)
 	}
 	if receipt.Status != "0x1" {
 		t.Fatalf("mint receipt status = %q, want 0x1", receipt.Status)

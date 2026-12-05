@@ -163,6 +163,26 @@ contract MockUSDCTest is Test {
         token.transferFrom(alice, carol, 301);
     }
 
+    function test_RevertWhen_RecipientIsZeroAddress() public {
+        vm.prank(alice);
+        vm.expectRevert(MockUSDC.InvalidRecipient.selector);
+        token.transfer(address(0), 1);
+
+        vm.prank(alice);
+        token.approve(bob, 1);
+        vm.prank(bob);
+        vm.expectRevert(MockUSDC.InvalidRecipient.selector);
+        token.transferFrom(alice, address(0), 1);
+
+        Auth memory a = _auth();
+        a.to = address(0);
+        (uint8 v, bytes32 r, bytes32 s) = _sign(alicePk, a);
+        vm.expectRevert(MockUSDC.InvalidRecipient.selector);
+        _submit(a, v, r, s);
+        assertFalse(token.authorizationState(alice, a.nonce));
+        assertEq(token.balanceOf(alice), ALICE_FUNDS);
+    }
+
     // transferWithAuthorization
 
     function test_TransferWithAuthorization_MovesFundsAndMarksNonceUsed() public {
@@ -345,6 +365,7 @@ contract MockUSDCTest is Test {
     }
 
     function testFuzz_TransferWithAuthorization(uint256 pk, address to, uint256 value, bytes32 nonce) public {
+        vm.assume(to != address(0));
         pk = bound(pk, 1, SECP256K1_ORDER - 1);
         value = bound(value, 0, type(uint128).max);
         address from = vm.addr(pk);

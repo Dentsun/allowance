@@ -21,6 +21,7 @@ Open mint means anyone can create tokens. Never deploy it to a public chain.
 - Anyone can mint. There is no owner, no roles, no blacklist and no pause, and it is not upgradeable.
 - No `receiveWithAuthorization`, `cancelAuthorization`, `permit` or contract-wallet (EIP-1271) signatures.
 - Errors are custom errors, not revert strings.
+- `transfer`, `transferFrom` and `transferWithAuthorization` revert with `InvalidRecipient` on a zero `to`, like real USDC. `mint` and `approve` still accept the zero address, where real USDC rejects it.
 
 ## Tests
 

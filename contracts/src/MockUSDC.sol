@@ -10,6 +10,7 @@ contract MockUSDC {
     error AuthorizationExpired();
     error AuthorizationAlreadyUsed();
     error InvalidSignature();
+    error InvalidRecipient();
     error InsufficientBalance();
     error InsufficientAllowance();
 
@@ -99,6 +100,7 @@ contract MockUSDC {
     }
 
     function _transfer(address from, address to, uint256 value) private {
+        if (to == address(0)) revert InvalidRecipient();
         uint256 balance = balanceOf[from];
         if (balance < value) revert InsufficientBalance();
         balanceOf[from] = balance - value;
