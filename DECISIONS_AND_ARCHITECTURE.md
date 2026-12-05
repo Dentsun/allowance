@@ -1,0 +1,161 @@
+# Allowance: decisions and architecture
+
+> **KEEP THIS FILE IN SYNC.** Update it in the same change as the thing it describes:
+> - a new or changed ADR: add or edit its row in the decision log (section 4);
+> - code that changes a component, flow or boundary: edit section 3;
+> - a decision settled, or a new open question: move it between sections 4 and 5;
+> - every edit: add a line to the changelog (section 8).
+>
+> If a decision here and an ADR disagree, the ADR wins and this file is wrong: fix it. Never change a recorded decision silently: supersede it with a new ADR and mark the old row "Superseded".
+> Agents: do not end a task that touches a decision, a boundary or a flow without updating this file. It is how the owner keeps understanding what the agents built.
+
+Last updated: 2026-12-04. State of the repo when written: governance files only, no code yet.
+
+## 1. The ecosystem
+
+Three portfolio systems are meant to work together as one app ecosystem:
+
+| System | Role | Repo |
+| --- | --- | --- |
+| **Drizzle and Pour** | Issuer processor: real-time card authorization (Drizzle), clearing, USDC settlement and treasury (Pour) | `drizzle-and-pour` |
+| **Allowance** (this repo) | Spending gateway for AI agents: gives each agent a wallet and rules, pays sellers on the agent's behalf | `allowance` |
+| **shop3** | A storefront for AI agents, exposed as an MCP; sells goods by card and NFTs in USDC | `shop3` |
+
+```text
+ agent / owner client
+        | MCP (alw_ key)
+        v
+ +-------------+  x402 (USDC) / checkout session   +---------------+
+ |  Allowance  | --------------------------------> |     shop3     |
+ |  gateway    |                                   |  (MCP + REST) |
+ +-------------+                                   +---------------+
+        | issuer API (agents, API client token)            | acquirer API (cards)
+        v                                                  v
+ +------------------------------------------------------------------+
+ |  Drizzle and Pour: card authorization, ledger, clearing, USDC    |
+ |  treasury and settlement (network-sim plays network and acquirer)|
+ +------------------------------------------------------------------+
+```
+
+Who calls whom: Allowance calls shop3 and Drizzle. shop3 calls Drizzle's acquirer API only. Drizzle never calls Allowance, and shop3 never calls Allowance. A payer looks up the payment provider itself (it is never taken from a seller-supplied URL).
+
+The bar for the whole ecosystem: not a production app (testnet, no clients), so security is not hardened and small edge cases can wait; it must show solid system design, scalable-systems thinking, and work with the stated properties (idempotency, atomic checks, invariants). AI agents write most of the code, so choose by outcome, not effort.
+
+## 2. Allowance in one page
+
+**Purpose.** An owner creates an agent and sets rules (per-purchase cap, daily limit, allowed merchants, blocked categories, expiry). Every agent gets its own USDC wallet. An optional issuer connection (Drizzle first) adds a card. The agent is an MCP client holding an `alw_` key; it can only spend through the gateway, and the gateway enforces the rules.
+
+**Actors.** Owner (signs up, creates agents, sets rules, gives tasks, freezes an agent). Agent (MCP client). Operator (asks why a payment was declined). Merchant (shop3 or any x402 seller).
+
+**Components.** `gateway` (the service), `runner` (the agent brain: an LLM or a script), `allowancectl` (CLI), and a sample x402 seller. One Go module.
+
+**Stack.** Go 1.25.4, PostgreSQL (`pgx` v5, `sqlc`, `goose`), the official MCP Go SDK over Streamable HTTP, Chi with `oapi-codegen`, `go-ethereum` with Foundry/Anvil and a `MockUSDC` token that implements EIP-3009, `templ` with htmx, OpenTelemetry, Prometheus, `slog`. Tests: testcontainers and `rapid`. Money is `int64` micros, never floats; decimal strings in JSON; UUIDv7 IDs.
+
+**MCP tools.** `get_budget`, `pay_x402`, `pay_checkout`, `list_purchases`, `finish_task`.
+
+**Main flows.**
+- `pay_x402`: the agent asks to buy an NFT; the seller answers HTTP 402 with the price; the gateway checks the rules, reserves the amount, signs a USDC authorization (EIP-3009) from the agent's wallet and retries. The authorization nonce is derived from the purchase ID, so a retry cannot pay twice.
+- `pay_checkout`: the gateway reads the shop's checkout session, swaps the card for a one-time token (bound to one session, one merchant, a maximum amount and a short time) at an allow-listed payment provider, then completes the session. The shop never sees a card number.
+- Both flows run check-and-reserve in one Postgres transaction (a row lock plus a conditional update on the day's usage), so two simultaneous purchases cannot both pass the limit. A 30-second reconciler settles purchases that got stuck.
+- Issuer linking: the owner pastes a Drizzle API client ID and secret; the gateway exchanges them for a 15-minute token, verifies them, and refreshes a minute early. A 401 marks the connection broken.
+
+**Issuer rule sync.** Per-purchase cap, daily limit, allowed merchants, blocked categories and expiry are pushed to Drizzle (rounded down to cents). Card payments are refused until the rule version is synced. Drizzle uses cents; Allowance uses micros.
+
+**State.** Built: nothing but governance (README, rules, licence, ADRs 0001 to 0008, `docs/acceptance.md`, an empty `go.mod`). Designed: the full v1 spec (private) with an epic order of core and wallet payments, then tasks and brains, then paying shop3 from the wallet, then the issuer connection and card checkout, then both sources together. Roughly 16 working days of design; agents are expected to compress that heavily. Git: the governance commit on `dev`, plus a pull request adding ADRs 0005 to 0008, the acceptance criteria and this file. No CI, Makefile or Compose yet (deliberate, ADR 0004).
+
+**Dependencies on the other two systems** (these gate the card path):
+- Drizzle: the agent API (create agent, allocate and return funds, card), API clients with scopes and a token endpoint, the acquirer API for one-time payment tokens, merchant fields in authorization, and the `agent` event topic.
+- shop3: the checkout session API (card path, needs shop3's checkout, MCP and acquirer adapter built) and the NFT purchase API (x402).
+
+## 3. Decision log
+
+Status: **Accepted** (an ADR exists), **Decided** (settled in the private spec or by the owner, ADR still to write), **Proposed** (not yet confirmed; needs a yes or a change), **Superseded**.
+
+"Options not picked" is filled in where the reason was recorded. "(not recorded)" means the alternative was not written down: add it when the ADR is written.
+
+| # | Decision | Status | Options not picked | Why | Cost to change |
+| --- | --- | --- | --- | --- | --- |
+| ADR 0001 | Apache-2.0 licence | Accepted | MIT | Patent grant; matches Drizzle | Low |
+| ADR 0002 | The design spec stays private; committed files must stand alone and not cite spec section numbers or its decision and requirement IDs | Accepted | Publish the spec | Keeps the repo readable without a private file | Low |
+| ADR 0003 | Git hooks and agent setup (`.claude/`, `CLAUDE.md`, lefthook) stay local | Accepted | Commit them | Personal tooling is not part of the product | Low |
+| ADR 0004 | Governance-first skeleton: the first commit has rules and licence only; CI, Makefile, Compose arrive with the step that needs them | Accepted | Scaffold everything up front | No placeholder code | Low |
+| ADR 0005 | Acceptance scenario and safety property IDs (B and P) are public, in `docs/acceptance.md` (amends 0002) | Accepted | Keep them private | Lets docs reference test scenarios | Low |
+| ADR 0006 | CI runs only on release pull requests into `main`; per-task checks run locally; `make smoke` run by hand | Accepted | CI on every PR | Saves time on a solo project; mirrors Drizzle's earlier rule | Medium: add CI later |
+| ADR 0007 | The all-three scenarios (B10 to B21) are checked twice: against fakes in every task, and against the real stacks in `make smoke` before a release | Accepted (picked on Denton's delegation, confirmed 2026-12-04) | See the ADR's Considered Options | Many pass conditions (a hold on a sub-account, a zero trial balance) can only be seen in Drizzle and Pour; fakes keep every task fast | Low |
+| ADR 0008 | The issuer connection is checked every five minutes (configurable); a refusal or missing agent scope marks it broken, a timeout leaves it as it was | Accepted (picked on Denton's delegation, confirmed 2026-12-04) | See the ADR's Considered Options | Card payments use the network's one-time token, so a revoked key would otherwise go unnoticed | Low |
+| Brains | Three interchangeable agent brains (LLM, scripted, other) behind one interface | Decided | One fixed brain | Lets tests be deterministic and demos use real LLMs | Low |
+| Wallet and card | Every agent has its own USDC wallet; Drizzle adds a card; the seller decides which one pays; `get_budget` shows both | Decided | Card only; wallet only | Shows both on-chain and card payment paths | High |
+| Accounts | Separate owner accounts, linked to Drizzle by an API key pair; tenancy by owner | Decided | A shared login with Drizzle | A gateway never holds the owner's password | High |
+| Agent key | The `alw_` agent key is the bearer token itself (stored as a SHA-256 hash), no token exchange | Decided 2026-12-04 | A JWT exchange for agents | Fewer moving parts for a demo | Medium |
+| x402 client | x402 v2, exact scheme, client written in this repo | Decided 2026-12-04 | A third-party x402 library | The protocol is small and the SDKs keep changing | Medium |
+| Language | Go everywhere; the LLM runner is provider-neutral | Decided 2026-12-04 | A second language for the runner | One toolchain for agents to debug | Medium |
+| Delivery address | The gateway hard-codes where an NFT goes: the owner's delivery address, else the agent's wallet | Decided 2026-12-04 | Let the model choose | A prompt injection cannot redirect goods | Low |
+| Card custody | The gateway holds the card and swaps it for a one-time token | Proposed | The agent holds the card | The agent's brain never sees card data | High |
+| Source of truth for price and payee | Amounts and payees come from the seller's record, not from the model | Proposed | Trust the model's numbers | Prompt-injection defence | Medium |
+| Two layers of rules | Rules live in the gateway; the issuer's limits are a second layer | Proposed | Rules in one place only | Defence in depth, but rules can drift (listed as a risk) | Medium |
+| Decline reasons | Eleven reasons, each with a retry flag | Proposed | Raw issuer codes | An agent can act on a reason | Low |
+| Seller support | The pay tools work with any seller that follows the protocol | Proposed | shop3 only | Shows the gateway is general | Low |
+| Wallet key | A software keystore first (AES-256-GCM behind `Keystore` and `Signer` interfaces), a smart account later | Proposed | A smart account with an on-chain cap now | Fast to build; the interface keeps the upgrade open | Medium |
+| Surfaces | Allowance ships an API, a CLI and plain pages; the combined dashboard lives in Drizzle | Proposed | A full dashboard here | Keeps this repo small | Low |
+| Agent credential in Drizzle | None: the integrator acts for the agent with the owner's API client | Proposed | One key per agent | One secret per owner | Medium |
+| Drizzle connection | One connection per owner | Proposed | One per agent | Simpler to link and revoke | Medium |
+| Money | `int64` micros, no floats; decimal strings in JSON; UUIDv7 IDs | Decided | Floats; integer cents | Exact arithmetic with room for sub-cent prices | High |
+| Check and reserve | One Postgres transaction per purchase (row lock plus conditional update on the day's usage) | Decided | Read the limit, then spend | Closes the race between check and spend | High |
+| Retry safety | Deterministic payment nonce from the purchase ID; purchase ID is the idempotency key to the shop | Decided | A random nonce | A retry cannot pay twice | High |
+| Daily limit | Counted across both sources (wallet and card) | Decided | Separate limits per source | One budget per agent | Medium |
+| Task limits | 30 steps, 5 minutes and a cost cap per task | Decided | No limits | Stops runaway agents | Low |
+| Owner login | argon2id passwords and a 15-minute JWT | Decided | bcrypt; long-lived tokens | Standard, easy to explain | Low |
+| Reconciler | A 30-second reconciler finishes stuck purchases | Decided | Manual repair only | Crash safety | Low |
+
+### Decisions made elsewhere that affect this repo
+
+Settled during the Drizzle and Pour milestone 2 interview on 2026-12-04 (see that repo's file for the options and reasons):
+- Drizzle builds the agent funding postings in its ledger now, and all its agent hooks inside milestone 2. Allowance's card path depends on them.
+- Drizzle's account service gets a minimal real create, freeze and close agent path in milestone 2; API clients and the rest follow right after.
+- Drizzle's authorization checks the daily limit in its own policy service and checks funds atomically in the ledger when it places the hold.
+
+## 4. How a decision is recorded here
+
+1. Interview or decide; for a choice with more than one reasonable option, list the options with pros and cons first.
+2. After confirmation, write the ADR (`docs/adr/NNNN-title.md`, status `accepted`) and add or update its row above.
+3. If it changes a component or flow, update section 2 and the ecosystem diagram in section 1.
+4. Add a changelog line.
+
+## 5. Open questions and pending decisions
+
+- Which MCP Go SDK version (check when the gateway is first built).
+- Which LLM library for the runner, where its API key lives, and the default cost cap.
+- When the wallet becomes a smart account with an on-chain cap.
+- How a wallet is funded from Drizzle (needs a Drizzle withdrawal feature).
+- An OAuth connect flow instead of a pasted key pair (planned later).
+- Whether the hosted demo runs real LLM agents.
+- Whether a card-only agent can be created directly from Drizzle's dashboard.
+- Names still open: `gateway`, `runner`, the `agent` topic.
+- Several rows above are Proposed; each needs a yes and an ADR before the task that depends on it.
+
+## 6. Risks
+
+- Three repos compete for time with the Drizzle core.
+- Rules held in two places can drift.
+- x402 and MCP SDKs keep changing.
+- A prompt injection finds a path no rule covers.
+- Wallet key leakage from the software keystore (testnet only).
+- Card numbers held by the gateway look like bad practice (synthetic numbers only).
+- Model cost on a hosted demo; faucet limits.
+- The private spec and the public docs can drift; hooks and the secret scan are local only.
+
+## 7. Glossary
+
+- **x402:** a way to pay over HTTP. The seller replies "402 payment required" with a price; the buyer signs a payment and retries.
+- **EIP-3009:** a USDC feature that lets a holder sign a transfer that someone else submits, so the signer needs no gas.
+- **MCP:** Model Context Protocol, how an AI agent discovers and calls tools.
+- **Idempotency key:** a label on a request so sending it twice has the effect of once.
+- **Reconciler:** a background job that finds half-finished work and completes or undoes it.
+- **Sub-account:** a ledger account under an owner's account that holds one agent's money.
+
+## 8. Changelog
+
+| Date | Change |
+| --- | --- |
+| 2026-12-04 | File created from the repo's ADRs and private spec, and the ecosystem review. |
+| 2026-12-04 | Synced with ADRs 0007 and 0008 and `docs/acceptance.md`, which landed after the file was created. |

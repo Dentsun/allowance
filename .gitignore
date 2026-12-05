@@ -22,7 +22,7 @@ docs/sessions/
 docs/deps.md
 
 # The design spec stays private (ADR 0002)
-docs/spec.md
+docs/allowance_spec.md
 
 # Go build output
 /bin/
