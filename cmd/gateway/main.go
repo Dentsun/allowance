@@ -46,7 +46,7 @@ func run() error {
 	}
 	defer pool.Close()
 	// The pool connects lazily, so this is the first call that needs the database: the gateway exits if it
-	// cannot reach or migrate it, and Compose restarts or reports it.
+	// cannot reach or migrate it, and `make up` then fails.
 	migrateCtx, cancelMigrate := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancelMigrate()
 	if err := migrations.Up(migrateCtx, pool); err != nil {

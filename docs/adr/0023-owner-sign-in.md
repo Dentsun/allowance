@@ -30,6 +30,6 @@ Docs read 2026-12-05 (with `go doc`): https://pkg.go.dev/golang.org/x/crypto/arg
 
 - Sign-up reveals that an email is taken (409 `email_taken`).
 - There is no login rate limit yet.
-- There is no refresh and no revocation: a token works until it expires, and a deleted owner is caught only because `GET /v1/owners/me` looks the row up.
+- There is no refresh and no revocation: a token works until it expires, and a deleted owner is caught only because `GET` and `PATCH /v1/owners/me` look the row up.
 - The delivery address is checked for shape (`0x` and 40 hex digits, not zero) but not for its EIP-55 checksum; that arrives with the wallet task.
 - Rotating `ALLOWANCE_JWT_KEY` signs everyone out and, because the idempotency fingerprint derives from it (ADR 0024), makes old keys conflict instead of replay.
