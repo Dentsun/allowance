@@ -1,0 +1,31 @@
+# Secrets: never committed. Use env.example (no leading dot) for examples.
+.env
+.env.*
+
+# Machine-specific Claude Code files
+CLAUDE.local.md
+
+# lefthook per-machine overrides
+lefthook-local.yml
+.lefthook-local.yml
+
+# Claude Code setup and agent working files: local only, not part of the application (ADR 0003)
+.claude/
+CLAUDE.md
+skills-lock.json
+scripts/hooks/
+lefthook.yml
+docs/plan.md
+docs/decisions-pending.md
+docs/environment.md
+docs/sessions/
+docs/deps.md
+
+# The design spec stays private (ADR 0002)
+docs/spec.md
+
+# Go build output
+/bin/
+*.test
+*.out
+coverage.*
