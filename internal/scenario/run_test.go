@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -119,7 +120,10 @@ func newFakeGateway(t *testing.T, opts ...func(*fakeGateway)) *fakeGateway {
 	return g
 }
 
-type recordedFaults struct{ calls []string }
+type recordedFaults struct {
+	calls       []string
+	failUnpause int // how many Unpause calls fail before one succeeds
+}
 
 func (f *recordedFaults) Pause(_ context.Context, s string) error {
 	f.calls = append(f.calls, "pause "+s)
@@ -127,6 +131,10 @@ func (f *recordedFaults) Pause(_ context.Context, s string) error {
 }
 func (f *recordedFaults) Unpause(_ context.Context, s string) error {
 	f.calls = append(f.calls, "unpause "+s)
+	if f.failUnpause > 0 {
+		f.failUnpause--
+		return errors.New("docker hiccup")
+	}
 	return nil
 }
 
@@ -206,6 +214,30 @@ func TestRun_AFailedStepStillResumesThePausedService(t *testing.T) {
 	}
 	if strings.Join(faults.calls, ",") != "pause anvil,unpause anvil" {
 		t.Errorf("faults = %v, want the pause followed by an unpause even though the step failed", faults.calls)
+	}
+}
+
+func TestRun_AnUnpauseThatFailsIsRetriedAtExit(t *testing.T) {
+	g := newFakeGateway(t)
+	sc, err := Parse([]byte(runDoc + "  - {fault: {unpause: anvil}}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	faults := &recordedFaults{failUnpause: 1}
+	if err := runner(g, io.Discard, faults).Run(context.Background(), sc); err == nil {
+		t.Fatal("run succeeded although the unpause step failed")
+	}
+	if strings.Join(faults.calls, ",") != "pause anvil,unpause anvil,unpause anvil" {
+		t.Errorf("faults = %v, want a second unpause at exit because the first failed", faults.calls)
+	}
+}
+
+func TestStepDescribe_OmitsAMissingRequestID(t *testing.T) {
+	if got := (Step{Tool: "get_budget"}).describe(); got != "get_budget" {
+		t.Errorf("describe = %q, want just the tool", got)
+	}
+	if got := (Step{Tool: "pay", Args: map[string]any{"request_id": "r1"}}).describe(); got != "pay r1" {
+		t.Errorf("describe = %q, want the tool and the request ID", got)
 	}
 }
 

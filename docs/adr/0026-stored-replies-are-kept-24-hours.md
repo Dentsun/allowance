@@ -26,3 +26,4 @@ A stored reply to a create or rotate call holds the agent key in the clear (seal
 - A replay after 24 hours is not a replay. Clients that retry a day later must expect a new object.
 - The hourly sweep is not instant: a row can outlive its window by up to an hour.
 - A key rotation of the JWT key still makes older keys conflict instead of replay (ADR 0024); the sweep removes them in the end.
+- A replay of a row right at the 24-hour edge can race the sweep: if the delete commits between the claim finding the row and the read of its reply, the read finds nothing and the client gets a 500. A client retrying at exactly that moment retries again and gets a new request. Accepted.

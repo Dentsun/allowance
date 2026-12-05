@@ -83,7 +83,10 @@ func (s Step) describe() string {
 	case s.Wait != "":
 		return "wait " + s.Wait
 	}
-	return fmt.Sprintf("%s %v", s.Tool, s.Args["request_id"])
+	if id, ok := s.Args["request_id"]; ok {
+		return fmt.Sprintf("%s %v", s.Tool, id)
+	}
+	return s.Tool
 }
 
 // provision returns the sessions it opened even when it fails, so the caller can close them.
@@ -167,8 +170,11 @@ func (r Runner) step(ctx context.Context, sc *Scenario, sessions map[string]*sdk
 			paused[s.Fault.Pause] = true
 			return r.Faults.Pause(ctx, s.Fault.Pause)
 		}
-		delete(paused, s.Fault.Unpause)
-		return r.Faults.Unpause(ctx, s.Fault.Unpause)
+		err := r.Faults.Unpause(ctx, s.Fault.Unpause)
+		if err == nil {
+			delete(paused, s.Fault.Unpause) // a failed unpause stays marked so the exit cleanup retries it
+		}
+		return err
 	}
 	agent := s.Agent
 	if agent == "" {

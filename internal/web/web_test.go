@@ -142,19 +142,19 @@ func (g *rig) login(t *testing.T) *http.Cookie {
 
 func TestAgents_NeedsASession(t *testing.T) {
 	g := newRig(t)
-	for name, cookie := range map[string]*http.Cookie{
-		"no cookie":      nil,
-		"a made-up one":  {Name: cookieName, Value: "not-a-token"}, //nolint:gosec // a request cookie in a test
-		"an expired one": nil,
+	expired, _, _ := g.toks.Issue(owner)
+	g.clk.Advance(owners.TokenLifetime + time.Second)
+	for _, tc := range []struct {
+		name   string
+		cookie *http.Cookie
+	}{
+		{"no cookie", nil},
+		{"a made-up one", &http.Cookie{Name: cookieName, Value: "not-a-token"}}, //nolint:gosec // a request cookie in a test
+		{"an expired one", &http.Cookie{Name: cookieName, Value: expired}},      //nolint:gosec // a request cookie in a test
 	} {
-		if name == "an expired one" {
-			tok, _, _ := g.toks.Issue(owner)
-			cookie = &http.Cookie{Name: cookieName, Value: tok} //nolint:gosec // a request cookie in a test
-			g.clk.Advance(owners.TokenLifetime + time.Second)
-		}
-		rec := g.do(http.MethodGet, "/agents", nil, cookie)
+		rec := g.do(http.MethodGet, "/agents", nil, tc.cookie)
 		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/login" {
-			t.Errorf("%s: %d %q, want a redirect to /login", name, rec.Code, rec.Header().Get("Location"))
+			t.Errorf("%s: %d %q, want a redirect to /login", tc.name, rec.Code, rec.Header().Get("Location"))
 		}
 	}
 	if rec := g.do(http.MethodGet, "/", nil, nil); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/agents" {
@@ -211,12 +211,12 @@ func TestAgents_ListEscapesNamesCarriesTheTokenAndRenewsTheCookie(t *testing.T) 
 	if rec.Code != http.StatusOK || strings.Contains(body, "<script>alert") || !strings.Contains(body, "&lt;script&gt;alert(1)&lt;/script&gt;") {
 		t.Fatalf("%d: the agent's name must come out escaped: %s", rec.Code, body)
 	}
-	if g.api.bearer != "Bearer "+c.Value {
-		t.Errorf("the API saw %q, want the cookie's token as a bearer", g.api.bearer)
-	}
 	renewed := sessionCookie(t, rec)
 	if renewed == nil || renewed.Value == c.Value {
 		t.Fatalf("an active owner's cookie should be renewed with a newer token: %v", renewed)
+	}
+	if g.api.bearer != "Bearer "+renewed.Value {
+		t.Errorf("the API saw %q, want the renewed token as a bearer", g.api.bearer)
 	}
 	g.clk.Advance(10 * time.Minute) // the first token is past its 15 minutes, the renewed one is not
 	if rec := g.do(http.MethodGet, "/agents", nil, renewed); rec.Code != http.StatusOK {

@@ -138,7 +138,7 @@ func (s *server) session(w http.ResponseWriter, r *http.Request) (string, bool) 
 		return "", false
 	}
 	s.setSession(w, r, fresh)
-	return c.Value, true
+	return fresh, true
 }
 
 func (s *server) signupForm(w http.ResponseWriter, r *http.Request) {

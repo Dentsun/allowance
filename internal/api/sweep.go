@@ -15,6 +15,7 @@ const IdempotencyRetention = 24 * time.Hour
 
 // SweepIdempotency deletes stored replies older than IdempotencyRetention and returns how many. A request still
 // in flight holds an uncommitted row, which the delete cannot see.
+// shortcut: the delete scans idempotency by created_at with no index, add one when the table grows.
 func SweepIdempotency(ctx context.Context, q db.DBTX, clk clock.Clock) (int64, error) {
 	return db.New(q).DeleteIdempotencyBefore(ctx, clk.Now().Add(-IdempotencyRetention))
 }
