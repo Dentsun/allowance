@@ -53,7 +53,7 @@ func TestNormalizeHost(t *testing.T) {
 			t.Errorf("NormalizeHost(%q) = %q, %v; want %q", in, got, err, want)
 		}
 	}
-	for _, in := range []string{"", "host:8080", "https://host", "host/path", "user@host", "ho st", "-host", "host-", "a..b", "[::1]", "münchen.example", ".host", "host.", "h?x", "h#x"} {
+	for _, in := range []string{"", "host:8080", "https://host", "host/path", "user@host", "ho st", "-host", "host-", "a..b", "[::1]", "127.0.0.1", "10.0.0.1", "169.254.169.254", "2130706433", "0x7f.0.0.1", "0x7f.0.0.0x1", "0x", "münchen.example", ".host", "host.", "h?x", "h#x"} {
 		if got, err := agents.NormalizeHost(in); err == nil {
 			t.Errorf("NormalizeHost(%q) = %q, want an error", in, got)
 		}

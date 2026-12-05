@@ -22,6 +22,9 @@ func (e *env) insertAgent(owner uuid.UUID) uuid.UUID {
 		`insert into agents (owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref)
 		 values ($1, 'test agent', $2, 'alw_test', $3, $4) returning id`,
 		owner, []byte(u), "0x"+u, u).Scan(&id)
+	if err == nil {
+		_, err = e.pool.Exec(context.Background(), "insert into rules (agent_id, per_purchase_micro, daily_micro) values ($1, 1000000, 5000000)", id)
+	}
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -61,7 +64,7 @@ func (e *env) routesUnder(prefix string) [][2]string {
 }
 
 // checkScope calls every route under prefix as A: B's ID, an unknown ID and a malformed ID must give one
-// identical 404, and A's own ID must reach the handler (anything but 404).
+// identical 404, and A's own ID must reach the handler (neither 404 nor 500; 501 is a route not built yet).
 func (e *env) checkScope(prefix, token string, own, foreign uuid.UUID) {
 	e.t.Helper()
 	for _, r := range e.routesUnder(prefix) {
@@ -78,8 +81,8 @@ func (e *env) checkScope(prefix, token string, own, foreign uuid.UUID) {
 				e.t.Errorf("%s %s %s id: %d %s, want the unknown-id answer %d %s", r[0], r[1], name, c, b, code, want)
 			}
 		}
-		if c, b := call(own.String()); c == http.StatusNotFound {
-			e.t.Errorf("%s %s own id: %d %s, want the handler to answer", r[0], r[1], c, b)
+		if c, b := call(own.String()); c == http.StatusNotFound || c == http.StatusInternalServerError {
+			e.t.Errorf("%s %s own id: %d %s, want the handler to answer without an error", r[0], r[1], c, b)
 		}
 	}
 }

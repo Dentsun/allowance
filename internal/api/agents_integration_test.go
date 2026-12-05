@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -128,7 +129,7 @@ func TestCreateAgent_StoresHashAndCiphertextOnly(t *testing.T) {
 	if strings.Contains(string(keyEnc), string(raw)) || len(keyEnc) <= len(raw) {
 		t.Error("key_enc holds the private key in the clear")
 	}
-	// P4: no plaintext agent key in any stored reply.
+	// no plaintext agent key in any stored reply (ADR 0014).
 	if n := e.count("select count(*) from idempotency where position(convert_to('alw_', 'utf8') in response) > 0"); n != 0 {
 		t.Errorf("%d stored replies hold a plaintext key", n)
 	}
@@ -211,6 +212,29 @@ func TestCreateAgent_RejectsBadInput(t *testing.T) {
 	}
 	if n := e.count("select count(*) from agents"); n != 0 {
 		t.Errorf("%d agents were created by bad requests", n)
+	}
+}
+
+// pgx scans timestamptz into time.Local, so a non-UTC local zone must not leak into the reply.
+func TestGetAgent_TimesAreUTC(t *testing.T) {
+	prev := time.Local
+	time.Local = time.FixedZone("test", 3*3600)
+	t.Cleanup(func() { time.Local = prev })
+	e := newEnv(t)
+	_, token := e.signUp("a@example.com")
+	body := `{"name":"a","rules":{"per_purchase":"1","daily":"2","any_seller":true},"expires_at":"` + t0.Add(time.Hour).Format(time.RFC3339) + `"}`
+	rec, a := e.createAgent(token, "k", body)
+	if rec.Code != 201 {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	for name, rec := range map[string]*httptest.ResponseRecorder{"create": rec, "get": e.call(http.MethodGet, "/v1/agents/"+a.Id.String(), token, "", "")} {
+		var raw map[string]any
+		decode(t, rec, &raw)
+		for _, f := range []string{"created_at", "expires_at"} {
+			if v, _ := raw[f].(string); !strings.HasSuffix(v, "Z") {
+				t.Errorf("%s %s = %q, want UTC", name, f, v)
+			}
+		}
 	}
 }
 
@@ -386,8 +410,50 @@ func TestUpdateAgent_ConcurrentDifferentKeysSerialize(t *testing.T) {
 	}
 	var got api.Agent
 	decode(t, e.call(http.MethodGet, path, token, "", ""), &got)
-	if got.Rules.Version < 2 || got.Rules.Version > 21 {
-		t.Errorf("version = %d", got.Rules.Version)
+	if got.Rules.Version != 21 {
+		t.Errorf("version = %d, want 21: one bump per patch", got.Rules.Version)
+	}
+}
+
+// Patches of different fields run in the one read-merge-write the agent row lock serializes. Without the
+// lock a patch merges into a stale read and its reply shows the other field rolled back.
+func TestUpdateAgent_ConcurrentPatchesOfDifferentFieldsLoseNothing(t *testing.T) {
+	e := newLimitedEnv(t)
+	_, token := e.signUp("a@example.com")
+	a := e.mustCreateAgent(token)
+	path := "/v1/agents/" + a.Id.String()
+	replies := burst(t, 20, func(i int, ctx context.Context) *httptest.ResponseRecorder {
+		body := fmt.Sprintf(`{"rules":{"per_purchase":"%d"}}`, 2+i)
+		if i%2 == 1 {
+			body = fmt.Sprintf(`{"rules":{"blocked_categories":["c%d"]}}`, i)
+		}
+		return e.callCtx(ctx, http.MethodPatch, path, token, uuid.NewString(), body)
+	})
+	byVersion := map[int64]api.Agent{}
+	for i, rec := range replies {
+		var got api.Agent
+		if rec.Code != 200 {
+			t.Fatalf("reply %d: %d %s", i, rec.Code, rec.Body)
+		}
+		decode(t, rec, &got)
+		byVersion[got.Rules.Version] = got
+	}
+	prev := a.Rules
+	for v := int64(2); v <= 21; v++ {
+		got, ok := byVersion[v]
+		if !ok {
+			t.Fatalf("no reply carries version %d: versions must be 2 to 21, one per patch", v)
+		}
+		pp, bc := got.Rules.PerPurchase != prev.PerPurchase, !slices.Equal(got.Rules.BlockedCategories, prev.BlockedCategories)
+		if pp == bc {
+			t.Errorf("version %d changed per_purchase=%v and blocked_categories=%v, want exactly one: an update was lost", v, pp, bc)
+		}
+		prev = got.Rules
+	}
+	var final api.Agent
+	decode(t, e.call(http.MethodGet, path, token, "", ""), &final)
+	if final.Rules.Version != 21 || final.Rules.PerPurchase != prev.PerPurchase || !slices.Equal(final.Rules.BlockedCategories, prev.BlockedCategories) {
+		t.Errorf("stored agent %+v differs from the last reply %+v", final.Rules, prev)
 	}
 }
 

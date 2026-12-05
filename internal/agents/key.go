@@ -73,7 +73,19 @@ func NormalizeHost(s string) (string, error) {
 			}
 		}
 	}
+	if isNumericLabel(h[strings.LastIndexByte(h, '.')+1:]) {
+		return "", errors.New("agents: an IP address is not a seller host")
+	}
 	return h, nil
+}
+
+// isNumericLabel reports whether a host's last label is a decimal or 0x number: URL parsers read such a host as an IPv4 address.
+func isNumericLabel(l string) bool {
+	digits, isDigit := l, func(c rune) bool { return c >= '0' && c <= '9' }
+	if rest, ok := strings.CutPrefix(l, "0x"); ok {
+		digits, isDigit = rest, func(c rune) bool { return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' }
+	}
+	return strings.IndexFunc(digits, func(c rune) bool { return !isDigit(c) }) < 0
 }
 
 // NormalizeCategory validates a blocked category and lower-cases it.

@@ -46,9 +46,14 @@ func normalizeAll(items []string, normalize func(string) (string, error)) ([]str
 }
 
 func agentBody(a db.Agent, r ruleValues, version int64) Agent {
+	var expires *time.Time
+	if a.ExpiresAt != nil {
+		utc := a.ExpiresAt.UTC()
+		expires = &utc
+	}
 	return Agent{
 		Id: a.ID, Name: a.Name, Status: AgentStatus(a.Status), WalletAddress: a.WalletAddress, KeyPrefix: a.KeyPrefix,
-		ExpiresAt: a.ExpiresAt, CreatedAt: a.CreatedAt.UTC(),
+		ExpiresAt: expires, CreatedAt: a.CreatedAt.UTC(),
 		Rules: Rules{
 			PerPurchase: money.Format(r.perPurchase), Daily: money.Format(r.daily), AnySeller: r.anySeller,
 			BlockedCategories: orEmpty(r.blocked), AllowedSellers: orEmpty(r.sellers), Version: version,
