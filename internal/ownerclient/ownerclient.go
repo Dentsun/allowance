@@ -1,0 +1,125 @@
+// Package ownerclient is a small client for the owner REST API, used by the CLI and the scripted runner. Every
+// mutating call carries a fresh Idempotency-Key.
+package ownerclient
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/Dentsun/allowance/internal/api"
+)
+
+// Error is a refusal by the gateway: its status and the reason it gave. The message is left out on purpose.
+type Error struct {
+	Status int
+	Reason string
+}
+
+func (e *Error) Error() string { return fmt.Sprintf("gateway answered %d %s", e.Status, e.Reason) }
+
+// IsStatus reports whether err is a gateway refusal with that HTTP status.
+func IsStatus(err error, status int) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Status == status
+}
+
+// Client talks to one gateway as one owner. Call Login before the calls that need a token.
+type Client struct {
+	base  string
+	http  *http.Client
+	token string
+}
+
+// New returns a Client for the gateway at base, such as http://127.0.0.1:8081.
+func New(base string) *Client {
+	return &Client{base: base, http: &http.Client{Timeout: 30 * time.Second}}
+}
+
+func (c *Client) do(ctx context.Context, method, path string, in, out any) error {
+	var body io.Reader
+	if in != nil {
+		b, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
+	if err != nil {
+		return err
+	}
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	if method != http.MethodGet {
+		req.Header.Set("Idempotency-Key", uuid.NewString())
+	}
+	resp, err := c.http.Do(req) //nolint:gosec // the gateway URL is the operator's own setting
+	if err != nil {
+		return fmt.Errorf("reach the gateway: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode >= 300 {
+		var e api.Error
+		_ = json.Unmarshal(raw, &e)
+		return &Error{Status: resp.StatusCode, Reason: e.Reason}
+	}
+	if out == nil {
+		return nil
+	}
+	return json.Unmarshal(raw, out)
+}
+
+// SignUp creates the owner.
+func (c *Client) SignUp(ctx context.Context, email, password string) error {
+	return c.do(ctx, http.MethodPost, "/v1/owners", api.Credentials{Email: email, Password: password}, nil)
+}
+
+// Login gets a session token and keeps it for the next calls. It lasts 15 minutes.
+func (c *Client) Login(ctx context.Context, email, password string) error {
+	var s api.Session
+	if err := c.do(ctx, http.MethodPost, "/v1/sessions", api.Credentials{Email: email, Password: password}, &s); err != nil {
+		return err
+	}
+	c.token = s.Token
+	return nil
+}
+
+// CreateAgent creates an agent. The reply holds the agent key, which the gateway shows only once.
+func (c *Client) CreateAgent(ctx context.Context, in api.AgentCreate) (api.AgentWithKey, error) {
+	var out api.AgentWithKey
+	return out, c.do(ctx, http.MethodPost, "/v1/agents", in, &out)
+}
+
+// ListAgents returns the owner's agents.
+func (c *Client) ListAgents(ctx context.Context) ([]api.Agent, error) {
+	var out []api.Agent
+	return out, c.do(ctx, http.MethodGet, "/v1/agents", nil, &out)
+}
+
+// GetAgent reads one agent.
+func (c *Client) GetAgent(ctx context.Context, id uuid.UUID) (api.Agent, error) {
+	var out api.Agent
+	return out, c.do(ctx, http.MethodGet, "/v1/agents/"+id.String(), nil, &out)
+}
+
+// PatchAgent changes an agent's rules or freezes it.
+func (c *Client) PatchAgent(ctx context.Context, id uuid.UUID, in api.AgentUpdate) (api.Agent, error) {
+	var out api.Agent
+	return out, c.do(ctx, http.MethodPatch, "/v1/agents/"+id.String(), in, &out)
+}

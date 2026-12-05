@@ -1,0 +1,32 @@
+# B4: an agent with a $5 wallet pays the sample seller $1.50 four times.
+# Three payments succeed on-chain; the fourth is declined as insufficient_funds; nothing else moves.
+name: B4
+description: A $5 wallet pays a $1.50 seller four times
+agents:
+  - id: buyer
+    rules: {per_purchase: "1.50", daily: "10.00", allowed_sellers: [seller]}
+    fund: "5.00"
+steps:
+  - tool: pay_x402
+    args: {url: "http://seller:8080/nft/1", request_id: b4-1}
+    expect: {status: approved, amount: "1.50", currency: USDC, source: wallet, payment_ref: "<nonempty>", retryable: "<absent>"}
+  - tool: pay_x402
+    args: {url: "http://seller:8080/nft/2", request_id: b4-2}
+    expect: {status: approved, amount: "1.50", payment_ref: "<nonempty>"}
+  - tool: pay_x402
+    args: {url: "http://seller:8080/nft/3", request_id: b4-3}
+    expect: {status: approved, amount: "1.50", payment_ref: "<nonempty>"}
+  - tool: pay_x402
+    args: {url: "http://seller:8080/nft/4", request_id: b4-4}
+    expect: {status: declined, reason: insufficient_funds, retryable: false, payment_ref: "<absent>"}
+  - tool: get_budget
+    expect:
+      wallet: {available: "0.50", reserved: "0.00"}
+      rules: {spent_today: "4.50"}
+  - tool: list_purchases
+    expect:
+      purchases:
+        - {status: declined, reason: insufficient_funds}
+        - {status: approved, amount: "1.50"}
+        - {status: approved, amount: "1.50"}
+        - {status: approved, amount: "1.50"}

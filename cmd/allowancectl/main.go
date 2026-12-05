@@ -1,0 +1,184 @@
+// Command allowancectl manages agents from a terminal through the gateway's owner API. It logs in on every run
+// with ALLOWANCE_OWNER_EMAIL and ALLOWANCE_OWNER_PASSWORD, so it keeps no token on disk.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/Dentsun/allowance/internal/api"
+	"github.com/Dentsun/allowance/internal/devchain"
+	"github.com/Dentsun/allowance/internal/money"
+	"github.com/Dentsun/allowance/internal/ownerclient"
+)
+
+const usage = `usage: allowancectl <command>
+
+  signup                                     create the owner account
+  agent create --name N --per-purchase 1.50 --daily 10.00 [--seller host[,host]] [--any-seller] [--expires-in 24h]
+  agent list
+  agent freeze <id> | unfreeze <id>
+  agent allow-seller <id> <host>
+  fund <wallet-address> <amount>             mint mock USDC on the local chain (demo only)
+
+environment: ALLOWANCE_GATEWAY_URL (default http://127.0.0.1:8081), ALLOWANCE_OWNER_EMAIL, ALLOWANCE_OWNER_PASSWORD`
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	if err := run(ctx, os.Args[1:], os.Getenv, os.Stdout); err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, "allowancectl:", err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, args []string, getenv func(string) string, out io.Writer) error {
+	if len(args) == 0 {
+		return errors.New(usage)
+	}
+	if args[0] == "fund" {
+		return fund(ctx, args[1:], getenv, out)
+	}
+	gateway := getenv("ALLOWANCE_GATEWAY_URL")
+	if gateway == "" {
+		gateway = "http://127.0.0.1:8081"
+	}
+	email, password := getenv("ALLOWANCE_OWNER_EMAIL"), getenv("ALLOWANCE_OWNER_PASSWORD")
+	if email == "" || password == "" {
+		return errors.New("set ALLOWANCE_OWNER_EMAIL and ALLOWANCE_OWNER_PASSWORD")
+	}
+	c := ownerclient.New(gateway)
+	switch {
+	case args[0] == "signup":
+		if err := c.SignUp(ctx, email, password); err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintln(out, "signed up", email)
+		return nil
+	case args[0] == "agent" && len(args) > 1:
+		if err := c.Login(ctx, email, password); err != nil {
+			return err
+		}
+		return agentCommand(ctx, c, args[1], args[2:], out)
+	}
+	return errors.New(usage)
+}
+
+func agentCommand(ctx context.Context, c *ownerclient.Client, verb string, args []string, out io.Writer) error {
+	switch verb {
+	case "create":
+		return create(ctx, c, args, out)
+	case "list":
+		agents, err := c.ListAgents(ctx)
+		if err != nil {
+			return err
+		}
+		w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+		_, _ = fmt.Fprintln(w, "ID\tNAME\tSTATUS\tWALLET\tKEY\tPER PURCHASE\tDAILY")
+		for _, a := range agents {
+			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s…\t%s\t%s\n", a.Id, a.Name, a.Status, a.WalletAddress, a.KeyPrefix, a.Rules.PerPurchase, a.Rules.Daily)
+		}
+		return w.Flush()
+	case "freeze", "unfreeze":
+		if len(args) != 1 {
+			return errors.New(usage)
+		}
+		id, err := uuid.Parse(args[0])
+		if err != nil {
+			return err
+		}
+		frozen := verb == "freeze"
+		a, err := c.PatchAgent(ctx, id, api.AgentUpdate{Frozen: &frozen})
+		if err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(out, "%s is %s\n", a.Id, a.Status)
+		return nil
+	case "allow-seller":
+		if len(args) != 2 {
+			return errors.New(usage)
+		}
+		id, err := uuid.Parse(args[0])
+		if err != nil {
+			return err
+		}
+		a, err := c.GetAgent(ctx, id)
+		if err != nil {
+			return err
+		}
+		sellers := append(append([]string{}, a.Rules.AllowedSellers...), args[1])
+		if a, err = c.PatchAgent(ctx, id, api.AgentUpdate{Rules: &api.RulesPatch{AllowedSellers: &sellers}}); err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(out, "%s may pay: %s\n", a.Id, strings.Join(a.Rules.AllowedSellers, ", "))
+		return nil
+	}
+	return errors.New(usage)
+}
+
+func create(ctx context.Context, c *ownerclient.Client, args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("agent create", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	name := fs.String("name", "", "the agent's name")
+	perPurchase := fs.String("per-purchase", "", "cap on one purchase, such as 1.50")
+	daily := fs.String("daily", "", "cap on one day's spending, such as 10.00")
+	sellers := fs.String("seller", "", "allowed seller host names, comma separated")
+	anySeller := fs.Bool("any-seller", false, "allow any seller")
+	expires := fs.Duration("expires-in", 0, "expire the agent after this long")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *name == "" || *perPurchase == "" || *daily == "" {
+		return errors.New("--name, --per-purchase and --daily are required")
+	}
+	in := api.AgentCreate{Name: *name, Rules: api.RulesInput{PerPurchase: *perPurchase, Daily: *daily}}
+	if *sellers != "" {
+		list := strings.Split(*sellers, ",")
+		in.Rules.AllowedSellers = &list
+	}
+	if *anySeller {
+		in.Rules.AnySeller = anySeller
+	}
+	if *expires > 0 {
+		at := time.Now().Add(*expires)
+		in.ExpiresAt = &at
+	}
+	a, err := c.CreateAgent(ctx, in)
+	if err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(out, "agent   %s\nwallet  %s\nkey     %s\n(the key is not shown again; rotate it to get a new one)\n", a.Id, a.WalletAddress, a.Key)
+	return nil
+}
+
+func fund(ctx context.Context, args []string, getenv func(string) string, out io.Writer) error {
+	if len(args) != 2 {
+		return errors.New(usage)
+	}
+	micros, err := money.Parse(args[1])
+	if err != nil {
+		return fmt.Errorf("amount: %w", err)
+	}
+	rpc, token := getenv("ALLOWANCE_CHAIN_RPC_URL"), getenv("ALLOWANCE_TOKEN_ADDRESS")
+	if rpc == "" {
+		rpc = devchain.LocalRPCURL
+	}
+	if token == "" {
+		token = devchain.LocalMockUSDC
+	}
+	if err := devchain.Mint(ctx, rpc, token, args[0], micros); err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(out, "minted %s to %s\n", money.Format(micros), args[0])
+	return nil
+}

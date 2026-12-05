@@ -1,0 +1,59 @@
+# B5: the owner's rules. Each agent breaks one rule against the $1.50 seller and is declined; nothing is paid.
+# Every agent holds $5, so a final get_budget shows the money did not move.
+name: B5
+description: A seller not on the list, a price over the cap, a frozen agent, an expired agent, over the daily limit
+agents:
+  - id: not-listed
+    rules: {per_purchase: "2.00", daily: "10.00", allowed_sellers: [other.example]}
+    fund: "5.00"
+  - id: over-cap
+    rules: {per_purchase: "1.00", daily: "10.00", allowed_sellers: [seller]}
+    fund: "5.00"
+  - id: frozen
+    rules: {per_purchase: "2.00", daily: "10.00", allowed_sellers: [seller]}
+    fund: "5.00"
+    frozen: true
+  - id: expired
+    rules: {per_purchase: "2.00", daily: "10.00", allowed_sellers: [seller]}
+    fund: "5.00"
+    expires_in: 3s
+  - id: over-daily
+    rules: {per_purchase: "2.00", daily: "1.00", allowed_sellers: [seller]}
+    fund: "5.00"
+steps:
+  - agent: not-listed
+    tool: pay_x402
+    args: {url: "http://seller:8080/nft/1", request_id: b5-seller}
+    expect: {status: declined, reason: seller_not_allowed, retryable: false}
+  - agent: over-cap
+    tool: pay_x402
+    args: {url: "http://seller:8080/nft/1", request_id: b5-cap}
+    expect: {status: declined, reason: limit_exceeded, retryable: false}
+  - agent: frozen
+    tool: pay_x402
+    args: {url: "http://seller:8080/nft/1", request_id: b5-frozen}
+    expect: {status: declined, reason: agent_frozen, retryable: false}
+  - wait: 5s
+  - agent: expired
+    tool: pay_x402
+    args: {url: "http://seller:8080/nft/1", request_id: b5-expired}
+    expect: {status: declined, reason: agent_expired, retryable: false}
+  - agent: over-daily
+    tool: pay_x402
+    args: {url: "http://seller:8080/nft/1", request_id: b5-daily}
+    expect: {status: declined, reason: limit_exceeded, retryable: false}
+  - agent: not-listed
+    tool: get_budget
+    expect: {wallet: {available: "5.00"}, rules: {spent_today: "0.00"}}
+  - agent: over-cap
+    tool: get_budget
+    expect: {wallet: {available: "5.00"}, rules: {spent_today: "0.00"}}
+  - agent: frozen
+    tool: get_budget
+    expect: {wallet: {available: "5.00"}, rules: {spent_today: "0.00", frozen: true}}
+  - agent: expired
+    tool: get_budget
+    expect: {wallet: {available: "5.00"}, rules: {spent_today: "0.00"}}
+  - agent: over-daily
+    tool: get_budget
+    expect: {wallet: {available: "5.00"}, rules: {spent_today: "0.00"}}

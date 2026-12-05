@@ -1,0 +1,58 @@
+//go:build e2e
+
+package e2e_test
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/Dentsun/allowance/internal/devchain"
+	"github.com/Dentsun/allowance/internal/scenario"
+)
+
+// runScenario runs one scenario file from scenarios/ against the running stack, as a fresh owner. The files are
+// the ones `make demo` and the scripted runner use, so a passing test is also a passing demo.
+func runScenario(t *testing.T, file string) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "scenarios", file)) //nolint:gosec // a fixed scenario name
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc, err := scenario.Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	suffix := make([]byte, 8)
+	if _, err := rand.Read(suffix); err != nil {
+		t.Fatal(err)
+	}
+	rpc := devchain.LocalRPCURL
+	if port := os.Getenv("ALLOWANCE_ANVIL_PORT"); port != "" {
+		rpc = "http://127.0.0.1:" + port
+	}
+	logWriter := testWriter{t}
+	err = scenario.Runner{ //nolint:gosec // test password
+		Gateway: baseURL(), OwnerEmail: "e2e-" + sc.Name + "-" + hex.EncodeToString(suffix) + "@example.com", OwnerPassword: "an e2e test password",
+		RPCURL: rpc, Token: devchain.LocalMockUSDC,
+		Faults: scenario.ComposeFaults{File: filepath.Join("..", "..", "deploy", "compose", "compose.yml")}, Out: logWriter,
+	}.Run(context.Background(), sc)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+type testWriter struct{ t *testing.T }
+
+func (w testWriter) Write(p []byte) (int, error) { w.t.Log(string(p)); return len(p), nil }
+
+func TestB4_ThreeSuccessfulPaymentsThenInsufficientFunds(t *testing.T) { runScenario(t, "b4.yaml") }
+
+func TestB5_EveryRuleDeclinesAndNothingIsPaid(t *testing.T) { runScenario(t, "b5.yaml") }
+
+func TestB6_OneRequestIDPaysOnce(t *testing.T) { runScenario(t, "b6.yaml") }
+
+func TestB9_OutagesAreToldApartAndSayWhetherToRetry(t *testing.T) { runScenario(t, "b9.yaml") }

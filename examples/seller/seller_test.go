@@ -199,3 +199,17 @@ func TestLoadConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestSeller_HoldPathOffersAShortWindowAndNeverSettles(t *testing.T) {
+	s := &fakeSettler{}
+	h := newSeller(testConfig(), s).handler()
+	rec := get(t, h, "/hold/stamp-01", nil)
+	pr, err := x402.ParsePaymentRequired(rec.Header().Get(x402.HeaderRequired))
+	if rec.Code != http.StatusPaymentRequired || err != nil || pr.Accepts[0].MaxTimeoutSeconds != holdTimeoutSeconds {
+		t.Fatalf("offer: status %d, %+v, %v; want 402 with a %d-second window", rec.Code, pr, err, holdTimeoutSeconds)
+	}
+	rec = get(t, h, "/hold/stamp-01", map[string]string{x402.HeaderSignature: payment(t, h, nil)})
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get(x402.HeaderResponse) != "" || s.count() != 0 {
+		t.Fatalf("paid: status %d, settlement header %q, %d settlements; want 503, none, 0", rec.Code, rec.Header().Get(x402.HeaderResponse), s.count())
+	}
+}

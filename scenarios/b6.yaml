@@ -1,0 +1,26 @@
+# B6: the same pay call is sent twice, then twenty times at once. One payment; every reply is the same.
+name: B6
+description: One request ID pays once, however often and however fast it is sent
+agents:
+  - id: buyer
+    rules: {per_purchase: "1.50", daily: "10.00", allowed_sellers: [seller]}
+    fund: "5.00"
+steps:
+  - tool: pay_x402
+    args: {url: "http://seller:8080/nft/1", request_id: b6-twice}
+    times: 2
+    expect: {status: approved, amount: "1.50", payment_ref: "<nonempty>"}
+  - tool: pay_x402
+    args: {url: "http://seller:8080/nft/2", request_id: b6-at-once}
+    times: 20
+    parallel: true
+    expect: {status: approved, amount: "1.50", payment_ref: "<nonempty>"}
+  - tool: get_budget
+    expect:
+      wallet: {available: "2.00", reserved: "0.00"}
+      rules: {spent_today: "3.00"}
+  - tool: list_purchases
+    expect:
+      purchases:
+        - {status: approved, amount: "1.50"}
+        - {status: approved, amount: "1.50"}

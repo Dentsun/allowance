@@ -1,0 +1,94 @@
+package ownerclient
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/Dentsun/allowance/internal/api"
+)
+
+func TestClient_SignUpLoginCreateListAndPatch(t *testing.T) {
+	keys := map[string]bool{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/owners", func(w http.ResponseWriter, r *http.Request) {
+		keys[r.Header.Get("Idempotency-Key")] = true
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{}`))
+	})
+	mux.HandleFunc("POST /v1/sessions", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"token":"session-token","expires_at":"2030-01-01T00:00:00Z"}`))
+	})
+	authed := func(h http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "Bearer session-token" {
+				http.Error(w, `{"reason":"unauthorized","message":"no"}`, http.StatusUnauthorized)
+				return
+			}
+			h(w, r)
+		}
+	}
+	mux.HandleFunc("POST /v1/agents", authed(func(w http.ResponseWriter, r *http.Request) {
+		keys[r.Header.Get("Idempotency-Key")] = true
+		var in api.AgentCreate
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Name != "a" {
+			t.Errorf("create body: %+v, %v", in, err)
+		}
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":"0190a000-0000-7000-8000-000000000001","key":"alw_x","name":"a","wallet_address":"0xabc"}`))
+	}))
+	mux.HandleFunc("GET /v1/agents", authed(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`[{"id":"0190a000-0000-7000-8000-000000000001","name":"a"}]`))
+	}))
+	mux.HandleFunc("PATCH /v1/agents/{id}", authed(func(w http.ResponseWriter, r *http.Request) {
+		keys[r.Header.Get("Idempotency-Key")] = true
+		var in api.AgentUpdate
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Frozen == nil || !*in.Frozen {
+			t.Errorf("patch body: %+v, %v", in, err)
+		}
+		_, _ = w.Write([]byte(`{"id":"0190a000-0000-7000-8000-000000000001","name":"a","status":"frozen"}`))
+	}))
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	c := New(srv.URL)
+	ctx := context.Background()
+	if _, err := c.ListAgents(ctx); !IsStatus(err, http.StatusUnauthorized) {
+		t.Fatalf("before login: %v, want a 401", err)
+	}
+	if err := c.SignUp(ctx, "a@example.com", "a long enough password"); err != nil { //nolint:gosec // test value
+		t.Fatal(err)
+	}
+	if err := c.Login(ctx, "a@example.com", "a long enough password"); err != nil { //nolint:gosec // test value
+		t.Fatal(err)
+	}
+	agent, err := c.CreateAgent(ctx, api.AgentCreate{Name: "a", Rules: api.RulesInput{PerPurchase: "1.50", Daily: "10"}})
+	if err != nil || agent.Key != "alw_x" {
+		t.Fatalf("create: %+v, %v", agent, err)
+	}
+	list, err := c.ListAgents(ctx)
+	if err != nil || len(list) != 1 {
+		t.Fatalf("list: %+v, %v", list, err)
+	}
+	frozen := true
+	if _, err := c.PatchAgent(ctx, agent.Id, api.AgentUpdate{Frozen: &frozen}); err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) != 3 {
+		t.Errorf("%d distinct idempotency keys for 3 mutating calls, want 3: a repeated key would replay the first reply", len(keys))
+	}
+}
+
+func TestClient_ErrorsCarryTheReasonAndNeverTheBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"reason":"email_taken","message":"fixed sentence"}`))
+	}))
+	defer srv.Close()
+	err := New(srv.URL).SignUp(context.Background(), "a@example.com", "a long enough password") //nolint:gosec // test value
+	if !IsStatus(err, http.StatusConflict) || err.Error() != "gateway answered 409 email_taken" {
+		t.Fatalf("error = %v", err)
+	}
+}
