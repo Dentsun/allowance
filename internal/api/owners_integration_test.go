@@ -178,6 +178,28 @@ func TestCreateOwner_ConcurrentSameEmailCreatesOneOwner(t *testing.T) {
 	}
 }
 
+func TestCreateOwner_ConcurrentSameKeyAfterFailureIsNotStored(t *testing.T) {
+	e := newLimitedEnv(t)
+	e.signUp("j@example.com")
+	before := e.count("select count(*) from idempotency")
+	replies := burst(t, 20, func(_ int, ctx context.Context) *httptest.ResponseRecorder {
+		return e.callCtx(ctx, http.MethodPost, "/v1/owners", "", "shared", jsonBody("j@example.com", fakePassword))
+	})
+	for i, rec := range replies {
+		var body api.Error
+		decode(t, rec, &body)
+		if rec.Code != http.StatusConflict || body.Reason != "email_taken" {
+			t.Errorf("reply %d: %d %s", i, rec.Code, rec.Body)
+		}
+	}
+	if after := e.count("select count(*) from idempotency"); after != before {
+		t.Errorf("idempotency rows %d, want %d", after, before)
+	}
+	if n := e.count("select count(*) from owners"); n != 1 {
+		t.Errorf("%d owner rows", n)
+	}
+}
+
 func TestCreateOwner_StoresNoPasswordOutsideTheHash(t *testing.T) {
 	e := newEnv(t)
 	body := jsonBody("h@example.com", fakePassword)

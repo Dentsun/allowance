@@ -75,6 +75,7 @@ func (s *server) CreateOwner(w http.ResponseWriter, r *http.Request, _ CreateOwn
 		writeError(w, http.StatusBadRequest, reasonInvalidRequest)
 		return
 	}
+	// shortcut: runs inside the idempotency transaction, so a sign-up burst larger than the pool holds every connection until the hashes drain; upgrade with a fail-fast 503 or rate limit before a public launch.
 	hash, err := owners.HashPassword(r.Context(), in.Password)
 	if err != nil {
 		writeInternal(w, r, "create owner: hash password", err)
@@ -154,10 +155,13 @@ func (s *server) UpdateOwner(w http.ResponseWriter, r *http.Request, _ UpdateOwn
 	var in struct {
 		DeliveryAddress *string `json:"delivery_address"`
 	}
-	if !decodeJSON(w, r, &in) || !validDeliveryAddress(w, in.DeliveryAddress) {
+	if !decodeJSON(w, r, &in) {
 		return
 	}
-	address, _ := owners.NormalizeDeliveryAddress(*in.DeliveryAddress)
+	address, ok := validDeliveryAddress(w, in.DeliveryAddress)
+	if !ok {
+		return
+	}
 	id, _ := ownerFrom(r.Context())
 	row, err := s.q(r).SetDeliveryAddress(r.Context(), db.SetDeliveryAddressParams{ID: id, DeliveryAddress: address})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -171,12 +175,13 @@ func (s *server) UpdateOwner(w http.ResponseWriter, r *http.Request, _ UpdateOwn
 	writeJSON(w, http.StatusOK, ownerBody(row))
 }
 
-func validDeliveryAddress(w http.ResponseWriter, in *string) bool {
+// validDeliveryAddress returns the normalized address. When it is invalid it has already answered.
+func validDeliveryAddress(w http.ResponseWriter, in *string) (string, bool) {
 	if in != nil {
-		if _, err := owners.NormalizeDeliveryAddress(*in); err == nil {
-			return true
+		if address, err := owners.NormalizeDeliveryAddress(*in); err == nil {
+			return address, true
 		}
 	}
 	writeError(w, http.StatusBadRequest, reasonInvalidRequest)
-	return false
+	return "", false
 }

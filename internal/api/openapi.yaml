@@ -232,7 +232,7 @@ components:
       name: Idempotency-Key
       in: header
       required: true
-      description: 1 to 255 printable ASCII characters. The same key with the same request replays the first reply.
+      description: 1 to 255 visible ASCII characters (0x21 to 0x7E, no spaces). Sign-up keys share one namespace, so send a random key such as a UUID. The same key with the same request replays the first reply.
       schema:
         type: string
         minLength: 1

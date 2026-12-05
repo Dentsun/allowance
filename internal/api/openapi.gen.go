@@ -77,37 +77,37 @@ type Unauthorized = Error
 
 // CreateAgentParams defines parameters for CreateAgent.
 type CreateAgentParams struct {
-	// IdempotencyKey 1 to 255 printable ASCII characters. The same key with the same request replays the first reply.
+	// IdempotencyKey 1 to 255 visible ASCII characters (0x21 to 0x7E, no spaces). Sign-up keys share one namespace, so send a random key such as a UUID. The same key with the same request replays the first reply.
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
 }
 
 // CloseAgentParams defines parameters for CloseAgent.
 type CloseAgentParams struct {
-	// IdempotencyKey 1 to 255 printable ASCII characters. The same key with the same request replays the first reply.
+	// IdempotencyKey 1 to 255 visible ASCII characters (0x21 to 0x7E, no spaces). Sign-up keys share one namespace, so send a random key such as a UUID. The same key with the same request replays the first reply.
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
 }
 
 // UpdateAgentParams defines parameters for UpdateAgent.
 type UpdateAgentParams struct {
-	// IdempotencyKey 1 to 255 printable ASCII characters. The same key with the same request replays the first reply.
+	// IdempotencyKey 1 to 255 visible ASCII characters (0x21 to 0x7E, no spaces). Sign-up keys share one namespace, so send a random key such as a UUID. The same key with the same request replays the first reply.
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
 }
 
 // RotateAgentKeyParams defines parameters for RotateAgentKey.
 type RotateAgentKeyParams struct {
-	// IdempotencyKey 1 to 255 printable ASCII characters. The same key with the same request replays the first reply.
+	// IdempotencyKey 1 to 255 visible ASCII characters (0x21 to 0x7E, no spaces). Sign-up keys share one namespace, so send a random key such as a UUID. The same key with the same request replays the first reply.
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
 }
 
 // CreateOwnerParams defines parameters for CreateOwner.
 type CreateOwnerParams struct {
-	// IdempotencyKey 1 to 255 printable ASCII characters. The same key with the same request replays the first reply.
+	// IdempotencyKey 1 to 255 visible ASCII characters (0x21 to 0x7E, no spaces). Sign-up keys share one namespace, so send a random key such as a UUID. The same key with the same request replays the first reply.
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
 }
 
 // UpdateOwnerParams defines parameters for UpdateOwner.
 type UpdateOwnerParams struct {
-	// IdempotencyKey 1 to 255 printable ASCII characters. The same key with the same request replays the first reply.
+	// IdempotencyKey 1 to 255 visible ASCII characters (0x21 to 0x7E, no spaces). Sign-up keys share one namespace, so send a random key such as a UUID. The same key with the same request replays the first reply.
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
 }
 

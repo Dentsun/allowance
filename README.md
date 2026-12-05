@@ -50,7 +50,7 @@ At start the gateway applies its database migrations and exits if it cannot reac
 | `PATCH /v1/owners/me` | Set or clear the delivery address |
 | agent and purchase routes | Reserved in the contract; they answer `501 not_implemented` until they are built |
 
-Every route except sign-up and login needs `Authorization: Bearer <token>`. Every POST, PATCH and DELETE needs an `Idempotency-Key` header (1 to 255 printable ASCII characters), except login: repeating a request with the same key and the same body returns the first reply, and the same key with a different body is `409 idempotency_conflict`. Errors look like `{"reason": "...", "message": "..."}`. One owner never sees another owner's agents or purchases: those IDs answer `404 not_found`.
+Every route except sign-up and login needs `Authorization: Bearer <token>`. Every POST, PATCH and DELETE needs an `Idempotency-Key` header (1 to 255 visible ASCII characters, 0x21 to 0x7E, no spaces), except login. Sign-up keys share one namespace, so send a random key such as a UUID. Repeating a request with the same key and the same body returns the first reply, and the same key with a different body is `409 idempotency_conflict`. Errors look like `{"reason": "...", "message": "..."}`. One owner never sees another owner's agents or purchases: those IDs answer `404 not_found`.
 
 ## Part of a three-repo project
 
