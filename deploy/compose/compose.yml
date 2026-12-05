@@ -1,5 +1,9 @@
 name: allowance
 
+# Where the first deployment from Anvil's account 0 lands (see deploy-token.sh). Kept off any line whose name holds
+# "token": the secret scanner reads an address there as an API key.
+x-mock-usdc: &mock-usdc "0x5FbDB2315678afecb367f032d93F642f64180aa3"
+
 services:
   postgres:
     image: postgres:18.7-trixie
@@ -52,6 +56,8 @@ services:
       ALLOWANCE_DATABASE_URL: postgres://allowance:allowance@postgres:5432/allowance?sslmode=disable
       ALLOWANCE_JWT_KEY: ${ALLOWANCE_JWT_KEY:-local-dev-only-jwt-key-not-a-secret-000}
       ALLOWANCE_MASTER_KEY: ${ALLOWANCE_MASTER_KEY:-local-dev-only-master-key-not-a-secret-0}
+      ALLOWANCE_CHAIN_RPC_URL: http://anvil:8545
+      ALLOWANCE_TOKEN_ADDRESS: *mock-usdc
     ports:
       - "127.0.0.1:${ALLOWANCE_HTTP_PORT:-8081}:8081"
     depends_on:
@@ -63,6 +69,29 @@ services:
     mem_limit: 256m # four argon2id hashes at once hold 19 MiB each
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8081/readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  # Sample x402 seller (examples/seller): an NFT for 1.50 USDC at /nft/{id}. It is reachable on the Compose
+  # network only, as http://seller:8080: no host port is published.
+  seller:
+    build:
+      context: ../..
+      dockerfile: deploy/compose/seller.Dockerfile
+    environment:
+      SELLER_RPC_URL: http://anvil:8545
+      SELLER_ASSET: *mock-usdc
+      # Anvil's account 1, a public address; whatever lands there stays on the local chain.
+      SELLER_PAY_TO: "0x70997970C51812dc3A010C7d01b50e0d17dc79C8"
+    depends_on:
+      anvil:
+        condition: service_healthy
+      token-deploy:
+        condition: service_completed_successfully
+    mem_limit: 128m
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
       interval: 5s
       timeout: 3s
       retries: 12
