@@ -6,7 +6,7 @@ status: accepted
 
 Picked by Claude on Denton's delegation, 2026-12-05.
 
-Allowance is one Go module (`github.com/Dentsun/allowance`, Go 1.25.4) for the gateway, the runner and the CLI. The runner is not a second language: one toolchain keeps every failure traceable by an agent. Each library below is pinned to an exact version, and where Drizzle and Pour already uses the same library the version is the same, so the repos upgrade together. Each version was checked with `go list -m` on 2026-12-05.
+Allowance is one Go module (`github.com/Dentsun/allowance`, Go 1.25.4) for the gateway, the runner and the CLI. The runner is not a second language: one toolchain keeps every failure traceable by an agent. Each library below is pinned to an exact version, and where Drizzle and Pour already uses the same library the version is the same, so the repos upgrade together. Each version was checked with `go list -m` on 2026-12-05. The Chi, `pgxpool` and testcontainers Postgres module docs (linked below) were read the same day, because this task imports them. For every other library the docs are read by the task that first imports it.
 
 | Library or tool | Version | What it is for | Chosen over |
 | --- | --- | --- | --- |
@@ -20,6 +20,17 @@ Allowance is one Go module (`github.com/Dentsun/allowance`, Go 1.25.4) for the g
 | `pgregory.net/rapid` | v1.3.0 | Property tests, for the spending-limit invariants | `testing/quick`: frozen and not accepting new features, and its docs describe no shrinking of a failing input |
 | `golangci-lint` | 2.15.0 | Lint, with `govet`, `staticcheck`, `errcheck`, `ineffassign`, `unused`, `gosec`, `bodyclose` and `sqlclosecheck` | `go vet` alone. No `depguard`: this is one service, so there are no package boundaries to enforce |
 | `go.opentelemetry.io/otel` | v1.46.0 | Traces and metrics, next to `slog` for logs | Prometheus client alone: no traces |
+
+**Docs:**
+- pgx and `pgxpool`: https://pkg.go.dev/github.com/jackc/pgx/v5/pgxpool (read 2026-12-05)
+- Chi: https://pkg.go.dev/github.com/go-chi/chi/v5 (read 2026-12-05)
+- testcontainers-go and its Postgres module: https://golang.testcontainers.org/modules/postgres/ (read 2026-12-05)
+- `sqlc`: https://docs.sqlc.dev
+- `goose`: https://pressly.github.io/goose/
+- `oapi-codegen` and its runtime: https://github.com/oapi-codegen/oapi-codegen
+- `rapid`: https://pkg.go.dev/pgregory.net/rapid
+- `golangci-lint`: https://golangci-lint.run
+- OpenTelemetry Go: https://pkg.go.dev/go.opentelemetry.io/otel
 
 **Imported by this task:** Chi, pgx and testcontainers (with its Postgres module). The rest are pinned now and first imported by the task that needs them, each with its own ADR if it adds a dependency not listed here.
 
@@ -42,5 +53,5 @@ Anvil's image is in ADR 0009.
 
 - **Open issue:** `oapi-codegen/runtime` v1.9.1 and `oapi-codegen` v2.9.0 both declare `go 1.26.0`. The first task that imports the runtime (the REST API task) will raise this module's `go` line to 1.26.x, and the gateway image's build stage with it. That task must either record a superseding ADR for the Go version, or pin an older runtime that still builds on Go 1.25.4. This task changes neither pin.
 - A version bump in Drizzle and Pour for a shared library is a prompt to bump it here and in Shop3.
-- Each later dependency (the MCP SDK, `go-ethereum`, `templ`) gets its own ADR in the task that first imports it.
+- Each later dependency (the MCP SDK, `go-ethereum`) gets its own ADR in the task that first imports it. The `templ` tool is already recorded in ADR 0009 and joins `make tools` in the pages task that first uses it.
 - The gateway image builds from a copy of `go.mod`, `go.sum`, `cmd/` and `internal/` only, and `.dockerignore` keeps local-only files out of every image.

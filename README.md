@@ -23,7 +23,7 @@ make down    # stop everything and delete the database volume
 
 | Service | URL or address (127.0.0.1 only) |
 | --- | --- |
-| Gateway | `http://127.0.0.1:8081` (`/healthz`, `/readyz`) |
+| Gateway | `http://127.0.0.1:8081` (`/healthz`, `/readyz`); run outside Compose it binds `127.0.0.1` unless `ALLOWANCE_HTTP_HOST` says otherwise |
 | Postgres | `127.0.0.1:5433`, user, password and database `allowance` |
 | Anvil (local chain) | `http://127.0.0.1:8546` |
 
@@ -34,7 +34,7 @@ Checks, all run locally before a pull request:
 - `make test-int` (starts Postgres in a container)
 - `make test-e2e` (runs `make up` first; run `make down` afterwards)
 
-[`env.example`](env.example) lists the variables that override the ports and the database URL.
+[`env.example`](env.example) lists the variables that override the ports, the gateway's bind address and the database URL.
 
 ## Part of a three-repo project
 

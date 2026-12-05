@@ -30,6 +30,9 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.HTTPPort != 8081 {
 		t.Errorf("HTTPPort = %d, want 8081", cfg.HTTPPort)
 	}
+	if cfg.HTTPHost != "127.0.0.1" {
+		t.Errorf("HTTPHost = %q, want 127.0.0.1", cfg.HTTPHost)
+	}
 }
 
 func TestLoadOverrides(t *testing.T) {
@@ -44,6 +47,18 @@ func TestLoadOverrides(t *testing.T) {
 	}
 	if cfg.HTTPPort != 9090 {
 		t.Errorf("HTTPPort = %d, want 9090", cfg.HTTPPort)
+	}
+}
+
+func TestLoadHTTPHostOverride(t *testing.T) {
+	setEnv(t, "", "")
+	t.Setenv("ALLOWANCE_HTTP_HOST", "0.0.0.0")
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.HTTPHost != "0.0.0.0" {
+		t.Errorf("HTTPHost = %q, want 0.0.0.0", cfg.HTTPHost)
 	}
 }
 

@@ -15,12 +15,16 @@ import (
 type Config struct {
 	// DatabaseURL carries a password: it is never printed, logged or put in an error.
 	DatabaseURL string
+	HTTPHost    string
 	HTTPPort    int
 }
 
-// Load reads ALLOWANCE_DATABASE_URL and ALLOWANCE_HTTP_PORT; empty or unset means the default.
+// Load reads ALLOWANCE_DATABASE_URL, ALLOWANCE_HTTP_HOST and ALLOWANCE_HTTP_PORT; empty or unset means the default.
 func Load() (Config, error) {
-	cfg := Config{DatabaseURL: env("ALLOWANCE_DATABASE_URL", "postgres://allowance:allowance@localhost:5433/allowance?sslmode=disable")}
+	cfg := Config{
+		DatabaseURL: env("ALLOWANCE_DATABASE_URL", "postgres://allowance:allowance@localhost:5433/allowance?sslmode=disable"),
+		HTTPHost:    env("ALLOWANCE_HTTP_HOST", "127.0.0.1"),
+	}
 	// The parser's own error can repeat the URL, password included, so it is dropped.
 	if _, err := pgxpool.ParseConfig(cfg.DatabaseURL); err != nil {
 		return Config{}, errors.New("config: ALLOWANCE_DATABASE_URL is not a valid PostgreSQL URL")

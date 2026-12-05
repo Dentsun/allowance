@@ -59,8 +59,12 @@ func TestReadyzUnavailableWhenDatabaseFails(t *testing.T) {
 
 func TestReadyzGivesUpAfterTimeout(t *testing.T) {
 	blocked := fakePinger(func(ctx context.Context) error {
-		<-ctx.Done()
-		return ctx.Err()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(3 * time.Second):
+			return errors.New("no deadline")
+		}
 	})
 	start := time.Now()
 	rec := get(t, blocked, "/readyz")
