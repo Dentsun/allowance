@@ -219,13 +219,32 @@ func (r *rig) agent(o agentOpts) db.Agent {
 		r.anvil.Mint(r.t, a.WalletAddress, o.mint)
 	}
 	r.agentIDs = append(r.agentIDs, a.ID)
+	r.syncClock()
 	return a
+}
+
+// syncClock moves the fake clock up to the chain's head time if the chain is ahead of it. Anvil never repeats a
+// block timestamp, so a burst of blocks (every mint and transfer is one) leaves its clock ahead of the host's, and
+// a payment signed for "now plus 60 seconds" would meet a block at or past its end. The clock only moves forward.
+func (r *rig) syncClock() {
+	r.t.Helper()
+	head, err := r.anvil.Client.HeaderByNumber(context.Background(), nil)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if ahead := time.Unix(int64(head.Time), 0).Sub(r.clk.Now()); ahead > 0 { //nolint:gosec // a block time fits int64
+		r.clk.Advance(ahead)
+	}
 }
 
 // pay calls Pay and fails the test on an error.
 func (r *rig) pay(a db.Agent, url, requestID string) purchases.Result {
 	r.t.Helper()
-	res, err := r.svc.Pay(context.Background(), a, purchases.Input{URL: url, RequestID: requestID})
+	r.syncClock()
+	// A payment that never settles would wait for ever on a fake clock, so a stuck call fails the test instead.
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	res, err := r.svc.Pay(ctx, a, purchases.Input{URL: url, RequestID: requestID})
 	if err != nil {
 		r.t.Fatalf("Pay(%s): %v", requestID, err)
 	}
@@ -234,6 +253,7 @@ func (r *rig) pay(a db.Agent, url, requestID string) purchases.Result {
 
 // payAsync starts Pay in a goroutine and returns what it will answer.
 func (r *rig) payAsync(ctx context.Context, a db.Agent, url, requestID string) <-chan purchases.Result {
+	r.syncClock()
 	out := make(chan purchases.Result, 1)
 	go func() {
 		res, err := r.svc.Pay(ctx, a, purchases.Input{URL: url, RequestID: requestID})
@@ -282,6 +302,15 @@ func (r *rig) purchase(a db.Agent, requestID string) row {
 		p.ReservationStatus, p.ReservationStatusFound = *res, true
 	}
 	return p
+}
+
+// touch dates a reserved purchase with the fake clock. Reserve stamps its row with the database's clock, which
+// the fake clock does not follow once it has been moved to the chain's time.
+func (r *rig) touch(a db.Agent, requestID string) {
+	r.t.Helper()
+	if _, err := r.pool.Exec(context.Background(), "update purchases set updated_at = $3 where agent_id = $1 and dedupe_key = $2", a.ID, requestID, r.clk.Now()); err != nil {
+		r.t.Fatal(err)
+	}
 }
 
 func (r *rig) purchaseCount(a db.Agent) int {

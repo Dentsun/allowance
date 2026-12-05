@@ -80,6 +80,7 @@ func TestP3_Concurrent20SamePayMakesOnePayment(t *testing.T) {
 	a := r.agent(agentOpts{})
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	r.syncClock()
 
 	results := make([]purchases.Result, 20)
 	errs := make([]error, 20)
@@ -546,6 +547,7 @@ func TestReconciler_ReservedTooLongExpires(t *testing.T) {
 	if err != nil || out.Reservation == nil {
 		t.Fatalf("Reserve: %+v, %v", out, err)
 	}
+	r.touch(a, "stuck-1")
 	r.clk.Advance(2*time.Minute + time.Second)
 	if err := r.rec.Once(context.Background()); err != nil {
 		t.Fatal(err)
@@ -563,6 +565,7 @@ func TestReconciler_SkipsFreshAndInWindow(t *testing.T) {
 	if _, err := r.budget.Reserve(context.Background(), budget.Request{AgentID: a.ID, DedupeKey: "fresh-1", Rail: "x402", Source: "wallet", SellerHost: "localhost", Currency: "USDC", AmountMicro: unit}); err != nil {
 		t.Fatal(err)
 	}
+	r.touch(a, "fresh-1")
 	crashAfterPaying(t, r, s, a, "window-1")
 
 	if err := r.rec.Once(context.Background()); err != nil { // nothing is ten seconds old yet
