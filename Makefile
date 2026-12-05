@@ -7,6 +7,8 @@ SQLC_VERSION          := v1.31.1
 GOOSE_VERSION         := v3.30.2
 OAPI_CODEGEN_VERSION  := v2.9.0
 GOLANGCI_LINT_VERSION := 2.15.0
+# Newest templ that still declares go 1.25 (ADR 0020). Keep it equal to the github.com/a-h/templ line in go.mod.
+TEMPL_VERSION         := v0.3.1020
 
 BIN := $(CURDIR)/bin
 export PATH := $(BIN):$(PATH)
@@ -15,21 +17,23 @@ COMPOSE := docker compose -f deploy/compose/compose.yml
 
 RACE ?=
 
-.PHONY: help tools gen check-gen lint test test-contracts test-int test-e2e up down
+.PHONY: help tools gen check-gen lint test test-contracts test-int test-e2e up down demo
 
 help:
-	@echo "targets: tools gen check-gen lint test test-contracts test-int test-e2e up down"
+	@echo "targets: tools gen check-gen lint test test-contracts test-int test-e2e up down demo"
 
 # sqlc and goose need Go 1.26 or newer, so go install must be allowed to download it.
 tools:
 	GOBIN="$(BIN)" GOTOOLCHAIN=auto go install github.com/sqlc-dev/sqlc/cmd/sqlc@$(SQLC_VERSION)
 	GOBIN="$(BIN)" GOTOOLCHAIN=auto go install github.com/pressly/goose/v3/cmd/goose@$(GOOSE_VERSION)
 	GOBIN="$(BIN)" GOTOOLCHAIN=auto go install github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@$(OAPI_CODEGEN_VERSION)
+	GOBIN="$(BIN)" GOTOOLCHAIN=auto go install github.com/a-h/templ/cmd/templ@$(TEMPL_VERSION)
 	bash scripts/install-golangci-lint.sh $(GOLANGCI_LINT_VERSION) "$(BIN)"
 
 gen:
 	sqlc generate
 	oapi-codegen -config internal/api/oapi-codegen.yaml internal/api/openapi.yaml
+	templ generate -path internal/web
 
 # Meant for a clean tree (CI runs it on a fresh checkout): any uncommitted change counts as drift.
 check-gen: gen
@@ -62,6 +66,12 @@ test-e2e: up
 
 up:
 	@status=0; $(COMPOSE) up -d --wait --build || status=$$?; $(COMPOSE) logs --no-log-prefix --tail 1 token-deploy; exit $$status
+
+# Runs scenario B4 against the stack from `make up`: the agent pays the sample seller three times and is declined
+# on the fourth when its wallet runs out. The stack stays up for a look around; `make down` stops it. Needs only Go
+# and Docker: the generated page code is committed, so there is no `make tools` or `make gen` first.
+demo: up
+	go run ./cmd/runner --brain=script --scenario=scenarios/b4.yaml
 
 # -v removes the data volume, so the next `make up` starts with an empty database.
 down:

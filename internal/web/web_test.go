@@ -1,0 +1,306 @@
+package web
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/Dentsun/allowance/internal/clock"
+	"github.com/Dentsun/allowance/internal/owners"
+)
+
+const (
+	password = "correct horse battery" //nolint:gosec // test value
+	agentKey = "alw_" + "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopq"
+)
+
+var owner = uuid.MustParse("0190a000-0000-7000-8000-000000000009")
+
+// fakeAPI answers the /v1 routes the pages use and records what reached it.
+type fakeAPI struct {
+	tokens *owners.Tokens
+	mu     sync.Mutex
+	keys   []string // Idempotency-Key of each mutating call
+	bearer string   // Authorization of the last agents read
+}
+
+func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	fail := func(status int, reason string) {
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(`{"reason":"` + reason + `","message":"fixed"}`))
+	}
+	if r.Method != http.MethodGet {
+		f.mu.Lock()
+		f.keys = append(f.keys, r.Header.Get("Idempotency-Key"))
+		f.mu.Unlock()
+	}
+	var in map[string]any
+	_ = json.NewDecoder(r.Body).Decode(&in)
+	switch r.Method + " " + r.URL.Path {
+	case "POST /v1/owners":
+		if in["email"] == "taken@example.com" {
+			fail(http.StatusConflict, "email_taken")
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{}`))
+	case "POST /v1/sessions":
+		if in["password"] != password {
+			fail(http.StatusUnauthorized, "invalid_credentials")
+			return
+		}
+		tok, exp, _ := f.tokens.Issue(owner)
+		_ = json.NewEncoder(w).Encode(map[string]any{"token": tok, "expires_at": exp})
+	case "GET /v1/agents":
+		f.mu.Lock()
+		f.bearer = r.Header.Get("Authorization")
+		f.mu.Unlock()
+		if _, err := f.tokens.Verify(strings.TrimPrefix(f.bearer, "Bearer ")); err != nil {
+			fail(http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		_, _ = w.Write([]byte(`[{"id":"0190a000-0000-7000-8000-000000000001","name":"<script>alert(1)</script>","status":"active","wallet_address":"0xabc","key_prefix":"alw_ABCD","rules":{"per_purchase":"1.50","daily":"10.00","any_seller":false,"allowed_sellers":["seller"],"blocked_categories":[],"version":1},"created_at":"2026-12-05T00:00:00Z"}]`))
+	case "POST /v1/agents":
+		if in["name"] == "" {
+			fail(http.StatusBadRequest, "invalid_request")
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":"0190a000-0000-7000-8000-000000000002","name":"new one","status":"active","wallet_address":"0x70997970C51812dc3A010C7d01b50e0d17dc79C8","key":"` + agentKey + `","key_prefix":"alw_ABCD","rules":{"per_purchase":"1.50","daily":"10.00","any_seller":false,"allowed_sellers":[],"blocked_categories":[],"version":1},"created_at":"2026-12-05T00:00:00Z"}`))
+	default:
+		fail(http.StatusNotFound, "not_found")
+	}
+}
+
+type rig struct {
+	h    http.Handler
+	api  *fakeAPI
+	clk  *clock.Fake
+	toks *owners.Tokens
+}
+
+func newRig(t *testing.T) *rig {
+	t.Helper()
+	clk := clock.NewFake(time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC))
+	tokens, err := owners.NewTokens([]byte(strings.Repeat("k", 32)), clk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeAPI{tokens: tokens}
+	return &rig{h: New(Deps{API: f, Tokens: tokens}), api: f, clk: clk, toks: tokens}
+}
+
+func (g *rig) do(method, path string, form url.Values, cookie *http.Cookie, hdr ...string) *httptest.ResponseRecorder {
+	var body *strings.Reader
+	if form != nil {
+		body = strings.NewReader(form.Encode())
+	} else {
+		body = strings.NewReader("")
+	}
+	req := httptest.NewRequest(method, path, body)
+	if form != nil {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	if cookie != nil {
+		req.AddCookie(cookie)
+	}
+	for i := 0; i+1 < len(hdr); i += 2 {
+		req.Header.Set(hdr[i], hdr[i+1])
+	}
+	rec := httptest.NewRecorder()
+	g.h.ServeHTTP(rec, req)
+	return rec
+}
+
+func sessionCookie(t *testing.T, rec *httptest.ResponseRecorder) *http.Cookie {
+	t.Helper()
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == cookieName {
+			return c
+		}
+	}
+	return nil
+}
+
+func (g *rig) login(t *testing.T) *http.Cookie {
+	t.Helper()
+	rec := g.do(http.MethodPost, "/login", url.Values{"email": {"o@example.com"}, "password": {password}}, nil)
+	c := sessionCookie(t, rec)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/agents" || c == nil {
+		t.Fatalf("login = %d %q, cookie %v", rec.Code, rec.Header().Get("Location"), c)
+	}
+	return c
+}
+
+func TestAgents_NeedsASession(t *testing.T) {
+	g := newRig(t)
+	for name, cookie := range map[string]*http.Cookie{
+		"no cookie":      nil,
+		"a made-up one":  {Name: cookieName, Value: "not-a-token"}, //nolint:gosec // a request cookie in a test
+		"an expired one": nil,
+	} {
+		if name == "an expired one" {
+			tok, _, _ := g.toks.Issue(owner)
+			cookie = &http.Cookie{Name: cookieName, Value: tok} //nolint:gosec // a request cookie in a test
+			g.clk.Advance(owners.TokenLifetime + time.Second)
+		}
+		rec := g.do(http.MethodGet, "/agents", nil, cookie)
+		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/login" {
+			t.Errorf("%s: %d %q, want a redirect to /login", name, rec.Code, rec.Header().Get("Location"))
+		}
+	}
+	if rec := g.do(http.MethodGet, "/", nil, nil); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/agents" {
+		t.Errorf("/ = %d %q, want a redirect to /agents", rec.Code, rec.Header().Get("Location"))
+	}
+}
+
+func TestLogin_SetsAHardenedCookieOrShowsAnError(t *testing.T) {
+	g := newRig(t)
+	c := g.login(t)
+	if !c.HttpOnly || c.SameSite != http.SameSiteStrictMode || c.Path != "/" || c.MaxAge != int(owners.TokenLifetime.Seconds()) || c.Secure {
+		t.Errorf("cookie %+v: want HttpOnly, SameSite=Strict, path /, a 15-minute life, and not Secure over plain http", c)
+	}
+	if _, err := g.toks.Verify(c.Value); err != nil {
+		t.Errorf("the cookie holds the gateway's own token: %v", err)
+	}
+	rec := g.do(http.MethodPost, "/login", url.Values{"email": {"o@example.com"}, "password": {"wrong password"}}, nil)
+	if rec.Code != http.StatusOK || sessionCookie(t, rec) != nil || !strings.Contains(rec.Body.String(), "email or password is wrong") {
+		t.Errorf("wrong password: %d, cookie %v, body %s", rec.Code, sessionCookie(t, rec), rec.Body)
+	}
+	if strings.Contains(rec.Body.String(), "wrong password") {
+		t.Error("the password came back in the page")
+	}
+	tls := httptest.NewRequest(http.MethodPost, "https://example.com/login", strings.NewReader(url.Values{"email": {"o@example.com"}, "password": {password}}.Encode()))
+	tls.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec = httptest.NewRecorder()
+	g.h.ServeHTTP(rec, tls)
+	if c := sessionCookie(t, rec); c == nil || !c.Secure {
+		t.Errorf("over TLS the cookie must be Secure: %v", c)
+	}
+}
+
+func TestSignup_CreatesTheOwnerAndSignsIn(t *testing.T) {
+	g := newRig(t)
+	rec := g.do(http.MethodPost, "/signup", url.Values{"email": {"new@example.com"}, "password": {password}, "idem": {"form-key-1"}}, nil)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/agents" || sessionCookie(t, rec) == nil {
+		t.Fatalf("signup = %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	if len(g.api.keys) < 1 || g.api.keys[0] != "form-key-1" {
+		t.Errorf("idempotency keys %v: sign-up should carry the form's key", g.api.keys)
+	}
+	rec = g.do(http.MethodPost, "/signup", url.Values{"email": {"taken@example.com"}, "password": {password}, "idem": {"form-key-2"}}, nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "already registered") || sessionCookie(t, rec) != nil {
+		t.Errorf("taken email: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestAgents_ListEscapesNamesCarriesTheTokenAndRenewsTheCookie(t *testing.T) {
+	g := newRig(t)
+	c := g.login(t)
+	g.clk.Advance(10 * time.Minute)
+	rec := g.do(http.MethodGet, "/agents", nil, c)
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || strings.Contains(body, "<script>alert") || !strings.Contains(body, "&lt;script&gt;alert(1)&lt;/script&gt;") {
+		t.Fatalf("%d: the agent's name must come out escaped: %s", rec.Code, body)
+	}
+	if g.api.bearer != "Bearer "+c.Value {
+		t.Errorf("the API saw %q, want the cookie's token as a bearer", g.api.bearer)
+	}
+	renewed := sessionCookie(t, rec)
+	if renewed == nil || renewed.Value == c.Value {
+		t.Fatalf("an active owner's cookie should be renewed with a newer token: %v", renewed)
+	}
+	g.clk.Advance(10 * time.Minute) // the first token is past its 15 minutes, the renewed one is not
+	if rec := g.do(http.MethodGet, "/agents", nil, renewed); rec.Code != http.StatusOK {
+		t.Errorf("the renewed cookie: %d", rec.Code)
+	}
+	for _, h := range []string{"Cache-Control", "Content-Security-Policy", "X-Content-Type-Options"} {
+		if rec.Header().Get(h) == "" {
+			t.Errorf("missing %s", h)
+		}
+	}
+	if !strings.Contains(rec.Header().Get("Content-Security-Policy"), "script-src 'self'") || !strings.Contains(rec.Header().Get("Cache-Control"), "no-store") {
+		t.Errorf("headers: %v", rec.Header())
+	}
+}
+
+func TestCreateAgent_ShowsTheKeyOnceAndATwiceSubmittedFormUsesOneKey(t *testing.T) {
+	g := newRig(t)
+	c := g.login(t)
+	form := url.Values{"name": {"new one"}, "per_purchase": {"1.50"}, "daily": {"10.00"}, "sellers": {"seller, other.example\nthird.example"}, "idem": {"create-key"}}
+	rec := g.do(http.MethodPost, "/agents", form, c)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), agentKey) || !strings.Contains(rec.Body.String(), "0x70997970C51812dc3A010C7d01b50e0d17dc79C8") {
+		t.Fatalf("create = %d: the page should show the key and the address\n%s", rec.Code, rec.Body)
+	}
+	if !strings.Contains(rec.Body.String(), `hx-history="false"`) || !strings.Contains(rec.Header().Get("Cache-Control"), "no-store") {
+		t.Error("the page with the key must stay out of the history cache and every cache")
+	}
+	if got := g.api.keys[len(g.api.keys)-1]; got != "create-key" {
+		t.Errorf("the API got Idempotency-Key %q, want the form's hidden key", got)
+	}
+	again := g.do(http.MethodGet, "/agents", nil, c)
+	if strings.Contains(again.Body.String(), agentKey) {
+		t.Error("the key is on the page again after a plain read")
+	}
+	if !strings.Contains(again.Body.String(), `value="`) || strings.Contains(again.Body.String(), `value="create-key"`) {
+		t.Error("a fresh form must carry a fresh key, or a second agent would replay the first")
+	}
+}
+
+func TestCreateAgent_AnErrorKeepsTheFormAndShowsNoKey(t *testing.T) {
+	g := newRig(t)
+	c := g.login(t)
+	rec := g.do(http.MethodPost, "/agents", url.Values{"name": {""}, "per_purchase": {"1.50"}, "daily": {"10.00"}, "idem": {"k"}}, c)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "was not created") || strings.Contains(rec.Body.String(), agentKey) {
+		t.Errorf("%d: %s", rec.Code, rec.Body)
+	}
+	if !strings.Contains(rec.Body.String(), `value="1.50"`) {
+		t.Error("the amounts the owner typed should still be in the form")
+	}
+}
+
+func TestPosts_RefuseACrossSiteOrigin(t *testing.T) {
+	g := newRig(t)
+	c := g.login(t)
+	before := len(g.api.keys)
+	for path, form := range map[string]url.Values{
+		"/agents": {"name": {"x"}, "per_purchase": {"1"}, "daily": {"1"}},
+		"/logout": nil,
+		"/login":  {"email": {"o@example.com"}, "password": {password}},
+	} {
+		rec := g.do(http.MethodPost, path, form, c, "Origin", "https://evil.example", "Sec-Fetch-Site", "cross-site")
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("POST %s from another site = %d, want 403", path, rec.Code)
+		}
+	}
+	if len(g.api.keys) != before {
+		t.Error("a refused request reached the API")
+	}
+}
+
+func TestLogout_ClearsTheCookie(t *testing.T) {
+	g := newRig(t)
+	rec := g.do(http.MethodPost, "/logout", nil, g.login(t))
+	c := sessionCookie(t, rec)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/login" || c == nil || c.MaxAge >= 0 {
+		t.Errorf("logout = %d, cookie %+v", rec.Code, c)
+	}
+}
+
+func TestStaticAndFallthrough(t *testing.T) {
+	g := newRig(t)
+	rec := g.do(http.MethodGet, "/static/htmx.min.js", nil, nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Type"), "javascript") || rec.Body.Len() < 10_000 {
+		t.Errorf("htmx: %d %q %d bytes", rec.Code, rec.Header().Get("Content-Type"), rec.Body.Len())
+	}
+	if rec := g.do(http.MethodGet, "/v1/agents", nil, nil); rec.Code != http.StatusUnauthorized {
+		t.Errorf("/v1 should reach the API (the fake answers 401 without a token): %d", rec.Code)
+	}
+}

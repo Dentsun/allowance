@@ -1,0 +1,17 @@
+body { font: 16px/1.5 system-ui, sans-serif; margin: 0; color: #1b1b1f; background: #fafafa; }
+header { display: flex; gap: 1rem; align-items: center; padding: .75rem 1.5rem; background: #1b1b1f; color: #fff; }
+header a, header button { color: #fff; background: none; border: 0; font: inherit; cursor: pointer; text-decoration: underline; padding: 0; }
+header .brand { font-weight: 600; text-decoration: none; margin-right: auto; }
+main { max-width: 56rem; margin: 1.5rem auto; padding: 0 1.5rem; }
+h1 { font-size: 1.5rem; }
+form.card, section.card, table { background: #fff; border: 1px solid #d8d8de; border-radius: 6px; }
+form.card, section.card { padding: 1rem 1.25rem; margin-bottom: 1.5rem; }
+label { display: block; margin: .75rem 0 .25rem; font-weight: 600; }
+input[type=text], input[type=email], input[type=password] { width: 100%; padding: .5rem; box-sizing: border-box; border: 1px solid #b8b8c0; border-radius: 4px; font: inherit; }
+button.primary { margin-top: 1rem; padding: .5rem 1rem; border: 0; border-radius: 4px; background: #2f5bea; color: #fff; font: inherit; cursor: pointer; }
+.error { color: #a40e26; margin: 0 0 1rem; }
+.once { border-color: #b7791f; background: #fffaf0; }
+code { background: #eee; padding: .1rem .3rem; border-radius: 3px; word-break: break-all; }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: .5rem .75rem; border-bottom: 1px solid #e8e8ee; vertical-align: top; }
+.hint { color: #5a5a66; font-size: .9rem; }

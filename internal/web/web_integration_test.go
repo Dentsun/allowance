@@ -1,0 +1,133 @@
+//go:build integration
+
+package web_test
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/Dentsun/allowance/internal/api"
+	"github.com/Dentsun/allowance/internal/clock"
+	"github.com/Dentsun/allowance/internal/dbtest"
+	"github.com/Dentsun/allowance/internal/owners"
+	"github.com/Dentsun/allowance/internal/wallet"
+	"github.com/Dentsun/allowance/internal/web"
+)
+
+var testKey = []byte(strings.Repeat("k", 32))
+
+const fakePassword = "correct horse battery" //nolint:gosec // test value
+
+func newSite(t *testing.T, maxConns int) (http.Handler, func(string) int) {
+	t.Helper()
+	pool := dbtest.NewLimited(t, maxConns)
+	tokens, err := owners.NewTokens(testKey, clock.System{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	replies, err := wallet.NewKeystore(testKey, "idempotency replies")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wallets, err := wallet.NewKeystore(testKey, "wallet keys")
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := api.NewRouter(api.Deps{Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: api.DeriveFingerprintKey(testKey), Replies: replies, Wallets: wallets})
+	count := func(table string) int {
+		var n int
+		if err := pool.QueryRow(context.Background(), "select count(*) from "+table).Scan(&n); err != nil { //nolint:gosec // a fixed table name from this test
+			t.Fatal(err)
+		}
+		return n
+	}
+	return web.New(web.Deps{API: router, Tokens: tokens}), count
+}
+
+func post(h http.Handler, path string, form url.Values, cookie *http.Cookie) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if cookie != nil {
+		req.AddCookie(cookie)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func signUp(t *testing.T, h http.Handler, email string) *http.Cookie {
+	t.Helper()
+	rec := post(h, "/signup", url.Values{"email": {email}, "password": {fakePassword}, "idem": {"signup-" + email}}, nil)
+	for _, c := range rec.Result().Cookies() {
+		if rec.Code == http.StatusSeeOther && c.Name == "allowance_session" {
+			return c
+		}
+	}
+	t.Fatalf("sign-up = %d %s", rec.Code, rec.Body)
+	return nil
+}
+
+var agentKeyPattern = regexp.MustCompile(`alw_[0-9A-Za-z]{43}`)
+
+func TestWeb_SignUpThenCreateAnAgentShowsItsKeyOnce(t *testing.T) {
+	h, count := newSite(t, 4)
+	cookie := signUp(t, h, "pages@example.com")
+	form := url.Values{"name": {"page agent"}, "per_purchase": {"1.50"}, "daily": {"10.00"}, "sellers": {"seller.example"}, "idem": {"page-create-1"}}
+	rec := post(h, "/agents", form, cookie)
+	key := agentKeyPattern.FindString(rec.Body.String())
+	if rec.Code != http.StatusOK || key == "" || !regexp.MustCompile(`0x[0-9a-fA-F]{40}`).MatchString(rec.Body.String()) {
+		t.Fatalf("create = %d, want a page with the key and the wallet address: %s", rec.Code, rec.Body)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/agents", nil)
+	req.AddCookie(cookie)
+	list := httptest.NewRecorder()
+	h.ServeHTTP(list, req)
+	if !strings.Contains(list.Body.String(), "page agent") || strings.Contains(list.Body.String(), key) || count("agents") != 1 {
+		t.Errorf("the list should show the agent and not its key (agents: %d)", count("agents"))
+	}
+
+	bad := post(h, "/login", url.Values{"email": {"pages@example.com"}, "password": {"not the password"}}, nil)
+	if !strings.Contains(bad.Body.String(), "email or password is wrong") {
+		t.Errorf("a wrong password: %d %s", bad.Code, bad.Body)
+	}
+}
+
+func TestWeb_ASubmittedTwiceFormCreatesOneAgent(t *testing.T) {
+	h, count := newSite(t, 4)
+	cookie := signUp(t, h, "twice@example.com")
+	form := url.Values{"name": {"twice"}, "per_purchase": {"1.50"}, "daily": {"10.00"}, "idem": {"same-form"}}
+	first, second := post(h, "/agents", form, cookie), post(h, "/agents", form, cookie)
+	if agentKeyPattern.FindString(first.Body.String()) == "" || agentKeyPattern.FindString(first.Body.String()) != agentKeyPattern.FindString(second.Body.String()) || count("agents") != 1 {
+		t.Errorf("a repeated form should replay the first create: %d agents", count("agents"))
+	}
+}
+
+func TestWeb_TwentyConcurrentSubmitsOfOneFormCreateOneAgent(t *testing.T) {
+	h, count := newSite(t, 2)
+	cookie := signUp(t, h, "burst@example.com")
+	form := url.Values{"name": {"burst"}, "per_purchase": {"1.50"}, "daily": {"10.00"}, "idem": {"burst-form"}}
+	keys := make([]string, 20)
+	var wg sync.WaitGroup
+	for i := range keys {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			keys[i] = agentKeyPattern.FindString(post(h, "/agents", form, cookie).Body.String())
+		}()
+	}
+	wg.Wait()
+	for i, k := range keys {
+		if k == "" || k != keys[0] {
+			t.Fatalf("submit %d showed key %q, want every one to show the first agent's key %q", i, k, keys[0])
+		}
+	}
+	if n := count("agents"); n != 1 {
+		t.Errorf("%d agents, want 1", n)
+	}
+}
