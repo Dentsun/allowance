@@ -578,6 +578,9 @@ func TestReconciler_SkipsFreshAndInWindow(t *testing.T) {
 	if p := r.purchase(a, "window-1"); p.Status != "paying" {
 		t.Fatalf("a paying purchase inside its window was touched: %+v", p)
 	}
+	if n := r.chain.authorizationCalls(); n != 0 {
+		t.Fatalf("the reconciler asked the token %d times about a payment still inside its window", n)
+	}
 }
 
 func TestReconciler_RunStopsWithItsContext(t *testing.T) {
