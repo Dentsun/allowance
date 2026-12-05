@@ -2,7 +2,7 @@
 
 A spending gateway for AI agents. An owner creates an agent, the agent gets its own USDC wallet, and the owner can connect a card issuer to give it a card as well. The agent pays through the gateway's MCP tools. The gateway enforces the owner's rules and keeps every key and card number away from the model.
 
-> Status: early. The design is written, the gateway migrates its own database, owners can sign up, log in and read or change their profile over a REST API, owners can create, change, freeze, rotate the key of and close agents (each with its own wallet key, stored encrypted), the rules and the check-and-reserve step that decides whether an agent may spend (the pay flow uses it), a wallet that reads its token balance and signs x402 payments, the pay flow (a payment is made at most once per request ID and a 30-second reconciler settles stuck ones), the purchase read routes, an MCP endpoint for agents (`get_budget`, `pay_x402`, `list_purchases`), a sample x402 seller, and a mock USDC token on the local chain. Testnet only, no real cards or money.
+> Status: early. The design is written, the gateway migrates its own database, owners can sign up, log in and read or change their profile over a REST API, owners can create, change, freeze, rotate the key of and close agents (each with its own wallet key, stored encrypted), the rules and the check-and-reserve step that decides whether an agent may spend (the pay flow uses it), a wallet that reads its token balance and signs x402 payments, the pay flow (a payment is made at most once per request ID and a 30-second reconciler settles stuck ones), the purchase read routes, an MCP endpoint for agents (`get_budget`, `pay_x402`, `list_purchases`), a sample x402 seller, a mock USDC token on the local chain, plain sign-up, log-in and agents pages, an owner CLI (`allowancectl`), and a scripted runner with scenario files for B4, B5, B6 and B9. Testnet only, no real cards or money.
 
 ## What it will do
 
@@ -16,14 +16,17 @@ A spending gateway for AI agents. An owner creates an agent, the agent gets its 
 You need Go 1.25.4, Docker, `make` and `bash`.
 
 ```bash
-make tools   # once: sqlc, goose, oapi-codegen and golangci-lint into ./bin
+make tools   # once: sqlc, goose, oapi-codegen, templ and golangci-lint into ./bin
 make up      # Postgres, Anvil (with the mock USDC deployed), the gateway and the sample seller, all waited on
+make demo    # make up, then scenario B4: an agent pays the seller three times and is declined on the fourth
 make down    # stop everything and delete the database volume
 ```
 
+`make demo` needs only Go and Docker: the generated page code is committed, so `make tools` and `make gen` are not needed first. It leaves the stack up, so you can open the pages below; `make down` stops it.
+
 | Service | URL or address (127.0.0.1 only) |
 | --- | --- |
-| Gateway | `http://127.0.0.1:8081` (`/healthz`, `/readyz`); run outside Compose it binds `127.0.0.1` unless `ALLOWANCE_HTTP_HOST` says otherwise |
+| Gateway | `http://127.0.0.1:8081` (`/healthz`, `/readyz`; the pages at `/signup`, `/login` and `/agents`); run outside Compose it binds `127.0.0.1` unless `ALLOWANCE_HTTP_HOST` says otherwise |
 | Postgres | `127.0.0.1:5433`, user, password and database `allowance` |
 | Anvil (local chain) | `http://127.0.0.1:8546` |
 | Sample x402 seller | `http://seller:8080/nft/{id}`, on the Compose network only (no host port); 1.50 USDC, see [`examples/seller`](examples/seller/main.go) |
@@ -70,6 +73,13 @@ Agents connect to `/mcp` over Streamable HTTP with their own key as the bearer t
 | `list_purchases` | optional `limit` (1 to 50, default 20) | The agent's own purchases, newest first |
 
 Seller text is data: the `pay_x402` description says so, and nothing the gateway writes (`message`, `reason`) contains it. Failures are tool errors with fixed sentences. The choice of SDK and the auth design are in [ADR 0019](docs/adr/0019-mcp-server.md).
+
+## The pages, the CLI and the scripted runner
+
+- **Pages** (ADR 0020). `/signup`, `/login` and `/agents` work without JavaScript; `htmx` (vendored, no CDN) only makes navigation smoother. After log-in the 15-minute session token is kept in an HTTP-only, `SameSite=Strict` cookie that is renewed while you keep using the pages. The agents page lists your agents (name, status, wallet address, key prefix, rules) and creates one: the agent key and wallet address appear **once**, in the reply to the create, and a form submitted twice creates one agent. The pages call the REST API in process, so they can do nothing the API refuses. Balances, freeze, key rotation and activity come with the agent detail page in a later task.
+- **`allowancectl`** (`go run ./cmd/allowancectl`) manages agents from a terminal with `ALLOWANCE_OWNER_EMAIL` and `ALLOWANCE_OWNER_PASSWORD` (and `ALLOWANCE_GATEWAY_URL`, default `http://127.0.0.1:8081`): `signup`, `agent create --name N --per-purchase 1.50 --daily 10.00 --seller seller`, `agent list`, `agent freeze|unfreeze <id>`, `agent allow-seller <id> <host>`, and `fund <wallet> <amount>` (mints mock USDC on the local chain, demo only).
+- **Scripted runner** (`go run ./cmd/runner --brain=script --scenario=scenarios/b4.yaml`, ADR 0025). A scenario file lists agents (rules, funds, frozen, expiry) and steps: MCP tool calls with the results they must produce, `fault` steps that pause a Compose service, and `wait` steps. The runner creates and funds the agents, calls the tools with each agent's own key, and fails at the first step whose result differs. The end-to-end suite runs the same files: [`scenarios/b4.yaml`](scenarios/b4.yaml) (the $5 wallet and the $1.50 seller), [`b5.yaml`](scenarios/b5.yaml) (the rules), [`b6.yaml`](scenarios/b6.yaml) (one request ID pays once) and [`b9.yaml`](scenarios/b9.yaml) (a seller down, the chain down, a payment that expires; it needs the docker CLI and takes about 30 seconds). The sample seller's `/hold/{id}` path takes a signed payment and never settles it, for the last case.
+- Stored idempotency replies, which can hold an agent key, are kept for 24 hours and then swept (ADR 0026); a key reused after that is a new request.
 
 ## Part of a three-repo project
 

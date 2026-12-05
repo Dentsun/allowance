@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
@@ -97,16 +98,14 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	// The reconciler writes to the pool, so it must have stopped before the deferred pool.Close runs.
-	reconcileCtx, stopReconciler := context.WithCancel(ctx)
-	reconcilerDone := make(chan struct{})
-	go func() {
-		defer close(reconcilerDone)
-		purchases.NewReconciler(pay).Run(reconcileCtx)
-	}()
+	// The background jobs write to the pool, so they must have stopped before the deferred pool.Close runs.
+	jobsCtx, stopJobs := context.WithCancel(ctx)
+	var jobs sync.WaitGroup
+	jobs.Go(func() { purchases.NewReconciler(pay).Run(jobsCtx) })
+	jobs.Go(func() { api.RunIdempotencySweep(jobsCtx, pool, clock.System{}, time.Hour) })
 	defer func() {
-		stopReconciler()
-		<-reconcilerDone
+		stopJobs()
+		jobs.Wait()
 	}()
 
 	errc := make(chan error, 1)

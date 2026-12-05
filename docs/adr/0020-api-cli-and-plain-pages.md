@@ -1,0 +1,38 @@
+---
+status: accepted
+---
+
+# Allowance ships an API, a CLI and plain pages (templ, htmx); the combined dashboard lives in Drizzle and Pour
+
+Picked by Claude on Denton's delegation, 2026-12-05. It amends ADR 0009, which pinned `templ` at the same version as Drizzle and Pour's other tools and left the number to this task.
+
+An owner can use Allowance with nothing else installed: sign up, log in, create an agent and read its key and wallet address, from a browser, from `allowancectl`, or straight through the REST API. The pages are small on purpose. The dashboard that shows Allowance, Drizzle and Shop3 together is a Drizzle and Pour demo that reads this REST API when given a gateway URL, so Allowance does not grow a second UI for it.
+
+## Decision
+
+- **Pages are `internal/web`, in front of the API.** `web.New` wraps the API router: the page routes (`/`, `/signup`, `/login`, `/logout`, `/agents`, `/static/`) are its own and every other path, `/v1`, `/mcp` and the health checks included, goes to the router unchanged. The page handlers call the router **in process** with the session token as a bearer and a fresh `Idempotency-Key` from the form, and turn the JSON reply into HTML. Validation, owner scoping, the idempotency transaction and the shown-once agent key therefore exist in one place, and the pages cannot drift from the API. The pages mutate through the same middlewares, so the duplicate-request and concurrent-request tests of the agent route apply to them too (`internal/web` repeats both through a form).
+- **Session cookie.** After sign-up or log-in the API's 15-minute token goes into an `HttpOnly`, `SameSite=Strict` cookie with a 15-minute life, `Secure` whenever the request came over TLS (the local stack is plain `http`, so it cannot be always on). The token is already an HS256 JWT signed with `ALLOWANCE_JWT_KEY`, so the cookie needs no second signature. Every authenticated page request sends a fresh cookie with a newly issued token, so an owner who keeps using the pages stays signed in, and one who stops is out after 15 minutes. Log-out clears it. An expired or made-up cookie redirects to the log-in page.
+- **CSRF.** Every page route runs behind Go 1.25's `http.CrossOriginProtection`, which refuses a `POST` whose `Sec-Fetch-Site` or `Origin` says another site sent it (checked against the Go documentation, 2026-12-05: https://pkg.go.dev/net/http#CrossOriginProtection). With `SameSite=Strict` that is two independent layers.
+- **A form is one request.** Each rendered form carries a hidden `Idempotency-Key`, new for every render. Pressing the button twice, or a browser retry, replays the first create instead of making a second agent. A failed submit renders a new form with a new key.
+- **The key is shown once and kept out of caches.** The reply to a create renders the agent key and wallet address in that page only. The page, like every page, is sent `Cache-Control: no-store`, and the panel is marked `hx-history="false"` with htmx's history cache turned off, so the browser's back button and htmx's snapshots do not keep it. The agent list shows the key prefix only.
+- **Content-Security-Policy.** `default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'`, plus `nosniff` and `Referrer-Policy: no-referrer`. htmx is configured through a meta tag not to inject its indicator styles or evaluate strings (`includeIndicatorStyles`, `allowEval`, `allowScriptTags` off), which is what lets the policy stay this tight. Page text is escaped by `templ`; a test puts `<script>` in an agent name.
+- **`templ` v0.3.1020, library and CLI.** The shared pin, v0.3.1118, declares `go 1.26.0`, as do v0.3.1070 and v0.3.1100; v0.3.1020 is the newest release that declares `go 1.25.0` (read from the Go module proxy, 2026-12-05). With `GOTOOLCHAIN=local` on Go 1.25.4 the v0.3.1020 CLI builds and installs, `go get github.com/a-h/templ@v0.3.1020` leaves the `go` line at 1.25.4 and moves no other pin, and generation is repeatable (`make check-gen` stays clean). `make tools` installs the CLI into `./bin` at `TEMPL_VERSION` (kept equal to the `go.mod` line); `make gen` runs `templ generate`; the generated `views_templ.go` is committed, so `make demo` on a fresh clone needs neither. Docs read: https://templ.guide/quick-start/installation (2026-12-05), which says the CLI and library versions must match.
+- **htmx 2.0.11, vendored.** `internal/web/static/htmx.min.js` is `dist/htmx.min.js` from the npm package `htmx.org` 2.0.11 (licence 0BSD, SHA-256 `d6fdc75f204e6bdefa99b69bf1e6d4ac69b8a364f77929f45c13476b4000f717`; the CDN copy has the same hash), embedded with `go:embed`. No page loads anything from another origin. The pages use it for `hx-boost`, so navigation and form posts swap the page without a full reload and work as plain forms without it. Replies that re-render a form with an error are `200`, because htmx does not swap `4xx` replies by default.
+- **`allowancectl` is the owner CLI.** `signup`, `agent create` (prints the key and wallet address once), `agent list`, `agent freeze`, `agent unfreeze`, `agent allow-seller`, and `fund` (mints the mock token on the local chain, demo only). It logs in on each run with `ALLOWANCE_OWNER_EMAIL` and `ALLOWANCE_OWNER_PASSWORD` and keeps no token on disk. It and the scripted runner share `internal/ownerclient`, which sends a new `Idempotency-Key` with every mutating call.
+
+## Considered Options
+
+- **Pages as a thin client of the API (chosen)** against **pages that call the database and the services directly.** Direct calls would repeat the rules validation, the owner scoping and the key handling, and a page could quietly allow what the API refuses.
+- **In-process calls (chosen)** against **real HTTP calls to the gateway's own address.** A loopback call needs the listen address and a second connection path for no gain.
+- **Go 1.26 and `templ` v0.3.1118** against **v0.3.1020 on Go 1.25.4.** A Go bump moves the toolchain of the gateway image and every other pin for a page library; v0.3.1020 does what these pages need. Revisit when the whole workspace moves to Go 1.26.
+- **A server-side session table** against **the signed token in a cookie.** A table gives revocation and costs a migration and a sweep; the 15-minute token already limits the damage of a stolen cookie.
+- **No htmx** against **htmx for boost only (chosen).** Plain forms already work; htmx makes navigation smoother for about 50 KB and one vendored file. It is also the stack the plan names, and later pages (the activity log) use its swaps.
+- **A hand-made CSRF token** against **`CrossOriginProtection` plus `SameSite=Strict`.** The standard library check needs no state and no hidden field.
+
+## Consequences
+
+- The agents page shows what the REST agent replies carry: name, status, wallet address, key prefix and rules. It has no balances yet, because the agent replies carry none (ADR 0014); they arrive with the wallet and card balances on the agent detail page.
+- The agent detail page (freeze, rotate key, tasks, activity, purchases with decline detail) and the connections page are later tasks.
+- A `Secure` flag is set only when Go sees TLS. Behind a TLS-terminating proxy the cookie would not be `Secure` until the gateway learns to trust a forwarded protocol header.
+- The pages inherit the sign-up cost: a sign-up hashes its password inside the idempotency transaction (ADR 0024), and there is still no rate limit.
+- `templ` adds `github.com/a-h/templ` v0.3.1020 as a direct dependency; the `go` line and every other pin are unchanged.

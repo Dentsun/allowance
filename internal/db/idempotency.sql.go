@@ -7,6 +7,7 @@ package db
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -30,6 +31,18 @@ func (q *Queries) ClaimIdempotencyKey(ctx context.Context, arg ClaimIdempotencyK
 		arg.Route,
 		arg.RequestHash,
 	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteIdempotencyBefore = `-- name: DeleteIdempotencyBefore :execrows
+delete from idempotency where created_at < $1
+`
+
+func (q *Queries) DeleteIdempotencyBefore(ctx context.Context, createdAt time.Time) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteIdempotencyBefore, createdAt)
 	if err != nil {
 		return 0, err
 	}

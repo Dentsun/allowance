@@ -101,3 +101,14 @@ func TestShippedScenariosParse(t *testing.T) {
 		}
 	}
 }
+
+func TestParse_KeepsAmountsInTypedFieldsAsWritten(t *testing.T) {
+	doc := strings.Replace(strings.Replace(valid, `fund: "5.00"`, "fund: 5.00", 1), `daily: "10.00"`, "daily: 10.10", 1)
+	sc, err := Parse([]byte(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sc.Agents[0].Fund != "5.00" || sc.Agents[0].Rules.Daily != "10.10" {
+		t.Errorf("fund %q, daily %q: an unquoted amount must keep its digits, not go through a float", sc.Agents[0].Fund, sc.Agents[0].Rules.Daily)
+	}
+}

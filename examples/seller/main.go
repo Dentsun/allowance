@@ -1,6 +1,7 @@
 // Command seller is a sample x402 seller for local development. It sells NFTs at /nft/{id} for a fixed price
 // in the mock token and settles each payment itself, from Anvil's unlocked default account, which pays the gas.
-// It needs no private key and works on a local chain only.
+// Its /hold/{id} path is a deliberate fault: it takes a signed payment and never settles it, so a buyer can see a
+// payment expire. It needs no private key and works on a local chain only.
 package main
 
 import (

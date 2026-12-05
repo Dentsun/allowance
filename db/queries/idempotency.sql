@@ -7,3 +7,6 @@ select route, request_hash, status_code, response from idempotency where owner_i
 
 -- name: StoreIdempotentReply :exec
 update idempotency set status_code = $3, response = $4 where owner_id = $1 and key = $2;
+
+-- name: DeleteIdempotencyBefore :execrows
+delete from idempotency where created_at < $1;

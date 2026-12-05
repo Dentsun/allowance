@@ -1,6 +1,6 @@
 # Acceptance criteria
 
-v1 is done when every scenario below passes as an automated end-to-end test. Every task runs them locally through `make test-e2e`: Group 1 in full, and Group 2's check against the fake issuer and Shop3's mock acquirer. Release CI runs the same suite on pull requests into `main`. `make smoke`, run by hand before a release, runs Group 2's full check against the real stacks of Allowance, Shop3 and Drizzle and Pour; Shop3's S3-1 runs there too. Shop3's own scenarios B1 to B3 are in Shop3's `docs/acceptance.md`. These IDs are public (ADR 0005), so issues and test names can cite them. Never weaken a P test.
+v1 is done when every scenario below passes as an automated end-to-end test. Every task runs them locally through `make test-e2e`: Group 1 in full, and Group 2's check against the fake issuer and Shop3's mock acquirer. Release CI runs the same suite on pull requests into `main`. `make smoke`, run by hand before a release, runs Group 2's full check against the real stacks of Allowance, Shop3 and Drizzle and Pour; Shop3's S3-1 runs there too. Shop3's own scenarios B1 to B3 are in Shop3's `docs/acceptance.md`. These IDs are public (ADR 0005), so issues and test names can cite them. Never weaken a P test. B4, B5, B6 and B9 are also scenario files in `scenarios/`, which the scripted runner and the end-to-end suite both run.
 
 ## Group 1: Allowance alone (agents with a wallet only)
 
