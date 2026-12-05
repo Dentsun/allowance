@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"math/big"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -38,6 +39,7 @@ type fakeBackend struct {
 	err      error
 	calls    map[string]int
 	chain    int64
+	chainErr error
 	name     string
 	version  string
 	lastData []byte
@@ -74,7 +76,12 @@ func (f *fakeBackend) CallContract(_ context.Context, msg ethereum.CallMsg, _ *b
 	}
 }
 
-func (f *fakeBackend) ChainID(context.Context) (*big.Int, error) { return big.NewInt(f.chain), nil }
+func (f *fakeBackend) ChainID(context.Context) (*big.Int, error) {
+	if f.chainErr != nil {
+		return nil, f.chainErr
+	}
+	return big.NewInt(f.chain), nil
+}
 
 func (f *fakeBackend) count(k string) int {
 	f.mu.Lock()
@@ -259,6 +266,7 @@ func TestSignX402_RefusesWhatItCannotSign(t *testing.T) {
 		"zero amount":     func(r *x402.Requirements) { r.Amount = "0" },
 		"fractional":      func(r *x402.Requirements) { r.Amount = "1.5" },
 		"bad payee":       func(r *x402.Requirements) { r.PayTo = "seller" },
+		"zero payee":      func(r *x402.Requirements) { r.PayTo = "0x0000000000000000000000000000000000000000" },
 		"zero timeout":    func(r *x402.Requirements) { r.MaxTimeoutSeconds = 0 },
 		"negative window": func(r *x402.Requirements) { r.MaxTimeoutSeconds = -5 },
 	} {
@@ -292,5 +300,100 @@ func TestParseAuthorization_RefusesMalformedFields(t *testing.T) {
 		if _, err := wallet.ParseAuthorization(a); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+// gatedBackend reads the balance first and then holds the reply until release is closed, so a test can move
+// money between a read's start and its end.
+type gatedBackend struct {
+	*fakeBackend
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (g *gatedBackend) CallContract(ctx context.Context, msg ethereum.CallMsg, n *big.Int) ([]byte, error) {
+	out, err := g.fakeBackend.CallContract(ctx, msg, n)
+	if hex.EncodeToString(msg.Data[:4]) == "70a08231" {
+		g.once.Do(func() { close(g.entered) })
+		<-g.release
+	}
+	return out, err
+}
+
+func TestBalance_ReadStartedBeforeInvalidateIsNotCached(t *testing.T) {
+	g := &gatedBackend{fakeBackend: newFakeBackend(), entered: make(chan struct{}), release: make(chan struct{})}
+	c := newChain(t, g, clock.NewFake(time.Unix(1_800_000_000, 0)), nil)
+	_, addr := testKey("generation")
+
+	done := make(chan int64)
+	go func() {
+		got, _ := c.Balance(context.Background(), addr)
+		done <- got
+	}()
+	<-g.entered
+	c.Invalidate(addr)
+	g.mu.Lock()
+	g.balance = big.NewInt(7)
+	g.mu.Unlock()
+	close(g.release)
+	if got := <-done; got != 5_000_000 {
+		t.Fatalf("the in-flight read returned %d, want the 5000000 it saw", got)
+	}
+	if got, err := c.Balance(context.Background(), addr); err != nil || got != 7 || g.count("balanceOf") != 2 {
+		t.Fatalf("after Invalidate: balance %d, %v after %d reads, want a fresh 7 after 2", got, err, g.count("balanceOf"))
+	}
+}
+
+func TestErrors_NeverCarryTheRPCURL(t *testing.T) {
+	const provider = "rpc-provider-key-123"
+	_, from := testKey("signer")
+	priv, _ := testKey("signer")
+	urlErr := &url.Error{Op: "Post", URL: "https://rpc.example/v2/" + provider, Err: errors.New("dial")}
+	fresh := func(chainErr, callErr error) *wallet.Chain {
+		b := newFakeBackend()
+		b.chainErr, b.err = chainErr, callErr
+		return newChain(t, b, clock.NewFake(time.Unix(1_800_000_000, 0)), priv)
+	}
+	_, balErr := fresh(nil, urlErr).Balance(context.Background(), from)
+	_, chainIDErr := fresh(urlErr, nil).Domain(context.Background())
+	_, domCallErr := fresh(nil, urlErr).Domain(context.Background())
+	_, signErr := fresh(urlErr, nil).SignX402(context.Background(), "ref", from, requirement(nil), purchase(1))
+	for name, err := range map[string]error{"Balance": balErr, "Domain chain ID": chainIDErr, "Domain token read": domCallErr, "SignX402": signErr} {
+		if err == nil {
+			t.Errorf("%s: no error", name)
+		} else if strings.Contains(err.Error(), provider) {
+			t.Errorf("%s leaks the RPC URL key: %v", name, err)
+		}
+	}
+}
+
+type rawSigner struct {
+	priv  []byte
+	shift byte
+}
+
+func (s rawSigner) SignHash(_ context.Context, _ string, d [32]byte) ([]byte, error) {
+	sig, err := fixedSigner{s.priv}.SignHash(context.Background(), "", d)
+	if err == nil {
+		sig[64] += s.shift
+	}
+	return sig, err
+}
+
+func TestSignX402_RefusesASignerThatReturnsVAs27(t *testing.T) {
+	priv, from := testKey("signer")
+	c := wallet.NewChain(newFakeBackend(), chainID, common.HexToAddress(mockUSDC), clock.NewFake(time.Unix(1_800_000_000, 0)), rawSigner{priv, 27})
+	if _, err := c.SignX402(context.Background(), "ref", from, requirement(nil), purchase(1)); err == nil {
+		t.Fatal("a signature with v 27 or 28 from the signer was doubled to 54 or 55 and passed on")
+	}
+}
+
+func TestSignX402_RefusesAKeyThatIsNotTheWallets(t *testing.T) {
+	priv, _ := testKey("signer")
+	_, other := testKey("another wallet")
+	c := newChain(t, newFakeBackend(), clock.NewFake(time.Unix(1_800_000_000, 0)), priv)
+	if _, err := c.SignX402(context.Background(), "ref", other, requirement(nil), purchase(1)); err == nil {
+		t.Fatal("signed with a key that does not belong to the from address")
 	}
 }

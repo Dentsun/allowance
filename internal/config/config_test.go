@@ -248,6 +248,7 @@ func TestLoadRejectsBadChainSettings(t *testing.T) {
 	for name, kv := range map[string][2]string{
 		"no token address":  {"ALLOWANCE_TOKEN_ADDRESS", ""},
 		"bad token address": {"ALLOWANCE_TOKEN_ADDRESS", "0x123"},
+		"zero token":        {"ALLOWANCE_TOKEN_ADDRESS", "0x0000000000000000000000000000000000000000"},
 		"bad chain ID":      {"ALLOWANCE_CHAIN_ID", "abc"},
 		"zero chain ID":     {"ALLOWANCE_CHAIN_ID", "0"},
 		"bad RPC URL":       {"ALLOWANCE_CHAIN_RPC_URL", "not a url"},
@@ -272,6 +273,9 @@ func TestConfigNeverPrintsChainRPCURL(t *testing.T) {
 	}
 	var buf bytes.Buffer
 	slog.New(slog.NewJSONHandler(&buf, nil)).Info("loaded", "config", cfg)
+	if out := cfg.String(); !strings.Contains(out, "chain_rpc_url=<redacted>") || !strings.Contains(out, "chain_id=31337") || !strings.Contains(out, mockUSDC) {
+		t.Errorf("String() = %s, want the redacted URL, chain ID and token", out)
+	}
 	for _, out := range []string{fmt.Sprintf("%v", cfg), fmt.Sprintf("%+v", &cfg), fmt.Sprintf("%#v", cfg), buf.String()} {
 		if strings.Contains(out, provider) {
 			t.Errorf("output leaks the RPC URL key: %s", out)

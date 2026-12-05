@@ -38,8 +38,8 @@ type ResourceInfo struct {
 	ServiceName string `json:"serviceName,omitempty"`
 }
 
-// Requirements is one way the seller will accept payment. Extra is kept as the seller sent it, because the
-// payment echoes the chosen option back and a seller compares it byte for byte after parsing.
+// Requirements is one way the seller will accept payment. Extra is kept unparsed and echoed back in the
+// payment, because a seller compares the echoed option with its own after parsing it.
 type Requirements struct {
 	Scheme            string          `json:"scheme"`
 	Network           string          `json:"network"`
@@ -125,7 +125,13 @@ func (r Requirements) transferMethod() string {
 	var extra struct {
 		Method string `json:"assetTransferMethod"`
 	}
-	if json.Unmarshal(r.Extra, &extra) != nil || extra.Method == "" {
+	if len(r.Extra) == 0 {
+		return transferEIP3009
+	}
+	if json.Unmarshal(r.Extra, &extra) != nil {
+		return ""
+	}
+	if extra.Method == "" {
 		return transferEIP3009
 	}
 	return extra.Method

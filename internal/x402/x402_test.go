@@ -165,3 +165,31 @@ func TestSettlement_RoundTripAndNetwork(t *testing.T) {
 		t.Fatal("garbage parsed")
 	}
 }
+
+func TestSelect_TransferMethodDefaultsOnlyWhenExtraIsAbsentOrUnnamed(t *testing.T) {
+	for name, tc := range map[string]struct {
+		extra any
+		want  bool
+	}{
+		"no extra":            {nil, true},
+		"extra without field": {map[string]any{"name": "USDC"}, true},
+		"eip3009":             {map[string]any{"assetTransferMethod": "eip3009"}, true},
+		"permit2":             {map[string]any{"assetTransferMethod": "permit2"}, false},
+		"field not a string":  {map[string]any{"assetTransferMethod": 5}, false},
+		"extra not an object": {"USDC", false},
+	} {
+		o := option(nil)
+		if tc.extra == nil {
+			delete(o, "extra")
+		} else {
+			o["extra"] = tc.extra
+		}
+		pr, err := x402.ParsePaymentRequired(header(t, required(o)))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if _, ok := pr.Select("eip155:31337", asset); ok != tc.want {
+			t.Errorf("%s: Select ok = %v, want %v", name, ok, tc.want)
+		}
+	}
+}

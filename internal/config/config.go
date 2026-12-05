@@ -72,7 +72,7 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("config: ALLOWANCE_CHAIN_ID must be a positive number, got %q", os.Getenv("ALLOWANCE_CHAIN_ID"))
 	}
 	token := os.Getenv("ALLOWANCE_TOKEN_ADDRESS")
-	if !common.IsHexAddress(token) {
+	if !common.IsHexAddress(token) || common.HexToAddress(token) == (common.Address{}) {
 		return Config{}, errors.New("config: ALLOWANCE_TOKEN_ADDRESS is required and must be a hex address")
 	}
 	cfg.TokenAddress = common.HexToAddress(token)
@@ -81,7 +81,7 @@ func Load() (Config, error) {
 
 // String redacts the database URL so formatting a Config never leaks the password.
 func (c Config) String() string {
-	return fmt.Sprintf("config.Config{database_url=<redacted> jwt_key=<redacted> master_key=<redacted> http_port=%d}", c.HTTPPort)
+	return fmt.Sprintf("config.Config{database_url=<redacted> jwt_key=<redacted> master_key=<redacted> http_port=%d chain_rpc_url=<redacted> chain_id=%d token_address=%s}", c.HTTPPort, c.ChainID, c.TokenAddress)
 }
 
 // GoString makes %#v redact too.
@@ -89,7 +89,8 @@ func (c Config) GoString() string { return c.String() }
 
 // LogValue makes slog redact the URL instead of encoding the struct.
 func (c Config) LogValue() slog.Value {
-	return slog.GroupValue(slog.String("database_url", "<redacted>"), slog.String("jwt_key", "<redacted>"), slog.String("master_key", "<redacted>"), slog.Int("http_port", c.HTTPPort))
+	return slog.GroupValue(slog.String("database_url", "<redacted>"), slog.String("jwt_key", "<redacted>"), slog.String("master_key", "<redacted>"), slog.Int("http_port", c.HTTPPort),
+		slog.String("chain_rpc_url", "<redacted>"), slog.Int64("chain_id", c.ChainID), slog.String("token_address", c.TokenAddress.Hex()))
 }
 
 func env(key, def string) string {

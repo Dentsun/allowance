@@ -5,11 +5,16 @@ package wallet_test
 import (
 	"context"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/google/uuid"
 
 	"github.com/Dentsun/allowance/internal/chaintest"
@@ -112,7 +117,15 @@ func TestChain_TokenRefusesAWindowThatHasPassed(t *testing.T) {
 	auth, _ := wallet.ParseAuthorization(p.Authorization)
 	sig, _ := hex.DecodeString(strings.TrimPrefix(p.Signature, "0x"))
 	data, _ := wallet.PackTransferWithAuthorization(auth, sig)
-	if _, err := anvil.Send(context.Background(), chaintest.Token, data); err == nil {
+	if _, err = anvil.Send(context.Background(), chaintest.Token, data); err == nil {
 		t.Fatal("the token accepted a payment whose window ended in 2001")
+	}
+	// A mined revert carries no reason, so replay the call to read it. Anvil reports a custom error by its selector.
+	err = anvil.RPC.CallContext(context.Background(), new(hexutil.Bytes), "eth_call",
+		map[string]any{"from": chaintest.Deployer, "to": chaintest.Token.Hex(), "data": hexutil.Bytes(data)}, "latest")
+	expired := hex.EncodeToString(crypto.Keccak256([]byte("AuthorizationExpired()"))[:4])
+	var de rpc.DataError
+	if err == nil || !errors.As(err, &de) || !strings.Contains(fmt.Sprint(de.ErrorData()), expired) {
+		t.Fatalf("the token refused for another reason than an expired window: %v", err)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/google/uuid"
 
 	"github.com/Dentsun/allowance/internal/clock"
@@ -87,7 +89,7 @@ func (c *Chain) Domain(ctx context.Context) (Domain, error) {
 	}
 	id, err := c.backend.ChainID(ctx)
 	if err != nil {
-		return Domain{}, fmt.Errorf("wallet: read chain ID: %w", err)
+		return Domain{}, fmt.Errorf("wallet: read chain ID: %w", withoutURL(err))
 	}
 	if !id.IsInt64() || id.Int64() != c.chainID {
 		return Domain{}, fmt.Errorf("wallet: node is on chain %s, configured chain is %d", id, c.chainID)
@@ -124,9 +126,18 @@ func (c *Chain) call(ctx context.Context, method string, args ...any) ([]byte, e
 	}
 	out, err := c.backend.CallContract(ctx, ethereum.CallMsg{To: &c.token, Data: data}, nil)
 	if err != nil {
-		return nil, fmt.Errorf("wallet: token %s: %w", method, err)
+		return nil, fmt.Errorf("wallet: token %s: %w", method, withoutURL(err))
 	}
 	return out, nil
+}
+
+// withoutURL drops the request URL that go-ethereum's HTTP transport puts in its errors: a provider API key sits in it.
+func withoutURL(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return ue.Err
+	}
+	return err
 }
 
 // Balance returns the token balance of a wallet in micros, cached for 5 seconds. Errors are not cached.
@@ -182,12 +193,20 @@ func (c *Chain) SignX402(ctx context.Context, ref, from string, req x402.Require
 	if err != nil {
 		return x402.ExactEVMPayload{}, err
 	}
-	sig, err := c.signer.SignHash(ctx, ref, dom.Digest(a))
+	digest := dom.Digest(a)
+	sig, err := c.signer.SignHash(ctx, ref, digest)
 	if err != nil {
 		return x402.ExactEVMPayload{}, fmt.Errorf("wallet: sign: %w", err)
 	}
 	if len(sig) != 65 {
 		return x402.ExactEVMPayload{}, errors.New("wallet: signer returned a signature of the wrong length")
+	}
+	if sig[64] > 1 {
+		return x402.ExactEVMPayload{}, errors.New("wallet: signer returned v other than 0 or 1")
+	}
+	pub, err := crypto.SigToPub(digest[:], sig)
+	if err != nil || crypto.PubkeyToAddress(*pub) != a.From {
+		return x402.ExactEVMPayload{}, errors.New("wallet: the key behind the reference is not the wallet's key")
 	}
 	out := make([]byte, 65)
 	copy(out, sig)
@@ -209,7 +228,7 @@ func (c *Chain) authorization(from string, req x402.Requirements, purchaseID uui
 		return unsupported("network")
 	case !strings.EqualFold(req.Asset, c.token.Hex()):
 		return unsupported("asset")
-	case !common.IsHexAddress(req.PayTo):
+	case !common.IsHexAddress(req.PayTo) || common.HexToAddress(req.PayTo) == (common.Address{}):
 		return unsupported("payee")
 	case req.MaxTimeoutSeconds <= 0:
 		return unsupported("timeout")
