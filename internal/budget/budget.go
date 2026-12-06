@@ -47,10 +47,10 @@ var (
 	ErrCardUnsynced = errors.New("budget: the card issuer has not caught up with the agent's rules")
 )
 
-const (
-	defaultBalanceTimeout = 5 * time.Second
-	currencyUSDC          = "USDC" // limits and wallet balances are both in USDC micros
-)
+const defaultBalanceTimeout = 5 * time.Second
+
+// sourceCurrency is the one currency each funding source pays in. Limits count both in micros of a dollar.
+var sourceCurrency = map[string]string{"wallet": "USDC", "card": "USD"}
 
 // BalanceReader reads a wallet's spendable balance in micros.
 type BalanceReader interface {
@@ -190,8 +190,8 @@ func normalize(req Request) (Request, error) {
 			return Request{}, fmt.Errorf("%w: %w", ErrInvalidRequest, err)
 		}
 	}
-	if req.AmountMicro <= 0 || req.DedupeKey == "" || req.Currency != currencyUSDC ||
-		(req.Source != "wallet" && req.Source != "card") || (req.Rail != "x402" && req.Rail != "checkout") {
+	if req.AmountMicro <= 0 || req.DedupeKey == "" || req.Currency == "" || req.Currency != sourceCurrency[req.Source] ||
+		(req.Rail != "x402" && req.Rail != "checkout") {
 		return Request{}, ErrInvalidRequest
 	}
 	return req, nil

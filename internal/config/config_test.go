@@ -31,6 +31,7 @@ func setEnv(t *testing.T, databaseURL, httpPort string) {
 	t.Setenv("ALLOWANCE_ENV", "")
 	t.Setenv("ALLOWANCE_ISSUER_DRIZZLE_URL", "")
 	t.Setenv("ALLOWANCE_ISSUER_CHECK_SECONDS", "")
+	t.Setenv("ALLOWANCE_PAYMENT_PROVIDERS", "")
 	t.Setenv("ALLOWANCE_DATABASE_URL", databaseURL)
 	t.Setenv("ALLOWANCE_HTTP_PORT", httpPort)
 	t.Setenv("ALLOWANCE_JWT_KEY", jwtKey)
@@ -397,5 +398,49 @@ func TestLoadIssuerDrizzleURL_NeverEchoed(t *testing.T) {
 	t.Setenv("ALLOWANCE_ISSUER_DRIZZLE_URL", "https://user:hunter2@drizzle.example")
 	if _, err := config.Load(); err == nil || strings.Contains(err.Error(), "hunter2") {
 		t.Errorf("a URL with credentials must be refused without echoing it: %v", err)
+	}
+}
+
+// P5: a card goes only to the provider URL the operator named for the shop's provider name.
+func TestLoad_PaymentProviders(t *testing.T) {
+	setEnv(t, "", "")
+	cfg, err := config.Load()
+	if err != nil || len(cfg.PaymentProviders) != 0 {
+		t.Fatalf("unset: %v, %v; want no providers", cfg.PaymentProviders, err)
+	}
+	t.Setenv("ALLOWANCE_PAYMENT_PROVIDERS", "mock=https://shop.example/mock-acquirer/,network-sim=https://sim.example")
+	cfg, err = config.Load()
+	want := map[string]string{"mock": "https://shop.example/mock-acquirer", "network-sim": "https://sim.example"}
+	if err != nil || fmt.Sprint(cfg.PaymentProviders) != fmt.Sprint(want) {
+		t.Fatalf("valid list: %v, %v; want %v", cfg.PaymentProviders, err, want)
+	}
+	for _, bad := range []string{
+		"mock=http://shop:8082/mock-acquirer", // http outside local
+		"Mock=https://a.example",              // a name in capitals
+		"mo ck=https://a.example",
+		"=https://a.example",
+		strings.Repeat("a", 33) + "=https://a.example",
+		"mock",
+		"mock=",
+		"mock=https://a.example,mock=https://b.example",
+		"mock=https://user:hunter2@a.example",
+		"mock=https://a.example/?q=1",
+		"mock=https://a.example/#f",
+		"mock=https://a.example,",
+		",mock=https://a.example",
+		"mock=ftp://a.example",
+	} {
+		t.Setenv("ALLOWANCE_PAYMENT_PROVIDERS", bad)
+		_, err := config.Load()
+		if err == nil {
+			t.Errorf("ALLOWANCE_PAYMENT_PROVIDERS=%q was accepted", bad)
+		} else if strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("the error echoes the value: %v", err)
+		}
+	}
+	t.Setenv("ALLOWANCE_ENV", "local")
+	t.Setenv("ALLOWANCE_PAYMENT_PROVIDERS", "mock=http://shop:8082/mock-acquirer")
+	if cfg, err = config.Load(); err != nil || cfg.PaymentProviders["mock"] != "http://shop:8082/mock-acquirer" {
+		t.Fatalf("local http: %v, %v", cfg.PaymentProviders, err)
 	}
 }
