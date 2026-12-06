@@ -8,6 +8,7 @@ import (
 	"net"
 	"testing"
 
+	"github.com/Dentsun/allowance/internal/issuer"
 	"github.com/Dentsun/allowance/internal/reasons"
 )
 
@@ -90,6 +91,31 @@ func TestFromTransport_Table(t *testing.T) {
 	for _, tc := range table {
 		if got := reasons.FromTransport(tc.err); got != tc.want {
 			t.Errorf("%s: FromTransport = %s, want %s", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestFromIssuer_Table(t *testing.T) {
+	table := []struct {
+		name string
+		err  error
+		want reasons.Reason
+	}{
+		{"broken", issuer.ErrBroken, reasons.NoFundingSource},
+		{"wrapped broken", fmt.Errorf("token: %w", issuer.ErrBroken), reasons.NoFundingSource},
+		{"missing scope", issuer.ErrMissingScope, reasons.NoFundingSource},
+		{"unavailable", issuer.ErrUnavailable, reasons.ProcessorUnavailable},
+		{"deadline", fmt.Errorf("allocate: %w", context.DeadlineExceeded), reasons.ProcessorUnavailable},
+		{"insufficient funds", issuer.ErrInsufficientFunds, reasons.InsufficientFunds},
+		{"conflict", issuer.ErrConflict, reasons.Unknown},
+		{"invalid state", issuer.ErrInvalidState, reasons.Unknown},
+		{"not found", issuer.ErrNotFound, reasons.Unknown},
+		{"invalid request", issuer.ErrInvalidRequest, reasons.Unknown},
+		{"anything else", errors.New("boom"), reasons.Unknown},
+	}
+	for _, tc := range table {
+		if got := reasons.FromIssuer(tc.err); got != tc.want {
+			t.Errorf("%s: FromIssuer = %s, want %s", tc.name, got, tc.want)
 		}
 	}
 }
