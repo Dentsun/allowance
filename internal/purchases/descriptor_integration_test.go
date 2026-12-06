@@ -45,7 +45,7 @@ func TestDescriptor_FetchedOnceAndCached(t *testing.T) {
 	if n := s.descriptorHits.Load(); n != 1 {
 		t.Fatalf("the descriptor was fetched %d times, want once", n)
 	}
-	d, ok := r.descriptorRow("localhost")
+	d, ok := r.descriptorRow(s.descriptorKey())
 	if !ok || d.MerchantID != "SHOP0000001" || d.Category != "5651" || !strings.EqualFold(d.PayeeAddress, payTo.Hex()) || !d.DeliverTo || d.ApiVersion != "2026-04-17" {
 		t.Fatalf("stored descriptor = %+v (found %v)", d, ok)
 	}
@@ -65,7 +65,7 @@ func TestDescriptor_MissIsCachedAndPaymentGoesOnByHost(t *testing.T) {
 	if n := s.descriptorHits.Load(); n != 1 {
 		t.Fatalf("a 404 was fetched %d times, want once", n)
 	}
-	if d, ok := r.descriptorRow("localhost"); !ok || d.MerchantID != "" || d.PayeeAddress != "" || d.Category != "" || d.DeliverTo {
+	if d, ok := r.descriptorRow(s.descriptorKey()); !ok || d.MerchantID != "" || d.PayeeAddress != "" || d.Category != "" || d.DeliverTo {
 		t.Fatalf("a miss should be stored empty: %+v (found %v)", d, ok)
 	}
 }
@@ -150,6 +150,9 @@ func TestDescriptor_UnreadableDescriptorRefusesAndIsNotCached(t *testing.T) {
 		{"server error", http.StatusInternalServerError, "", reasons.SellerError, true},
 		{"gateway timeout", http.StatusGatewayTimeout, "", reasons.ProcessorUnavailable, true},
 		{"bad payee", http.StatusOK, `{"x402":{"pay_to":"not-an-address"}}`, reasons.SellerError, true},
+		{"deliver_to as a string", http.StatusOK, `{"x402":{"deliver_to":"yes"}}`, reasons.SellerError, true},
+		{"category as a number", http.StatusOK, `{"category":5651}`, reasons.SellerError, true},
+		{"cut short", http.StatusOK, `{"x402":{"pay_to":"0x`, reasons.SellerError, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -165,7 +168,7 @@ func TestDescriptor_UnreadableDescriptorRefusesAndIsNotCached(t *testing.T) {
 			if r.purchaseCount(a) != 0 || s.probes.Load() != 0 || s.signed.Load() != 0 {
 				t.Fatalf("nothing should be written or sent: %d purchases, %d probes, %d payments", r.purchaseCount(a), s.probes.Load(), s.signed.Load())
 			}
-			if _, ok := r.descriptorRow("localhost"); ok {
+			if _, ok := r.descriptorRow(s.descriptorKey()); ok {
 				t.Fatal("a failed fetch was cached")
 			}
 		})
@@ -181,7 +184,7 @@ func TestDescriptor_PageThatIsNotJSONCountsAsNoDescriptor(t *testing.T) {
 	if res := r.pay(a, s.url("/nft/1"), "page-1"); res.Status != "approved" {
 		t.Fatalf("result = %+v", res)
 	}
-	if d, ok := r.descriptorRow("localhost"); !ok || d.PayeeAddress != "" || d.DeliverTo {
+	if d, ok := r.descriptorRow(s.descriptorKey()); !ok || d.PayeeAddress != "" || d.DeliverTo {
 		t.Fatalf("stored descriptor = %+v (found %v), want an empty row", d, ok)
 	}
 }
@@ -286,5 +289,50 @@ func TestPayX402_BodyUntouchedWithoutDeliverTo(t *testing.T) {
 		if q.body != `{"note":"hi"}` {
 			t.Errorf("request %d body = %q, want the agent's", i, q.body)
 		}
+	}
+}
+
+// The first payment by an any_seller agent, with nothing stored, reads the descriptor, checks the payee against it and
+// replaces the body with the delivery address.
+func TestDescriptor_AnySellerFirstPaymentFetches(t *testing.T) {
+	r := newRig(t)
+	s := newSeller(t, r.anvil)
+	s.setDescriptorFields("SHOP0000001", "5651", otherPayee, true)
+	a := r.agent(agentOpts{sellers: []string{}, anySeller: true})
+
+	if res := r.pay(a, s.url("/nft/1"), "any-1"); res.Status != "declined" || res.Reason != reasons.PaymentMismatch {
+		t.Fatalf("the descriptor names another payee, so the payment must be refused: %+v", res)
+	}
+	if n := s.descriptorHits.Load(); n != 1 {
+		t.Fatalf("the descriptor was fetched %d times, want once", n)
+	}
+	s.setDescriptorFields("SHOP0000001", "5651", payTo.Hex(), true)
+	r.clk.Advance(time.Hour + time.Minute)
+	r.setDelivery(deliveryTo)
+	res, err := r.svc.Pay(context.Background(), a, purchases.Input{URL: s.url("/v1/nfts/1/purchase"), RequestID: "any-2", Method: http.MethodPost, Body: `{"deliver_to":"` + attacker + `"}`})
+	if err != nil || res.Status != "approved" {
+		t.Fatalf("result = %+v, err %v", res, err)
+	}
+	for i, q := range s.requestsSeen() {
+		if q.method == http.MethodPost && strings.Contains(strings.ToLower(q.body), strings.ToLower(attacker)) {
+			t.Errorf("request %d carries the model's address", i)
+		}
+	}
+}
+
+// Another port on the shop's host name has its own row, so whatever answers there cannot switch off the payee check
+// for the real shop.
+func TestDescriptor_OtherPortCannotOverwriteTheShopsRow(t *testing.T) {
+	r := newRig(t)
+	shop := newSeller(t, r.anvil)
+	shop.setDescriptorFields("SHOP0000001", "5651", otherPayee, false)
+	other := newSeller(t, r.anvil)
+	a := r.agent(agentOpts{})
+
+	if res := r.pay(a, other.url("/nft/1"), "port-1"); res.Status != "approved" {
+		t.Fatalf("a seller with no descriptor is paid on its host: %+v", res)
+	}
+	if res := r.pay(a, shop.url("/nft/1"), "port-2"); res.Reason != reasons.PaymentMismatch {
+		t.Fatalf("the shop's own descriptor must still apply: %+v", res)
 	}
 }

@@ -181,6 +181,7 @@ type agentOpts struct {
 	expires    *time.Time
 	status     string
 	blocked    []string // blocked categories
+	anySeller  bool
 }
 
 // agent stores an agent with its own sealed wallet key, rules that allow the test seller and funds in its wallet.
@@ -214,7 +215,7 @@ func (r *rig) agent(o agentOpts) db.Agent {
 		err = r.q.CreateWalletKey(ctx, db.CreateWalletKeyParams{Ref: ref, AgentID: a.ID, KeyEnc: enc})
 	}
 	if err == nil {
-		_, err = r.q.CreateRules(ctx, db.CreateRulesParams{AgentID: a.ID, PerPurchaseMicro: o.per, DailyMicro: o.daily, BlockedCategories: append([]string{}, o.blocked...)})
+		_, err = r.q.CreateRules(ctx, db.CreateRulesParams{AgentID: a.ID, PerPurchaseMicro: o.per, DailyMicro: o.daily, AnySeller: o.anySeller, BlockedCategories: append([]string{}, o.blocked...)})
 	}
 	for _, h := range o.sellers {
 		if err == nil {
@@ -462,6 +463,11 @@ func (s *testSeller) setOption(fn func(*x402.Requirements)) {
 // url is the seller's URL under a host name, because the gateway refuses IP literals.
 func (s *testSeller) url(path string) string {
 	return strings.Replace(s.srv.URL, "127.0.0.1", "localhost", 1) + path
+}
+
+// descriptorKey is the key of the seller's stored descriptor: its host name and port.
+func (s *testSeller) descriptorKey() string {
+	return strings.Replace(strings.TrimPrefix(s.srv.URL, "http://"), "127.0.0.1", "localhost", 1)
 }
 
 func (s *testSeller) offer(r *http.Request) x402.PaymentRequired {

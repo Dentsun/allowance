@@ -1,6 +1,7 @@
 package purchases
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -44,10 +45,10 @@ type merchantDescriptor struct {
 // 4xx answer, apart from 408 and 429) is stored as an empty row and allowed by its host alone. A read that fails
 // (transport error, 5xx, 3xx, 408, 429, or a descriptor with a bad value) returns the reason to refuse the payment
 // with, and stores nothing. The fetch goes to the host and port of the URL the agent gave, and the row is keyed on
-// the host name alone.
+// that same host and port, so naming another port cannot write the row of the real seller.
 func (s *Service) descriptor(ctx context.Context, r request) (db.SellerDescriptor, reasons.Reason, error) {
 	q := db.New(s.pool)
-	switch d, err := q.GetSellerDescriptor(ctx, r.host); {
+	switch d, err := q.GetSellerDescriptor(ctx, r.descKey); {
 	case err == nil && s.clock.Now().Sub(d.FetchedAt) < descriptorTTL:
 		return d, "", nil
 	case err != nil && !errors.Is(err, pgx.ErrNoRows):
@@ -60,7 +61,7 @@ func (s *Service) descriptor(ctx context.Context, r request) (db.SellerDescripto
 		}
 		return db.SellerDescriptor{}, reasons.FromTransport(err), nil
 	}
-	row := db.SellerDescriptor{Host: r.host, FetchedAt: s.clock.Now()}
+	row := db.SellerDescriptor{Host: r.descKey, FetchedAt: s.clock.Now()}
 	switch {
 	case reply.status == http.StatusOK:
 		var ok bool
@@ -79,14 +80,18 @@ func (s *Service) descriptor(ctx context.Context, r request) (db.SellerDescripto
 	return row, "", err
 }
 
-// parseDescriptor fills row from a 200 body. A body that is not a JSON object is a page that is not a descriptor (a
-// site that answers every path with HTML), so row stays empty. It reports false for a descriptor that holds a value
-// the gateway would have to pass on unchecked: a category the rules cannot take, an overlong text, a payee that
-// is not an address.
+// parseDescriptor fills row from a 200 body. A body that does not start with '{' is a page that is not a descriptor
+// (a site that answers every path with HTML), so row stays empty. It reports false for a body that starts like a
+// descriptor but cannot be read as one (a field of the wrong type, a reply cut short) and for one that holds a
+// value the gateway would have to pass on unchecked: a category the rules cannot take, an overlong text, a payee
+// that is not an address.
 func parseDescriptor(row db.SellerDescriptor, body []byte) (db.SellerDescriptor, bool) {
+	if trimmed := bytes.TrimSpace(body); len(trimmed) == 0 || trimmed[0] != '{' {
+		return row, true
+	}
 	var d merchantDescriptor
 	if json.Unmarshal(body, &d) != nil {
-		return row, true
+		return row, false
 	}
 	if d.Category != "" {
 		category, err := agents.NormalizeCategory(d.Category)

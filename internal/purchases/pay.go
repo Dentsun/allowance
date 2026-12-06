@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -99,6 +100,7 @@ type Input struct {
 type request struct {
 	id, url, host, method, body string
 	origin                      string // scheme and host with port, where the seller's descriptor is read
+	descKey                     string // the host and port, which key the stored descriptor
 }
 
 func (s *Service) validate(in Input) (request, error) {
@@ -116,6 +118,10 @@ func (s *Service) validate(in Input) (request, error) {
 		return request{}, ErrInvalidInput
 	}
 	r.host, r.origin = host, u.Scheme+"://"+u.Host
+	r.descKey = host
+	if u.Port() != "" {
+		r.descKey = net.JoinHostPort(host, u.Port())
+	}
 	if !slices.Contains([]string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete}, r.method) ||
 		len(in.Body) > maxBodyBytes || !validRequestID(in.RequestID) {
 		return request{}, ErrInvalidInput
