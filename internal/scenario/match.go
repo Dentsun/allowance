@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 )
 
@@ -12,7 +13,10 @@ import (
 const (
 	nonEmpty = "<nonempty>"
 	absent   = "<absent>"
+	txHash   = "<txhash>" // a transaction hash: 0x and 64 lower-case hex digits
 )
+
+var txHashPattern = regexp.MustCompile("^0x[0-9a-f]{64}$")
 
 // match checks got against want. A map in want is a subset of the keys in got; a list must have the same length
 // and match element by element; anything else must be equal after both go through JSON, so 200 in the file
@@ -54,6 +58,12 @@ func match(want, got any, path string) error {
 		}
 		return nil
 	case string:
+		if w == txHash {
+			if s, ok := got.(string); !ok || !txHashPattern.MatchString(s) {
+				return fmt.Errorf("%s: want a transaction hash, got %s", label(path), show(got))
+			}
+			return nil
+		}
 		if w == nonEmpty {
 			if s, ok := got.(string); !ok || s == "" {
 				return fmt.Errorf("%s: want a non-empty string, got %s", label(path), show(got))

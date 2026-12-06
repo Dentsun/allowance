@@ -92,3 +92,23 @@ func TestClient_ErrorsCarryTheReasonAndNeverTheBody(t *testing.T) {
 		t.Fatalf("error = %v", err)
 	}
 }
+
+func TestClient_SetDeliveryAddress(t *testing.T) {
+	var got api.OwnerUpdate
+	var key string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPatch || r.URL.Path != "/v1/owners/me" {
+			t.Errorf("%s %s, want PATCH /v1/owners/me", r.Method, r.URL.Path)
+		}
+		key = r.Header.Get("Idempotency-Key")
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+	if err := New(srv.URL).SetDeliveryAddress(context.Background(), "0x90f79bf6eb2c4f870365e785982e1f101e93b906"); err != nil {
+		t.Fatal(err)
+	}
+	if got.DeliveryAddress != "0x90f79bf6eb2c4f870365e785982e1f101e93b906" || key == "" {
+		t.Errorf("body %+v, idempotency key %q", got, key)
+	}
+}

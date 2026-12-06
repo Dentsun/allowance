@@ -72,6 +72,21 @@ func TestPay_InputValidation(t *testing.T) {
 	}
 }
 
+// B7, B15: the stored descriptor is keyed on host and effective port, so http and https on one name never share a row.
+func TestValidate_DescriptorKeyHasTheEffectivePort(t *testing.T) {
+	s := newTestService("seller")
+	for url, want := range map[string]string{
+		"https://Seller.example/x":      "seller.example:443",
+		"http://seller/x":               "seller:80",
+		"http://seller:8082/x":          "seller:8082",
+		"https://seller.example:8443/x": "seller.example:8443",
+	} {
+		if r, err := s.validate(Input{URL: url, RequestID: "r1"}); err != nil || r.descKey != want {
+			t.Errorf("%s: descKey = %q, %v, want %q", url, r.descKey, err, want)
+		}
+	}
+}
+
 func TestValidate_DefaultsToGETAndNormalizesTheHost(t *testing.T) {
 	r, err := newTestService().validate(Input{URL: "https://Seller.EXAMPLE:8443/nft/1", RequestID: "r1"})
 	if err != nil || r.method != http.MethodGet || r.host != "seller.example" {

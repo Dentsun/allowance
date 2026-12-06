@@ -13,14 +13,17 @@ TEMPL_VERSION         := v0.3.1020
 BIN := $(CURDIR)/bin
 export PATH := $(BIN):$(PATH)
 
-COMPOSE := docker compose -f deploy/compose/compose.yml
+# Extra Compose files layered on the base one, for example deploy/compose/compose.shop3.yml (Shop3 from ../shop3).
+# Give the same value to make down. COMPOSE is recursive so that a target can set COMPOSE_EXTRA for its prerequisites.
+COMPOSE_EXTRA ?=
+COMPOSE = docker compose -f deploy/compose/compose.yml $(addprefix -f ,$(COMPOSE_EXTRA))
 
 RACE ?=
 
-.PHONY: help tools gen check-gen lint test test-contracts test-int test-e2e up down demo
+.PHONY: help tools gen check-gen lint test test-contracts test-int test-e2e test-e2e-shop3 up down demo
 
 help:
-	@echo "targets: tools gen check-gen lint test test-contracts test-int test-e2e up down demo"
+	@echo "targets: tools gen check-gen lint test test-contracts test-int test-e2e test-e2e-shop3 up down demo"
 
 # sqlc and goose need Go 1.26 or newer, so go install must be allowed to download it.
 tools:
@@ -63,6 +66,12 @@ test-int: test-contracts
 
 test-e2e: up
 	go test -tags e2e -count=1 ./test/e2e/...
+
+# The scenarios that need Shop3 next to the gateway (ADR 0031): the stack comes up with the Shop3 override. Run
+# make down COMPOSE_EXTRA=deploy/compose/compose.shop3.yml afterwards.
+test-e2e-shop3: COMPOSE_EXTRA := deploy/compose/compose.shop3.yml
+test-e2e-shop3: up
+	go test -tags "e2e shop3" -count=1 -run TestScenario_ ./test/e2e/...
 
 up:
 	@status=0; $(COMPOSE) up -d --wait --build || status=$$?; $(COMPOSE) logs --no-log-prefix --tail 1 token-deploy; exit $$status

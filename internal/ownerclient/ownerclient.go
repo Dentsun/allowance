@@ -100,6 +100,11 @@ func (c *Client) Login(ctx context.Context, email, password string) error {
 	return nil
 }
 
+// SetDeliveryAddress sets where the NFTs agents buy are delivered; empty means each agent's own wallet.
+func (c *Client) SetDeliveryAddress(ctx context.Context, address string) error {
+	return c.do(ctx, http.MethodPatch, "/v1/owners/me", api.OwnerUpdate{DeliveryAddress: address}, nil)
+}
+
 // CreateAgent creates an agent. The reply holds the agent key, which the gateway shows only once.
 func (c *Client) CreateAgent(ctx context.Context, in api.AgentCreate) (api.AgentWithKey, error) {
 	var out api.AgentWithKey

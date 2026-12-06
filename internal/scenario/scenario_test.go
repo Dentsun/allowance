@@ -60,6 +60,7 @@ func TestMatch(t *testing.T) {
 			map[string]any{"status": "approved", "amount": "1.50"},
 		},
 		"payment_ref": "0xabc",
+		"h":           "0x" + strings.Repeat("ab", 32),
 	}
 	cases := []struct {
 		name string
@@ -75,6 +76,8 @@ func TestMatch(t *testing.T) {
 		{"a list of the right length", map[string]any{"purchases": []any{map[string]any{"status": "declined"}, map[string]any{"status": "approved"}}}, true},
 		{"a list that is too short", map[string]any{"purchases": []any{map[string]any{"status": "declined"}}}, false},
 		{"non-empty on a value", map[string]any{"payment_ref": "<nonempty>"}, true},
+		{"hash on a hash", map[string]any{"h": "<txhash>"}, true},
+		{"hash on a short value", map[string]any{"payment_ref": "<txhash>"}, false},
 		{"non-empty on a missing key", map[string]any{"missing": "<nonempty>"}, false},
 		{"absent on a missing key", map[string]any{"missing": "<absent>"}, true},
 		{"absent on a present key", map[string]any{"status": "<absent>"}, false},
@@ -91,7 +94,7 @@ func TestMatch(t *testing.T) {
 }
 
 func TestShippedScenariosParse(t *testing.T) {
-	for _, name := range []string{"b4", "b5", "b6", "b9"} {
+	for _, name := range []string{"b4", "b5", "b6", "b9", "nft"} {
 		data, err := os.ReadFile(filepath.Join("..", "..", "scenarios", name+".yaml")) //nolint:gosec // fixed names
 		if err != nil {
 			t.Fatal(err)

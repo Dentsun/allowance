@@ -21,10 +21,12 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 - 0009 Foundry runs from a pinned image; templ is pinned in `./bin`
 - 0010 Local ports that do not collide with the other two repos
 - 0031 The combined setup builds the sibling repos from this repo's Compose
+- 0033 Shop3 joins the stack through a Compose override, and its end-to-end test has its own build tag
 
 ## Runtime behaviour
 
 - 0008 The issuer connection is checked every five minutes
+- 0032 The gateway reads a seller's descriptor before the first call, and plain-http sellers work only in a local environment
 
 ## Card payments and the issuer
 
