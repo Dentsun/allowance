@@ -29,7 +29,7 @@ func (r *rig) descriptorRow(host string) (db.SellerDescriptor, bool) {
 	return d, err == nil
 }
 
-// The first payment to a host reads its descriptor; the next ones, and the other agents', reuse the stored row.
+// B15: the first payment to a host reads its descriptor; the next ones, and the other agents', reuse the stored row.
 func TestDescriptor_FetchedOnceAndCached(t *testing.T) {
 	r := newRig(t)
 	s := newSeller(t, r.anvil)
@@ -93,7 +93,7 @@ func TestDescriptor_RefetchedAfterTheCacheExpires(t *testing.T) {
 	}
 }
 
-// The 402 offer must pay the descriptor's payee. Nothing is signed or sent when it does not.
+// B7: the 402 offer must pay the descriptor's payee. Nothing is signed or sent when it does not.
 func TestDescriptor_PayeeMismatch_PaymentMismatch(t *testing.T) {
 	r := newRig(t)
 	s := newSeller(t, r.anvil)
@@ -110,7 +110,7 @@ func TestDescriptor_PayeeMismatch_PaymentMismatch(t *testing.T) {
 	}
 }
 
-// The payee the owner has on file for the host wins over the descriptor's.
+// B7: the payee the owner has on file for the host wins over the descriptor's.
 func TestDescriptor_OwnersPayeeOnFileWins(t *testing.T) {
 	r := newRig(t)
 	s := newSeller(t, r.anvil)
@@ -227,7 +227,7 @@ func TestDescriptor_ConcurrentFirstContactStoresOneRow(t *testing.T) {
 	}
 }
 
-// ADR 0018: the delivery address is never the model's. The shop reads deliver_to from the body of a POST, so the
+// B15, ADR 0018: the delivery address is never the model's. The shop reads deliver_to from the body of a POST, so the
 // gateway writes that body itself, from the owner's record, and sends the same one on both requests.
 func TestPayX402_ModelDeliverToIgnored(t *testing.T) {
 	for _, c := range []struct {

@@ -40,6 +40,7 @@ ADR 0018 allowed plain `http` only for hosts in `ALLOWANCE_SELLER_HTTP_HOSTS` an
 - A gateway outside `local` cannot call a plain-http seller at all. Anything that runs the gateway outside Compose and wants one sets `ALLOWANCE_ENV=local` along with the list.
 - A POST to a seller whose descriptor offers delivery always has its body replaced, including a POST that is not a purchase. Such a seller's other POST routes are not reached with `pay_x402`.
 - A JSON descriptor that is cut short is read as no descriptor; only a body that parses is checked.
+- **A known gap.** The fetch goes to the host and port the agent named, but the row is keyed on the host name alone. A model that names another port on the shop's host name, where something answers 404 or a page, stores an empty row for that host name and, for the next hour, turns off the payee check and the delivery override for every agent paying the real shop there. Once a real row has expired, the same trick overwrites it. The descriptor is not owner data, so its queries carry no owner filter, which is a deliberate exception to the rule that every query filters on the owner. Closing the gap means keying the row on host and port, which the Shop3 setup does not need yet; it is left for the lead.
 
 ## Revisit if
 

@@ -29,7 +29,7 @@ func nftBalance(t *testing.T, owner string) *big.Int {
 	return uintWord(t, strings.TrimPrefix(out, "0x"))
 }
 
-// TestScenario_NFTFromWallet needs the Shop3 override up (make test-e2e-shop3): two agents of one owner buy NFTs
+// B15 (the wallet half): TestScenario_NFTFromWallet needs the Shop3 override up (make test-e2e-shop3): two agents of one owner buy NFTs
 // from their wallets, and both NFTs arrive at the owner's delivery address, not at the agents.
 func TestScenario_NFTFromWallet(t *testing.T) {
 	raw := make([]byte, 20)
