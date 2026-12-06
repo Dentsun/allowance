@@ -98,6 +98,7 @@ type Input struct {
 // request is an Input that passed validation.
 type request struct {
 	id, url, host, method, body string
+	origin                      string // scheme and host with port, where the seller's descriptor is read
 }
 
 func (s *Service) validate(in Input) (request, error) {
@@ -114,7 +115,7 @@ func (s *Service) validate(in Input) (request, error) {
 	if err != nil || (u.Scheme != "https" && !plainHTTPOK) {
 		return request{}, ErrInvalidInput
 	}
-	r.host = host
+	r.host, r.origin = host, u.Scheme+"://"+u.Host
 	if !slices.Contains([]string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete}, r.method) ||
 		len(in.Body) > maxBodyBytes || !validRequestID(in.RequestID) {
 		return request{}, ErrInvalidInput
@@ -150,6 +151,19 @@ func (s *Service) Pay(ctx context.Context, agent db.Agent, in Input) (Result, er
 		return Result{}, err
 	}
 
+	desc, refusal, err := s.descriptor(ctx, r)
+	switch {
+	case err != nil:
+		return Result{}, err
+	case refusal != "":
+		return unrecorded(refusal), nil
+	}
+	if desc.DeliverTo && r.method == http.MethodPost {
+		if r.body, err = s.deliveryBody(ctx, agent); err != nil {
+			return Result{}, err
+		}
+	}
+
 	reply, err := s.call(ctx, r, "", firstCallTimeout)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -179,7 +193,7 @@ func (s *Service) Pay(ctx context.Context, agent db.Agent, in Input) (Result, er
 	}
 
 	out, err := s.budget.Reserve(ctx, budget.Request{
-		AgentID: agent.ID, DedupeKey: r.id, Rail: "x402", Source: "wallet", SellerHost: r.host, Currency: "USDC", AmountMicro: amount,
+		AgentID: agent.ID, DedupeKey: r.id, Rail: "x402", Source: "wallet", SellerHost: r.host, Category: desc.Category, Currency: "USDC", AmountMicro: amount,
 	})
 	switch {
 	case errors.Is(err, budget.ErrBalanceUnavailable):
@@ -198,6 +212,9 @@ func (s *Service) Pay(ctx context.Context, agent db.Agent, in Input) (Result, er
 	payee, err := db.New(s.pool).GetAllowedSellerPayee(ctx, db.GetAllowedSellerPayeeParams{AgentID: agent.ID, Host: r.host})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return s.abandonOnFault(ctx, id, err)
+	}
+	if payee == "" {
+		payee = desc.PayeeAddress
 	}
 	if payee != "" && !strings.EqualFold(payee, option.PayTo) {
 		return s.abandon(ctx, id, budget.Decline{Reason: reasons.PaymentMismatch, Rule: RulePayee, Values: map[string]int64{"amount_micro": amount}})
