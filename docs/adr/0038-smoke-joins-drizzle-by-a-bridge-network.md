@@ -36,7 +36,7 @@ ADR 0031 has this repo's Compose build Shop3 and Drizzle and Pour from the sibli
 - Drizzle's project name and host ports are fixed by its own repo, so `make smoke` must never run beside another Drizzle stack or Drizzle's Docker suite.
 - A Drizzle change that renames `accounts-api` or `network-sim`, or moves their ports, breaks this setup, and is found here.
 - The observability stack is not started. Checked in Drizzle's source: no service depends on the collector, and its OTLP exporters connect lazily and only log a failed export.
-- Memory: the `mem_limit` values add up to about 7.9 GiB for the long-running containers (Drizzle and Pour 6 GiB, this stack 1.1 GiB, Shop3 768 MiB), under the 12 GB budget; at start the two contract deploy jobs add 1 GiB for a short while, and Drizzle and Pour's setup jobs, which have no limit, run briefly. The `docker stats` figure is to be recorded in the README on the first full run.
+- Memory: the `mem_limit` values add up to about 7.9 GiB for the long-running containers (Drizzle and Pour 6 GiB, this stack 1.1 GiB, Shop3 768 MiB), under the 12 GB budget; at start the two contract deploy jobs add 1 GiB for a short while, and Drizzle and Pour's setup jobs, which have no limit, run briefly. Measured on the first full run: about 1.5 GiB in use at idle (README).
 
 ## Revisit if
 
