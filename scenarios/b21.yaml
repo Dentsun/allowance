@@ -1,0 +1,28 @@
+# B21: the owner revokes the key pair at the issuer. The gateway's connection check (every 2 seconds in the test
+# stacks) marks the connection broken, card payments decline, and wallet payments still work. A new pair for the same
+# account restores the card.
+name: B21
+description: A revoked key pair breaks the card, not the wallet, and a new pair restores it
+issuer: {fund: "100.00"}
+agents:
+  - id: a
+    rules: {per_purchase: "50.00", daily: "100.00", allowed_sellers: [shop, seller]}
+    fund: "5.00"
+steps:
+  - owner: {connect: a, allocation: "50.00"}
+  - wait: 3s
+  - issuer: {revoke: true}
+  - check: {connection: broken}
+  - tool: pay_checkout
+    session: revoked
+    args: {shop_url: "http://shop:8082"}
+    expect: {status: declined, reason: no_funding_source, retryable: false}
+  - tool: pay_x402
+    args: {url: "http://seller:8080/nft/1", request_id: b21-wallet}
+    expect: {status: approved, source: wallet}
+  - owner: {new_pair: true}
+  - check: {connection: active}
+  - tool: pay_checkout
+    session: restored
+    args: {shop_url: "http://shop:8082"}
+    expect: {status: approved, source: card, order_id: "<nonempty>"}

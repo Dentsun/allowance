@@ -1,0 +1,22 @@
+# B12: agent B has $20 on its card and tries the $35 item. The card is declined (code 51) and the reservation is
+# released; B's wallet, which could cover it, is not used. The fake gives B the card Shop3's mock acquirer declines
+# with 51; Drizzle declines on the real balance.
+name: B12
+description: A card without enough funds is declined, and the wallet does not step in
+issuer: {fund: "100.00"}
+agents:
+  - id: b
+    rules: {per_purchase: "50.00", daily: "100.00", allowed_sellers: [shop]}
+    fund: "50.00"
+    card: {fake_outcome: insufficient_funds}
+steps:
+  - owner: {connect: b, allocation: "20.00"}
+  - wait: 3s
+  - tool: pay_checkout
+    session: tee
+    args: {shop_url: "http://shop:8082"}
+    expect: {status: declined, reason: insufficient_funds, retryable: false}
+  - {tool: get_budget, expect: {wallet: {available: "50.00"}, rules: {spent_today: "0.00"}}}
+  - {tool: list_purchases, expect: {purchases: [{status: declined, source: card, reason: insufficient_funds}]}}
+  - {agent: b, check: {available: "20.00", held: "0.00", mode: smoke}}
+  - check: {main_balance: "80.00"}

@@ -20,7 +20,11 @@ func runScenario(t *testing.T, file string) { runScenarioAs(t, file, "") }
 
 // runScenarioAs runs the scenario as the owner with that email, who may already exist (the runner signs up and
 // then logs in, and a sign-up that finds the account is not an error). An empty email means a fresh owner.
-func runScenarioAs(t *testing.T, file, email string) {
+func runScenarioAs(t *testing.T, file, email string) { runScenarioWith(t, file, email, nil) }
+
+// runScenarioWith runs the scenario as runScenarioAs does, after setup has filled in the runner's optional parts
+// (the shop and the issuer driver). A nil setup leaves them out.
+func runScenarioWith(t *testing.T, file, email string, setup func(*scenario.Runner)) {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("..", "..", "scenarios", file)) //nolint:gosec // a fixed scenario name
 	if err != nil {
@@ -41,13 +45,15 @@ func runScenarioAs(t *testing.T, file, email string) {
 	if email == "" {
 		email = "e2e-" + sc.Name + "-" + hex.EncodeToString(suffix) + "@example.com"
 	}
-	logWriter := testWriter{t}
-	err = scenario.Runner{ //nolint:gosec // test password
+	runner := scenario.Runner{ //nolint:gosec // test password
 		Gateway: baseURL(), OwnerEmail: email, OwnerPassword: e2ePassword,
 		RPCURL: rpc, Token: devchain.LocalMockUSDC,
-		Faults: scenario.ComposeFaults{File: filepath.Join("..", "..", "deploy", "compose", "compose.yml")}, Out: logWriter,
-	}.Run(context.Background(), sc)
-	if err != nil {
+		Faults: scenario.ComposeFaults{File: filepath.Join("..", "..", "deploy", "compose", "compose.yml")}, Out: testWriter{t},
+	}
+	if setup != nil {
+		setup(&runner)
+	}
+	if err := runner.Run(context.Background(), sc); err != nil {
 		t.Fatal(err)
 	}
 }

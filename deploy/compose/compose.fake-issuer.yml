@@ -1,0 +1,26 @@
+# Adds the fake issuer, served in the shape of Drizzle's accounts-api (ADR 0037), and points the gateway's Drizzle
+# adapter at it. Layered on compose.yml and compose.shop3.yml by make test-e2e-shop3:
+#   make up COMPOSE_EXTRA="deploy/compose/compose.shop3.yml deploy/compose/compose.fake-issuer.yml"
+# The host port is published so the end-to-end tests can reach the fake's /fake/v1/ hooks.
+services:
+  fake-issuer:
+    build:
+      context: ../..
+      dockerfile: deploy/compose/fake-issuer.Dockerfile
+    ports:
+      - "127.0.0.1:${ALLOWANCE_FAKE_ISSUER_PORT:-8095}:8095"
+    mem_limit: 64m
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8095/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  gateway:
+    environment:
+      ALLOWANCE_ISSUER_DRIZZLE_URL: http://fake-issuer:8095
+      # Every 2 seconds instead of 5 minutes, so B21 sees a revoked pair marked broken at once.
+      ALLOWANCE_ISSUER_CHECK_SECONDS: "2"
+    depends_on:
+      fake-issuer:
+        condition: service_healthy

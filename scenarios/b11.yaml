@@ -1,0 +1,27 @@
+# B11: agent A buys a $35 Shop3 item by card. Agent B and A's wallet are untouched. Against Drizzle the $35 is a hold
+# on A's sub-account until Shop3 ships, and the main balance does not move.
+name: B11
+description: A card purchase at Shop3 is approved with an order, and only A's card pays
+issuer: {fund: "100.00"}
+agents:
+  - id: a
+    rules: {per_purchase: "50.00", daily: "100.00", allowed_sellers: [shop]}
+    fund: "5.00"
+  - id: b
+    rules: {per_purchase: "50.00", daily: "100.00", allowed_sellers: [shop]}
+    fund: "5.00"
+steps:
+  - owner: {connect: a, allocation: "50.00"}
+  - owner: {connect: b, allocation: "20.00"}
+  # The issuer's card and rules reach its authorizer through its event stream.
+  - wait: 3s
+  - agent: a
+    tool: pay_checkout
+    session: tee
+    args: {shop_url: "http://shop:8082"}
+    expect: {status: approved, source: card, amount: "35.00", order_id: "<nonempty>"}
+  - {agent: a, tool: get_budget, expect: {wallet: {available: "5.00"}, rules: {spent_today: "35.00"}}}
+  - {agent: b, tool: get_budget, expect: {wallet: {available: "5.00"}, rules: {spent_today: "0.00"}}}
+  - {agent: b, check: {available: "20.00"}}
+  - {agent: a, check: {available: "15.00", held: "35.00", mode: smoke}}
+  - check: {main_balance: "30.00"}

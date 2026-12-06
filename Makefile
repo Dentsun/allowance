@@ -67,9 +67,10 @@ test-int: test-contracts
 test-e2e: up
 	go test -tags e2e -count=1 ./test/e2e/...
 
-# The scenarios that need Shop3 next to the gateway (ADR 0031): the stack comes up with the Shop3 override. Run
-# make down COMPOSE_EXTRA=deploy/compose/compose.shop3.yml afterwards.
-test-e2e-shop3: COMPOSE_EXTRA := deploy/compose/compose.shop3.yml
+# The scenarios that need Shop3 next to the gateway (ADR 0031): the stack comes up with the Shop3 override and the fake
+# issuer, which the gateway reaches through its real Drizzle adapter (ADR 0037). Run
+# make down COMPOSE_EXTRA="deploy/compose/compose.shop3.yml deploy/compose/compose.fake-issuer.yml" afterwards.
+test-e2e-shop3: COMPOSE_EXTRA := deploy/compose/compose.shop3.yml deploy/compose/compose.fake-issuer.yml
 test-e2e-shop3: up
 	go test -tags "e2e shop3" -count=1 -run TestScenario_ ./test/e2e/...
 

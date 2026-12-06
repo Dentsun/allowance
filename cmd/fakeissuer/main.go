@@ -22,7 +22,10 @@ func main() {
 	if addr == "" {
 		addr = "127.0.0.1:8095"
 	}
-	srv := &http.Server{Addr: addr, Handler: fake.New(clock.System{}).Handler(), ReadHeaderTimeout: 5 * time.Second}
+	mux := http.NewServeMux()
+	mux.Handle("/", fake.New(clock.System{}).Handler())
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go func() {
