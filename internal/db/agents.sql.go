@@ -124,6 +124,28 @@ func (q *Queries) DeleteAllowedSellers(ctx context.Context, agentID uuid.UUID) e
 	return err
 }
 
+const getAgent = `-- name: GetAgent :one
+select id, owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, status, expires_at, created_at from agents where id = $1
+`
+
+func (q *Queries) GetAgent(ctx context.Context, id uuid.UUID) (Agent, error) {
+	row := q.db.QueryRow(ctx, getAgent, id)
+	var i Agent
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.Name,
+		&i.KeyHash,
+		&i.KeyPrefix,
+		&i.WalletAddress,
+		&i.WalletKeyRef,
+		&i.Status,
+		&i.ExpiresAt,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const getAgentByKeyHash = `-- name: GetAgentByKeyHash :one
 select id, owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, status, expires_at, created_at from agents where key_hash = $1
 `
