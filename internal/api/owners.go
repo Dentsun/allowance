@@ -12,6 +12,7 @@ import (
 
 	"github.com/Dentsun/allowance/internal/clock"
 	"github.com/Dentsun/allowance/internal/db"
+	"github.com/Dentsun/allowance/internal/links"
 	"github.com/Dentsun/allowance/internal/owners"
 	"github.com/Dentsun/allowance/internal/wallet"
 )
@@ -28,6 +29,7 @@ type server struct {
 	// issuers are the issuers on offer by name; issuerSecrets seals the client secret of a connection.
 	issuers       map[string]IssuerTarget
 	issuerSecrets wallet.Keystore
+	links         *links.Service
 }
 
 func (s *server) q(r *http.Request) *db.Queries {

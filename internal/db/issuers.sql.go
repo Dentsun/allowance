@@ -12,6 +12,94 @@ import (
 	"github.com/google/uuid"
 )
 
+const finishOnboarding = `-- name: FinishOnboarding :one
+update agent_issuer_links set issuer_agent_id = $2, card_enc = $3, card_last4 = $4, card_expiry = $5, onboarded_at = $6
+where agent_id = $1 returning agent_id, connection_id, issuer_agent_id, card_enc, card_last4, card_expiry, rules_synced_version, onboarded_at, status, issuer_frozen
+`
+
+type FinishOnboardingParams struct {
+	AgentID       uuid.UUID
+	IssuerAgentID string
+	CardEnc       []byte
+	CardLast4     string
+	CardExpiry    string
+	OnboardedAt   *time.Time
+}
+
+func (q *Queries) FinishOnboarding(ctx context.Context, arg FinishOnboardingParams) (AgentIssuerLink, error) {
+	row := q.db.QueryRow(ctx, finishOnboarding,
+		arg.AgentID,
+		arg.IssuerAgentID,
+		arg.CardEnc,
+		arg.CardLast4,
+		arg.CardExpiry,
+		arg.OnboardedAt,
+	)
+	var i AgentIssuerLink
+	err := row.Scan(
+		&i.AgentID,
+		&i.ConnectionID,
+		&i.IssuerAgentID,
+		&i.CardEnc,
+		&i.CardLast4,
+		&i.CardExpiry,
+		&i.RulesSyncedVersion,
+		&i.OnboardedAt,
+		&i.Status,
+		&i.IssuerFrozen,
+	)
+	return i, err
+}
+
+const getActiveIssuerConnectionForShare = `-- name: GetActiveIssuerConnectionForShare :one
+select id, owner_id, issuer, base_url, client_id, secret_enc, issuer_account_id, status, checked_at, created_at from issuer_connections where owner_id = $1 and issuer = $2 and status = 'active' for share
+`
+
+type GetActiveIssuerConnectionForShareParams struct {
+	OwnerID uuid.UUID
+	Issuer  string
+}
+
+func (q *Queries) GetActiveIssuerConnectionForShare(ctx context.Context, arg GetActiveIssuerConnectionForShareParams) (IssuerConnection, error) {
+	row := q.db.QueryRow(ctx, getActiveIssuerConnectionForShare, arg.OwnerID, arg.Issuer)
+	var i IssuerConnection
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.Issuer,
+		&i.BaseUrl,
+		&i.ClientID,
+		&i.SecretEnc,
+		&i.IssuerAccountID,
+		&i.Status,
+		&i.CheckedAt,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const getAgentIssuerLink = `-- name: GetAgentIssuerLink :one
+select agent_id, connection_id, issuer_agent_id, card_enc, card_last4, card_expiry, rules_synced_version, onboarded_at, status, issuer_frozen from agent_issuer_links where agent_id = $1
+`
+
+func (q *Queries) GetAgentIssuerLink(ctx context.Context, agentID uuid.UUID) (AgentIssuerLink, error) {
+	row := q.db.QueryRow(ctx, getAgentIssuerLink, agentID)
+	var i AgentIssuerLink
+	err := row.Scan(
+		&i.AgentID,
+		&i.ConnectionID,
+		&i.IssuerAgentID,
+		&i.CardEnc,
+		&i.CardLast4,
+		&i.CardExpiry,
+		&i.RulesSyncedVersion,
+		&i.OnboardedAt,
+		&i.Status,
+		&i.IssuerFrozen,
+	)
+	return i, err
+}
+
 const getIssuerConnection = `-- name: GetIssuerConnection :one
 select id, owner_id, issuer, base_url, client_id, secret_enc, issuer_account_id, status, checked_at, created_at from issuer_connections where owner_id = $1 and issuer = $2 and status <> 'removed'
 `
@@ -35,6 +123,56 @@ func (q *Queries) GetIssuerConnection(ctx context.Context, arg GetIssuerConnecti
 		&i.Status,
 		&i.CheckedAt,
 		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const getIssuerConnectionByID = `-- name: GetIssuerConnectionByID :one
+select id, owner_id, issuer, base_url, client_id, secret_enc, issuer_account_id, status, checked_at, created_at from issuer_connections where id = $1
+`
+
+func (q *Queries) GetIssuerConnectionByID(ctx context.Context, id uuid.UUID) (IssuerConnection, error) {
+	row := q.db.QueryRow(ctx, getIssuerConnectionByID, id)
+	var i IssuerConnection
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.Issuer,
+		&i.BaseUrl,
+		&i.ClientID,
+		&i.SecretEnc,
+		&i.IssuerAccountID,
+		&i.Status,
+		&i.CheckedAt,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const insertAgentIssuerLink = `-- name: InsertAgentIssuerLink :one
+insert into agent_issuer_links (agent_id, connection_id) values ($1, $2) on conflict (agent_id) do nothing returning agent_id, connection_id, issuer_agent_id, card_enc, card_last4, card_expiry, rules_synced_version, onboarded_at, status, issuer_frozen
+`
+
+type InsertAgentIssuerLinkParams struct {
+	AgentID      uuid.UUID
+	ConnectionID uuid.UUID
+}
+
+// No row means the agent already has a link, whatever its status: an agent is connected once.
+func (q *Queries) InsertAgentIssuerLink(ctx context.Context, arg InsertAgentIssuerLinkParams) (AgentIssuerLink, error) {
+	row := q.db.QueryRow(ctx, insertAgentIssuerLink, arg.AgentID, arg.ConnectionID)
+	var i AgentIssuerLink
+	err := row.Scan(
+		&i.AgentID,
+		&i.ConnectionID,
+		&i.IssuerAgentID,
+		&i.CardEnc,
+		&i.CardLast4,
+		&i.CardExpiry,
+		&i.RulesSyncedVersion,
+		&i.OnboardedAt,
+		&i.Status,
+		&i.IssuerFrozen,
 	)
 	return i, err
 }
@@ -109,6 +247,105 @@ func (q *Queries) ListIssuerConnections(ctx context.Context, ownerID uuid.UUID) 
 	return items, nil
 }
 
+const listLinksToReconcile = `-- name: ListLinksToReconcile :many
+select l.agent_id from agent_issuer_links l
+join agents a on a.id = l.agent_id
+join rules r on r.agent_id = l.agent_id
+join issuer_connections c on c.id = l.connection_id
+where l.onboarded_at is not null and c.status = 'active' and (
+  l.status = 'closing'
+  or (l.status = 'active' and (l.rules_synced_version <> r.version or l.issuer_frozen <> (a.status = 'frozen')))
+)
+order by l.agent_id limit 100
+`
+
+// A link whose issuer still holds an older rule version or freeze state, or that is closing. Only through a connection
+// that works: a broken one waits for a new pair.
+// shortcut: the first 100 by agent ID each pass, so 100 links that keep failing starve the ones after them; page by the
+// last ID tried when owners connect agents in the hundreds.
+func (q *Queries) ListLinksToReconcile(ctx context.Context) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listLinksToReconcile)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var agent_id uuid.UUID
+		if err := rows.Scan(&agent_id); err != nil {
+			return nil, err
+		}
+		items = append(items, agent_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockAgentIssuerLink = `-- name: LockAgentIssuerLink :one
+select agent_id, connection_id, issuer_agent_id, card_enc, card_last4, card_expiry, rules_synced_version, onboarded_at, status, issuer_frozen from agent_issuer_links where agent_id = $1 for update
+`
+
+// Waits for the lock: a request that calls the issuer for this agent holds the link, so a disconnect cannot start
+// closing it meanwhile, and the sync pass skips it.
+func (q *Queries) LockAgentIssuerLink(ctx context.Context, agentID uuid.UUID) (AgentIssuerLink, error) {
+	row := q.db.QueryRow(ctx, lockAgentIssuerLink, agentID)
+	var i AgentIssuerLink
+	err := row.Scan(
+		&i.AgentID,
+		&i.ConnectionID,
+		&i.IssuerAgentID,
+		&i.CardEnc,
+		&i.CardLast4,
+		&i.CardExpiry,
+		&i.RulesSyncedVersion,
+		&i.OnboardedAt,
+		&i.Status,
+		&i.IssuerFrozen,
+	)
+	return i, err
+}
+
+const lockAgentIssuerLinkForSync = `-- name: LockAgentIssuerLinkForSync :one
+select agent_id, connection_id, issuer_agent_id, card_enc, card_last4, card_expiry, rules_synced_version, onboarded_at, status, issuer_frozen from agent_issuer_links where agent_id = $1 for update skip locked
+`
+
+// No row means there is no link or another pass holds it: that pass does the work.
+func (q *Queries) LockAgentIssuerLinkForSync(ctx context.Context, agentID uuid.UUID) (AgentIssuerLink, error) {
+	row := q.db.QueryRow(ctx, lockAgentIssuerLinkForSync, agentID)
+	var i AgentIssuerLink
+	err := row.Scan(
+		&i.AgentID,
+		&i.ConnectionID,
+		&i.IssuerAgentID,
+		&i.CardEnc,
+		&i.CardLast4,
+		&i.CardExpiry,
+		&i.RulesSyncedVersion,
+		&i.OnboardedAt,
+		&i.Status,
+		&i.IssuerFrozen,
+	)
+	return i, err
+}
+
+const lockIssuerConnection = `-- name: LockIssuerConnection :exec
+select id from issuer_connections where owner_id = $1 and issuer = $2 for update
+`
+
+type LockIssuerConnectionParams struct {
+	OwnerID uuid.UUID
+	Issuer  string
+}
+
+// Taken by anything that changes or removes a connection before it counts the agents linked to it. The next statement
+// then sees a link that a concurrent onboarding committed, which a single update would not.
+func (q *Queries) LockIssuerConnection(ctx context.Context, arg LockIssuerConnectionParams) error {
+	_, err := q.db.Exec(ctx, lockIssuerConnection, arg.OwnerID, arg.Issuer)
+	return err
+}
+
 const markIssuerConnectionBroken = `-- name: MarkIssuerConnectionBroken :exec
 update issuer_connections set status = 'broken', checked_at = $2 where id = $1 and secret_enc = $3 and status = 'active'
 `
@@ -171,6 +408,100 @@ func (q *Queries) RemoveIssuerConnection(ctx context.Context, arg RemoveIssuerCo
 		&i.Status,
 		&i.CheckedAt,
 		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const setLinkCard = `-- name: SetLinkCard :one
+update agent_issuer_links set card_enc = $2, card_last4 = $3, card_expiry = $4 where agent_id = $1 returning agent_id, connection_id, issuer_agent_id, card_enc, card_last4, card_expiry, rules_synced_version, onboarded_at, status, issuer_frozen
+`
+
+type SetLinkCardParams struct {
+	AgentID    uuid.UUID
+	CardEnc    []byte
+	CardLast4  string
+	CardExpiry string
+}
+
+func (q *Queries) SetLinkCard(ctx context.Context, arg SetLinkCardParams) (AgentIssuerLink, error) {
+	row := q.db.QueryRow(ctx, setLinkCard,
+		arg.AgentID,
+		arg.CardEnc,
+		arg.CardLast4,
+		arg.CardExpiry,
+	)
+	var i AgentIssuerLink
+	err := row.Scan(
+		&i.AgentID,
+		&i.ConnectionID,
+		&i.IssuerAgentID,
+		&i.CardEnc,
+		&i.CardLast4,
+		&i.CardExpiry,
+		&i.RulesSyncedVersion,
+		&i.OnboardedAt,
+		&i.Status,
+		&i.IssuerFrozen,
+	)
+	return i, err
+}
+
+const setLinkClosed = `-- name: SetLinkClosed :exec
+update agent_issuer_links set status = 'closed' where agent_id = $1
+`
+
+func (q *Queries) SetLinkClosed(ctx context.Context, agentID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, setLinkClosed, agentID)
+	return err
+}
+
+const setLinkIssuerFrozen = `-- name: SetLinkIssuerFrozen :exec
+update agent_issuer_links set issuer_frozen = $2 where agent_id = $1
+`
+
+type SetLinkIssuerFrozenParams struct {
+	AgentID      uuid.UUID
+	IssuerFrozen bool
+}
+
+func (q *Queries) SetLinkIssuerFrozen(ctx context.Context, arg SetLinkIssuerFrozenParams) error {
+	_, err := q.db.Exec(ctx, setLinkIssuerFrozen, arg.AgentID, arg.IssuerFrozen)
+	return err
+}
+
+const setLinkRulesSynced = `-- name: SetLinkRulesSynced :exec
+update agent_issuer_links set rules_synced_version = $2 where agent_id = $1
+`
+
+type SetLinkRulesSyncedParams struct {
+	AgentID            uuid.UUID
+	RulesSyncedVersion int64
+}
+
+func (q *Queries) SetLinkRulesSynced(ctx context.Context, arg SetLinkRulesSyncedParams) error {
+	_, err := q.db.Exec(ctx, setLinkRulesSynced, arg.AgentID, arg.RulesSyncedVersion)
+	return err
+}
+
+const startOffboarding = `-- name: StartOffboarding :one
+update agent_issuer_links set status = 'closing' where agent_id = $1 and status = 'active' returning agent_id, connection_id, issuer_agent_id, card_enc, card_last4, card_expiry, rules_synced_version, onboarded_at, status, issuer_frozen
+`
+
+// No row means the link is already closing or closed.
+func (q *Queries) StartOffboarding(ctx context.Context, agentID uuid.UUID) (AgentIssuerLink, error) {
+	row := q.db.QueryRow(ctx, startOffboarding, agentID)
+	var i AgentIssuerLink
+	err := row.Scan(
+		&i.AgentID,
+		&i.ConnectionID,
+		&i.IssuerAgentID,
+		&i.CardEnc,
+		&i.CardLast4,
+		&i.CardExpiry,
+		&i.RulesSyncedVersion,
+		&i.OnboardedAt,
+		&i.Status,
+		&i.IssuerFrozen,
 	)
 	return i, err
 }

@@ -27,12 +27,16 @@ import (
 	"github.com/Dentsun/allowance/internal/db"
 	"github.com/Dentsun/allowance/internal/issuer"
 	"github.com/Dentsun/allowance/internal/issuer/drizzle"
+	"github.com/Dentsun/allowance/internal/links"
 	"github.com/Dentsun/allowance/internal/mcp"
 	"github.com/Dentsun/allowance/internal/owners"
 	"github.com/Dentsun/allowance/internal/purchases"
 	"github.com/Dentsun/allowance/internal/wallet"
 	"github.com/Dentsun/allowance/internal/web"
 )
+
+// linkSyncInterval is how often the links of agents whose issuer lags behind are brought up to date.
+const linkSyncInterval = 30 * time.Second
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
@@ -64,6 +68,10 @@ func run() error {
 		return err
 	}
 	issuerSecrets, err := wallet.NewKeystore(cfg.MasterKey, "issuer secrets")
+	if err != nil {
+		return err
+	}
+	issuerCards, err := wallet.NewKeystore(cfg.MasterKey, "issuer cards")
 	if err != nil {
 		return err
 	}
@@ -104,8 +112,12 @@ func run() error {
 		verifiers[issuer.Drizzle] = client
 	}
 
+	// The Drizzle client only verifies a connection until its agent calls arrive (task A4.5), so no issuer is offered for
+	// connecting agents yet: those routes answer 404 and the loop has nothing to do.
+	agentLinks := links.New(pool, clock.System{}, map[string]issuer.Issuer{}, issuerSecrets, issuerCards)
+
 	router := api.NewRouter(api.Deps{Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: api.DeriveFingerprintKey(cfg.JWTKey), Replies: replies, Wallets: wallets,
-		Issuers: issuers, IssuerSecrets: issuerSecrets,
+		Issuers: issuers, IssuerSecrets: issuerSecrets, Links: agentLinks,
 		MCP: mcp.NewHandler(mcp.Deps{Pool: pool, Pay: pay, Balances: chain})})
 	srv := &http.Server{
 		Addr:              net.JoinHostPort(cfg.HTTPHost, strconv.Itoa(cfg.HTTPPort)),
@@ -123,6 +135,7 @@ func run() error {
 	jobs.Go(func() {
 		connections.NewChecker(pool, issuerSecrets, verifiers, clock.System{}, cfg.IssuerCheckInterval).Run(jobsCtx)
 	})
+	jobs.Go(func() { agentLinks.Run(jobsCtx, linkSyncInterval) })
 	defer func() {
 		stopJobs()
 		jobs.Wait()

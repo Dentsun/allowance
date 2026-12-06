@@ -236,6 +236,165 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/ConflictAgentOrKey'
+  /v1/agents/{id}/issuer:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    post:
+      operationId: connectAgentIssuer
+      summary: Connect the agent to the owner's issuer card
+      description: >
+        Creates the agent's sub-account and card at the issuer with an opening allocation (0.00 for none). An opening
+        allocation the owner's main balance cannot cover is not an error: the agent is connected with a zero card
+        balance and the reply says refused. The rules reach the issuer right after, and card payments wait for them
+        (synced is false until then). An agent is connected once; a lost reply is repaired by repeating the request.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentIssuerCreate'
+      responses:
+        '201':
+          description: The agent is connected.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentIssuer'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/IssuerConflict'
+        '413':
+          $ref: '#/components/responses/RequestTooLarge'
+        '422':
+          $ref: '#/components/responses/IssuerRefused'
+        '502':
+          $ref: '#/components/responses/IssuerUnavailable'
+    delete:
+      operationId: disconnectAgentIssuer
+      summary: Disconnect the agent from the issuer
+      description: >
+        Marks the link closing and asks the issuer to close the agent: it waits for holds to end and returns what is
+        left to the owner's main balance. The link stays closing until the issuer reports the agent closed. The agent
+        keeps its wallet. Repeating it changes nothing.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: The link, closing or closed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentIssuer'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/IssuerConflict'
+  /v1/agents/{id}/issuer/allocations:
+    post:
+      operationId: allocateAgentIssuer
+      summary: Move money from the owner's main balance to the agent's card
+      description: The request's Idempotency-Key goes to the issuer too, so a repeat moves nothing.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IssuerAmount'
+      responses:
+        '200':
+          description: The link after the move.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentIssuer'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/IssuerConflict'
+        '413':
+          $ref: '#/components/responses/RequestTooLarge'
+        '422':
+          $ref: '#/components/responses/IssuerRefused'
+        '502':
+          $ref: '#/components/responses/IssuerUnavailable'
+  /v1/agents/{id}/issuer/returns:
+    post:
+      operationId: returnAgentIssuer
+      summary: Move unspent money from the agent's card back to the owner's main balance
+      description: The request's Idempotency-Key goes to the issuer too, so a repeat moves nothing.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IssuerAmount'
+      responses:
+        '200':
+          description: The link after the move.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentIssuer'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/IssuerConflict'
+        '413':
+          $ref: '#/components/responses/RequestTooLarge'
+        '422':
+          $ref: '#/components/responses/IssuerRefused'
+        '502':
+          $ref: '#/components/responses/IssuerUnavailable'
+  /v1/agents/{id}/issuer/card:
+    post:
+      operationId: replaceAgentIssuerCard
+      summary: Replace the agent's card
+      description: >
+        The issuer closes the open card and issues a new one. The number is kept sealed in the gateway and never
+        returned: the reply shows the last four digits and the expiry.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: The link with the new card.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentIssuer'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/IssuerConflict'
+        '422':
+          $ref: '#/components/responses/IssuerRefused'
+        '502':
+          $ref: '#/components/responses/IssuerUnavailable'
   /v1/agents/{id}/purchases:
     get:
       operationId: listAgentPurchases
@@ -626,6 +785,49 @@ components:
         client_secret:
           type: string
           description: 1 to 512 visible ASCII characters. Shown by the issuer once; the gateway never returns it.
+    AgentIssuerCreate:
+      type: object
+      required: [opening_allocation]
+      properties:
+        opening_allocation:
+          type: string
+          description: USD moved from the owner's main balance to the agent's card, a decimal string in whole cents. 0.00 means none.
+    IssuerAmount:
+      type: object
+      required: [amount]
+      properties:
+        amount:
+          type: string
+          description: USD, a decimal string in whole cents, above zero.
+    AgentIssuer:
+      type: object
+      required: [issuer, status, card, synced, onboarded_at]
+      properties:
+        issuer:
+          type: string
+          example: drizzle
+        status:
+          type: string
+          enum: [active, closing, closed]
+        opening_allocation:
+          type: string
+          enum: [none, allocated, refused]
+          description: What became of the opening allocation. Present only in the connect reply.
+        card:
+          type: object
+          required: [last4, expiry]
+          description: The card's last four digits and its YYMM expiry. The number is never returned.
+          properties:
+            last4:
+              type: string
+            expiry:
+              type: string
+        synced:
+          type: boolean
+          description: Whether the issuer holds the agent's current rules and freeze state. Card payments wait while it is false.
+        onboarded_at:
+          type: string
+          format: date-time
     Purchase:
       type: object
       required: [id, agent_id, seller_host, rail, source, amount, currency, status, reason, rule, subject, values, payment_ref, detail, created_at, updated_at]
@@ -689,7 +891,7 @@ components:
           description: >
             One of invalid_request, unauthorized, invalid_credentials, not_found, method_not_allowed,
             email_taken, agent_closed, idempotency_conflict, request_too_large, connection_rejected, missing_scope,
-            account_not_single, connection_in_use, issuer_unavailable, internal_error.
+            account_not_single, connection_in_use, issuer_unavailable, no_connection, already_connected, not_connected, issuer_conflict, insufficient_funds, internal_error.
         message:
           type: string
   responses:
@@ -729,6 +931,28 @@ components:
             $ref: '#/components/schemas/Error'
     ConflictAgentOrKey:
       description: The agent is closed (reason agent_closed) or the Idempotency-Key was used for a different request (reason idempotency_conflict).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    IssuerConflict:
+      description: >
+        The Idempotency-Key was used for a different request (reason idempotency_conflict), the agent is closed (reason
+        agent_closed), the owner has no active connection (reason no_connection), the agent is already connected
+        (reason already_connected) or not connected (reason not_connected), or the issuer refused the request for the
+        agent's state (reason issuer_conflict).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    IssuerRefused:
+      description: The issuer refused the connection's key pair (reason connection_rejected), its scope is missing (reason missing_scope), or the money is not there (reason insufficient_funds).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    IssuerUnavailable:
+      description: The issuer could not be reached or answered with an error (reason issuer_unavailable). Nothing is saved; repeat the request.
       content:
         application/json:
           schema:

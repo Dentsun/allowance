@@ -35,6 +35,48 @@ func (e AgentStatus) Valid() bool {
 	}
 }
 
+// Defines values for AgentIssuerOpeningAllocation.
+const (
+	Allocated AgentIssuerOpeningAllocation = "allocated"
+	None      AgentIssuerOpeningAllocation = "none"
+	Refused   AgentIssuerOpeningAllocation = "refused"
+)
+
+// Valid indicates whether the value is a known member of the AgentIssuerOpeningAllocation enum.
+func (e AgentIssuerOpeningAllocation) Valid() bool {
+	switch e {
+	case Allocated:
+		return true
+	case None:
+		return true
+	case Refused:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AgentIssuerStatus.
+const (
+	AgentIssuerStatusActive  AgentIssuerStatus = "active"
+	AgentIssuerStatusClosed  AgentIssuerStatus = "closed"
+	AgentIssuerStatusClosing AgentIssuerStatus = "closing"
+)
+
+// Valid indicates whether the value is a known member of the AgentIssuerStatus enum.
+func (e AgentIssuerStatus) Valid() bool {
+	switch e {
+	case AgentIssuerStatusActive:
+		return true
+	case AgentIssuerStatusClosed:
+		return true
+	case AgentIssuerStatusClosing:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AgentWithKeyStatus.
 const (
 	AgentWithKeyStatusActive AgentWithKeyStatus = "active"
@@ -175,6 +217,38 @@ type AgentCreate struct {
 	Rules RulesInput `json:"rules"`
 }
 
+// AgentIssuer defines model for AgentIssuer.
+type AgentIssuer struct {
+	// Card The card's last four digits and its YYMM expiry. The number is never returned.
+	Card struct {
+		Expiry string `json:"expiry"`
+		Last4  string `json:"last4"`
+	} `json:"card"`
+
+	// Issuer Example: drizzle
+	Issuer      string    `json:"issuer"`
+	OnboardedAt time.Time `json:"onboarded_at"`
+
+	// OpeningAllocation What became of the opening allocation. Present only in the connect reply.
+	OpeningAllocation *AgentIssuerOpeningAllocation `json:"opening_allocation,omitempty"`
+	Status            AgentIssuerStatus             `json:"status"`
+
+	// Synced Whether the issuer holds the agent's current rules and freeze state. Card payments wait while it is false.
+	Synced bool `json:"synced"`
+}
+
+// AgentIssuerOpeningAllocation What became of the opening allocation. Present only in the connect reply.
+type AgentIssuerOpeningAllocation string
+
+// AgentIssuerStatus defines model for AgentIssuer.Status.
+type AgentIssuerStatus string
+
+// AgentIssuerCreate defines model for AgentIssuerCreate.
+type AgentIssuerCreate struct {
+	// OpeningAllocation USD moved from the owner's main balance to the agent's card, a decimal string in whole cents. 0.00 means none.
+	OpeningAllocation string `json:"opening_allocation"`
+}
+
 // AgentUpdate At least one field.
 type AgentUpdate struct {
 	Frozen *bool       `json:"frozen,omitempty"`
@@ -213,8 +287,14 @@ type Credentials struct {
 type Error struct {
 	Message string `json:"message"`
 
-	// Reason One of invalid_request, unauthorized, invalid_credentials, not_found, method_not_allowed, email_taken, agent_closed, idempotency_conflict, request_too_large, connection_rejected, missing_scope, account_not_single, connection_in_use, issuer_unavailable, internal_error.
+	// Reason One of invalid_request, unauthorized, invalid_credentials, not_found, method_not_allowed, email_taken, agent_closed, idempotency_conflict, request_too_large, connection_rejected, missing_scope, account_not_single, connection_in_use, issuer_unavailable, no_connection, already_connected, not_connected, issuer_conflict, insufficient_funds, internal_error.
 	Reason string `json:"reason"`
+}
+
+// IssuerAmount defines model for IssuerAmount.
+type IssuerAmount struct {
+	// Amount USD, a decimal string in whole cents, above zero.
+	Amount string `json:"amount"`
 }
 
 // IssuerConnection defines model for IssuerConnection.
@@ -369,6 +449,15 @@ type IdempotencyConflict = Error
 // InvalidRequest defines model for InvalidRequest.
 type InvalidRequest = Error
 
+// IssuerConflict defines model for IssuerConflict.
+type IssuerConflict = Error
+
+// IssuerRefused defines model for IssuerRefused.
+type IssuerRefused = Error
+
+// IssuerUnavailable defines model for IssuerUnavailable.
+type IssuerUnavailable = Error
+
 // NotFound defines model for NotFound.
 type NotFound = Error
 
@@ -392,6 +481,36 @@ type CloseAgentParams struct {
 
 // UpdateAgentParams defines parameters for UpdateAgent.
 type UpdateAgentParams struct {
+	// IdempotencyKey 1 to 255 visible ASCII characters (0x21 to 0x7E, no spaces). Sign-up keys share one namespace, so send a random key such as a UUID. The same key with the same request replays the first reply.
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
+// DisconnectAgentIssuerParams defines parameters for DisconnectAgentIssuer.
+type DisconnectAgentIssuerParams struct {
+	// IdempotencyKey 1 to 255 visible ASCII characters (0x21 to 0x7E, no spaces). Sign-up keys share one namespace, so send a random key such as a UUID. The same key with the same request replays the first reply.
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
+// ConnectAgentIssuerParams defines parameters for ConnectAgentIssuer.
+type ConnectAgentIssuerParams struct {
+	// IdempotencyKey 1 to 255 visible ASCII characters (0x21 to 0x7E, no spaces). Sign-up keys share one namespace, so send a random key such as a UUID. The same key with the same request replays the first reply.
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
+// AllocateAgentIssuerParams defines parameters for AllocateAgentIssuer.
+type AllocateAgentIssuerParams struct {
+	// IdempotencyKey 1 to 255 visible ASCII characters (0x21 to 0x7E, no spaces). Sign-up keys share one namespace, so send a random key such as a UUID. The same key with the same request replays the first reply.
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
+// ReplaceAgentIssuerCardParams defines parameters for ReplaceAgentIssuerCard.
+type ReplaceAgentIssuerCardParams struct {
+	// IdempotencyKey 1 to 255 visible ASCII characters (0x21 to 0x7E, no spaces). Sign-up keys share one namespace, so send a random key such as a UUID. The same key with the same request replays the first reply.
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
+// ReturnAgentIssuerParams defines parameters for ReturnAgentIssuer.
+type ReturnAgentIssuerParams struct {
 	// IdempotencyKey 1 to 255 visible ASCII characters (0x21 to 0x7E, no spaces). Sign-up keys share one namespace, so send a random key such as a UUID. The same key with the same request replays the first reply.
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
 }
@@ -444,6 +563,15 @@ type CreateAgentJSONRequestBody = AgentCreate
 // UpdateAgentJSONRequestBody defines body for UpdateAgent for application/json ContentType.
 type UpdateAgentJSONRequestBody = AgentUpdate
 
+// ConnectAgentIssuerJSONRequestBody defines body for ConnectAgentIssuer for application/json ContentType.
+type ConnectAgentIssuerJSONRequestBody = AgentIssuerCreate
+
+// AllocateAgentIssuerJSONRequestBody defines body for AllocateAgentIssuer for application/json ContentType.
+type AllocateAgentIssuerJSONRequestBody = IssuerAmount
+
+// ReturnAgentIssuerJSONRequestBody defines body for ReturnAgentIssuer for application/json ContentType.
+type ReturnAgentIssuerJSONRequestBody = IssuerAmount
+
 // PutIssuerConnectionJSONRequestBody defines body for PutIssuerConnection for application/json ContentType.
 type PutIssuerConnectionJSONRequestBody = IssuerConnectionPut
 
@@ -473,6 +601,21 @@ type ServerInterface interface {
 	// UpdateAgent Change one agent's rules or freeze it
 	// (PATCH /v1/agents/{id})
 	UpdateAgent(w http.ResponseWriter, r *http.Request, id Id, params UpdateAgentParams)
+	// DisconnectAgentIssuer Disconnect the agent from the issuer
+	// (DELETE /v1/agents/{id}/issuer)
+	DisconnectAgentIssuer(w http.ResponseWriter, r *http.Request, id Id, params DisconnectAgentIssuerParams)
+	// ConnectAgentIssuer Connect the agent to the owner's issuer card
+	// (POST /v1/agents/{id}/issuer)
+	ConnectAgentIssuer(w http.ResponseWriter, r *http.Request, id Id, params ConnectAgentIssuerParams)
+	// AllocateAgentIssuer Move money from the owner's main balance to the agent's card
+	// (POST /v1/agents/{id}/issuer/allocations)
+	AllocateAgentIssuer(w http.ResponseWriter, r *http.Request, id Id, params AllocateAgentIssuerParams)
+	// ReplaceAgentIssuerCard Replace the agent's card
+	// (POST /v1/agents/{id}/issuer/card)
+	ReplaceAgentIssuerCard(w http.ResponseWriter, r *http.Request, id Id, params ReplaceAgentIssuerCardParams)
+	// ReturnAgentIssuer Move unspent money from the agent's card back to the owner's main balance
+	// (POST /v1/agents/{id}/issuer/returns)
+	ReturnAgentIssuer(w http.ResponseWriter, r *http.Request, id Id, params ReturnAgentIssuerParams)
 	// RotateAgentKey Rotate one agent's key
 	// (POST /v1/agents/{id}/key)
 	RotateAgentKey(w http.ResponseWriter, r *http.Request, id Id, params RotateAgentKeyParams)
@@ -538,6 +681,36 @@ func (_ Unimplemented) GetAgent(w http.ResponseWriter, r *http.Request, id Id) {
 // UpdateAgent Change one agent's rules or freeze it
 // (PATCH /v1/agents/{id})
 func (_ Unimplemented) UpdateAgent(w http.ResponseWriter, r *http.Request, id Id, params UpdateAgentParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// DisconnectAgentIssuer Disconnect the agent from the issuer
+// (DELETE /v1/agents/{id}/issuer)
+func (_ Unimplemented) DisconnectAgentIssuer(w http.ResponseWriter, r *http.Request, id Id, params DisconnectAgentIssuerParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ConnectAgentIssuer Connect the agent to the owner's issuer card
+// (POST /v1/agents/{id}/issuer)
+func (_ Unimplemented) ConnectAgentIssuer(w http.ResponseWriter, r *http.Request, id Id, params ConnectAgentIssuerParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// AllocateAgentIssuer Move money from the owner's main balance to the agent's card
+// (POST /v1/agents/{id}/issuer/allocations)
+func (_ Unimplemented) AllocateAgentIssuer(w http.ResponseWriter, r *http.Request, id Id, params AllocateAgentIssuerParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ReplaceAgentIssuerCard Replace the agent's card
+// (POST /v1/agents/{id}/issuer/card)
+func (_ Unimplemented) ReplaceAgentIssuerCard(w http.ResponseWriter, r *http.Request, id Id, params ReplaceAgentIssuerCardParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ReturnAgentIssuer Move unspent money from the agent's card back to the owner's main balance
+// (POST /v1/agents/{id}/issuer/returns)
+func (_ Unimplemented) ReturnAgentIssuer(w http.ResponseWriter, r *http.Request, id Id, params ReturnAgentIssuerParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -800,6 +973,276 @@ func (siw *ServerInterfaceWrapper) UpdateAgent(w http.ResponseWriter, r *http.Re
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.UpdateAgent(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DisconnectAgentIssuer operation middleware
+func (siw *ServerInterfaceWrapper) DisconnectAgentIssuer(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id Id
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params DisconnectAgentIssuerParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = IdempotencyKey
+
+	} else {
+		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DisconnectAgentIssuer(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ConnectAgentIssuer operation middleware
+func (siw *ServerInterfaceWrapper) ConnectAgentIssuer(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id Id
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ConnectAgentIssuerParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = IdempotencyKey
+
+	} else {
+		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ConnectAgentIssuer(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// AllocateAgentIssuer operation middleware
+func (siw *ServerInterfaceWrapper) AllocateAgentIssuer(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id Id
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params AllocateAgentIssuerParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = IdempotencyKey
+
+	} else {
+		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.AllocateAgentIssuer(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ReplaceAgentIssuerCard operation middleware
+func (siw *ServerInterfaceWrapper) ReplaceAgentIssuerCard(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id Id
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ReplaceAgentIssuerCardParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = IdempotencyKey
+
+	} else {
+		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ReplaceAgentIssuerCard(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ReturnAgentIssuer operation middleware
+func (siw *ServerInterfaceWrapper) ReturnAgentIssuer(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id Id
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ReturnAgentIssuerParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = IdempotencyKey
+
+	} else {
+		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ReturnAgentIssuer(w, r, id, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -1367,6 +1810,21 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/v1/agents/{id}/key", wrapper.RotateAgentKey)
+	})
+	r.Group(func(r chi.Router) {
+		r.Delete(options.BaseURL+"/v1/agents/{id}/issuer", wrapper.DisconnectAgentIssuer)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/v1/agents/{id}/issuer", wrapper.ConnectAgentIssuer)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/v1/agents/{id}/issuer/allocations", wrapper.AllocateAgentIssuer)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/v1/agents/{id}/issuer/returns", wrapper.ReturnAgentIssuer)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/v1/agents/{id}/issuer/card", wrapper.ReplaceAgentIssuerCard)
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/v1/agents/{id}/purchases", wrapper.ListAgentPurchases)
