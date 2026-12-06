@@ -51,7 +51,7 @@ func TestDescriptor_FetchedOnceAndCached(t *testing.T) {
 	}
 }
 
-// A seller with no descriptor (404) is allowed by its host alone, and the miss is remembered too.
+// B4, B15: a seller with no descriptor (404) is allowed by its host alone, and the miss is remembered too.
 func TestDescriptor_MissIsCachedAndPaymentGoesOnByHost(t *testing.T) {
 	r := newRig(t)
 	s := newSeller(t, r.anvil)
@@ -70,7 +70,7 @@ func TestDescriptor_MissIsCachedAndPaymentGoesOnByHost(t *testing.T) {
 	}
 }
 
-// The stored row is fresh for an hour; after that the next payment reads the seller again and picks up a new payee.
+// B7, B15: the stored row is fresh for an hour; after that the next payment reads the seller again and picks up a new payee.
 func TestDescriptor_RefetchedAfterTheCacheExpires(t *testing.T) {
 	r := newRig(t)
 	s := newSeller(t, r.anvil)
@@ -138,7 +138,7 @@ func TestDescriptor_CategoryFeedsTheBlockedCategoryRule(t *testing.T) {
 	}
 }
 
-// A descriptor that cannot be read stops the payment before anything is stored, and is not remembered.
+// B7, B15: a descriptor that cannot be read stops the payment before anything is stored, and is not remembered.
 func TestDescriptor_UnreadableDescriptorRefusesAndIsNotCached(t *testing.T) {
 	cases := []struct {
 		name          string
@@ -175,7 +175,7 @@ func TestDescriptor_UnreadableDescriptorRefusesAndIsNotCached(t *testing.T) {
 	}
 }
 
-// A site that answers every path with a page is not publishing a descriptor: it is a seller known by its host.
+// B4, B15: a site that answers every path with a page is not publishing a descriptor: it is a seller known by its host.
 func TestDescriptor_PageThatIsNotJSONCountsAsNoDescriptor(t *testing.T) {
 	r := newRig(t)
 	s := newSeller(t, r.anvil)
@@ -189,6 +189,7 @@ func TestDescriptor_PageThatIsNotJSONCountsAsNoDescriptor(t *testing.T) {
 	}
 }
 
+// B7: a descriptor with a category the rules cannot take refuses the payment instead of being stored.
 func TestDescriptor_LongCategoryIsRefused(t *testing.T) {
 	r := newRig(t)
 	s := newSeller(t, r.anvil)
@@ -199,7 +200,7 @@ func TestDescriptor_LongCategoryIsRefused(t *testing.T) {
 	}
 }
 
-// Many first payments at once store one row and all go through.
+// B15: many first payments at once store one row and all go through.
 func TestDescriptor_ConcurrentFirstContactStoresOneRow(t *testing.T) {
 	r := newRig(t)
 	s := newSeller(t, r.anvil)
@@ -292,7 +293,7 @@ func TestPayX402_BodyUntouchedWithoutDeliverTo(t *testing.T) {
 	}
 }
 
-// The first payment by an any_seller agent, with nothing stored, reads the descriptor, checks the payee against it and
+// B7, B15: the first payment by an any_seller agent, with nothing stored, reads the descriptor, checks the payee against it and
 // replaces the body with the delivery address.
 func TestDescriptor_AnySellerFirstPaymentFetches(t *testing.T) {
 	r := newRig(t)
@@ -320,7 +321,7 @@ func TestDescriptor_AnySellerFirstPaymentFetches(t *testing.T) {
 	}
 }
 
-// Another port on the shop's host name has its own row, so whatever answers there cannot switch off the payee check
+// B7, B15: another port on the shop's host name has its own row, so whatever answers there cannot switch off the payee check
 // for the real shop.
 func TestDescriptor_OtherPortCannotOverwriteTheShopsRow(t *testing.T) {
 	r := newRig(t)
