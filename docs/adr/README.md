@@ -35,6 +35,13 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 - 0025 Scenarios are YAML files run by a scripted MCP client that provisions its own agents and injects faults
 - 0026 Stored idempotency replies are kept 24 hours, then swept
 
+## Sprint 2 decisions
+
+- 0028 The issuer interface reads the main balance and agent status, and syncs only four rules
+- 0029 A retryable card decline does not hold the checkout session
+- 0030 Checkout follows ACP 2026-04-17, as Shop3 built it
+- 0031 The combined setup builds the sibling repos from this repo's Compose
+
 ## Adding one
 
 Take the next free number, copy the shape of the nearest existing ADR (context, options considered, decision, consequences), and add a line to the matching group above in the same change.
