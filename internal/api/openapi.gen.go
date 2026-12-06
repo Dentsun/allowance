@@ -13,6 +13,105 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
+// Defines values for AgentStatus.
+const (
+	AgentStatusActive AgentStatus = "active"
+	AgentStatusClosed AgentStatus = "closed"
+	AgentStatusFrozen AgentStatus = "frozen"
+)
+
+// Valid indicates whether the value is a known member of the AgentStatus enum.
+func (e AgentStatus) Valid() bool {
+	switch e {
+	case AgentStatusActive:
+		return true
+	case AgentStatusClosed:
+		return true
+	case AgentStatusFrozen:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AgentWithKeyStatus.
+const (
+	AgentWithKeyStatusActive AgentWithKeyStatus = "active"
+	AgentWithKeyStatusClosed AgentWithKeyStatus = "closed"
+	AgentWithKeyStatusFrozen AgentWithKeyStatus = "frozen"
+)
+
+// Valid indicates whether the value is a known member of the AgentWithKeyStatus enum.
+func (e AgentWithKeyStatus) Valid() bool {
+	switch e {
+	case AgentWithKeyStatusActive:
+		return true
+	case AgentWithKeyStatusClosed:
+		return true
+	case AgentWithKeyStatusFrozen:
+		return true
+	default:
+		return false
+	}
+}
+
+// Agent defines model for Agent.
+type Agent struct {
+	CreatedAt time.Time          `json:"created_at"`
+	ExpiresAt *time.Time         `json:"expires_at"`
+	Id        openapi_types.UUID `json:"id"`
+
+	// KeyPrefix The first 8 characters of the current key, to tell keys apart.
+	KeyPrefix string      `json:"key_prefix"`
+	Name      string      `json:"name"`
+	Rules     Rules       `json:"rules"`
+	Status    AgentStatus `json:"status"`
+
+	// WalletAddress The agent's own wallet, 0x plus 40 hex digits, EIP-55 checksummed.
+	WalletAddress string `json:"wallet_address"`
+}
+
+// AgentStatus defines model for Agent.Status.
+type AgentStatus string
+
+// AgentCreate defines model for AgentCreate.
+type AgentCreate struct {
+	// ExpiresAt Optional, and in the future.
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+
+	// Name 1 to 100 characters.
+	Name  string     `json:"name"`
+	Rules RulesInput `json:"rules"`
+}
+
+// AgentUpdate At least one field.
+type AgentUpdate struct {
+	Frozen *bool       `json:"frozen,omitempty"`
+	Rules  *RulesPatch `json:"rules,omitempty"`
+}
+
+// AgentWithKey defines model for AgentWithKey.
+type AgentWithKey struct {
+	CreatedAt time.Time          `json:"created_at"`
+	ExpiresAt *time.Time         `json:"expires_at"`
+	Id        openapi_types.UUID `json:"id"`
+
+	// Key The agent key (alw_ plus 43 characters). Shown only in this reply.
+	Key string `json:"key"`
+
+	// KeyPrefix The first 8 characters of the current key, to tell keys apart.
+	KeyPrefix string             `json:"key_prefix"`
+	Name      string             `json:"name"`
+	Rules     Rules              `json:"rules"`
+	Status    AgentWithKeyStatus `json:"status"`
+
+	// WalletAddress The agent's own wallet, 0x plus 40 hex digits, EIP-55 checksummed.
+	WalletAddress string `json:"wallet_address"`
+}
+
+// AgentWithKeyStatus defines model for AgentWithKey.Status.
+type AgentWithKeyStatus string
+
 // Credentials defines model for Credentials.
 type Credentials struct {
 	Email    string `json:"email"`
@@ -23,7 +122,7 @@ type Credentials struct {
 type Error struct {
 	Message string `json:"message"`
 
-	// Reason One of invalid_request, unauthorized, invalid_credentials, not_found, method_not_allowed, email_taken, idempotency_conflict, request_too_large, not_implemented, internal_error.
+	// Reason One of invalid_request, unauthorized, invalid_credentials, not_found, method_not_allowed, email_taken, agent_closed, idempotency_conflict, request_too_large, not_implemented, internal_error.
 	Reason string `json:"reason"`
 }
 
@@ -42,6 +141,41 @@ type OwnerUpdate struct {
 	DeliveryAddress string `json:"delivery_address"`
 }
 
+// Rules defines model for Rules.
+type Rules struct {
+	// AllowedSellers Seller host names, lower case, no port. Every port of a host is the same seller.
+	AllowedSellers []string `json:"allowed_sellers"`
+
+	// AnySeller When true the allowed_sellers list is not checked.
+	AnySeller         bool     `json:"any_seller"`
+	BlockedCategories []string `json:"blocked_categories"`
+
+	// Daily Cap on one UTC day's spending, both funding sources together.
+	Daily string `json:"daily"`
+
+	// PerPurchase Cap on one purchase in USD or USDC, a decimal string with at least 2 decimals.
+	PerPurchase string `json:"per_purchase"`
+	Version     int64  `json:"version"`
+}
+
+// RulesInput defines model for RulesInput.
+type RulesInput struct {
+	AllowedSellers    *[]string `json:"allowed_sellers,omitempty"`
+	AnySeller         *bool     `json:"any_seller,omitempty"`
+	BlockedCategories *[]string `json:"blocked_categories,omitempty"`
+	Daily             string    `json:"daily"`
+	PerPurchase       string    `json:"per_purchase"`
+}
+
+// RulesPatch defines model for RulesPatch.
+type RulesPatch struct {
+	AllowedSellers    *[]string `json:"allowed_sellers,omitempty"`
+	AnySeller         *bool     `json:"any_seller,omitempty"`
+	BlockedCategories *[]string `json:"blocked_categories,omitempty"`
+	Daily             *string   `json:"daily,omitempty"`
+	PerPurchase       *string   `json:"per_purchase,omitempty"`
+}
+
 // Session defines model for Session.
 type Session struct {
 	ExpiresAt time.Time `json:"expires_at"`
@@ -56,6 +190,9 @@ type IdempotencyKey = string
 
 // IdempotencyKeyOptional defines model for IdempotencyKeyOptional.
 type IdempotencyKeyOptional = string
+
+// ConflictAgentOrKey defines model for ConflictAgentOrKey.
+type ConflictAgentOrKey = Error
 
 // IdempotencyConflict defines model for IdempotencyConflict.
 type IdempotencyConflict = Error
@@ -117,6 +254,12 @@ type CreateSessionParams struct {
 	IdempotencyKey *IdempotencyKeyOptional `json:"Idempotency-Key,omitempty"`
 }
 
+// CreateAgentJSONRequestBody defines body for CreateAgent for application/json ContentType.
+type CreateAgentJSONRequestBody = AgentCreate
+
+// UpdateAgentJSONRequestBody defines body for UpdateAgent for application/json ContentType.
+type UpdateAgentJSONRequestBody = AgentUpdate
+
 // CreateOwnerJSONRequestBody defines body for CreateOwner for application/json ContentType.
 type CreateOwnerJSONRequestBody = Credentials
 
@@ -140,7 +283,7 @@ type ServerInterface interface {
 	// GetAgent Read one agent
 	// (GET /v1/agents/{id})
 	GetAgent(w http.ResponseWriter, r *http.Request, id Id)
-	// UpdateAgent Change one agent
+	// UpdateAgent Change one agent's rules or freeze it
 	// (PATCH /v1/agents/{id})
 	UpdateAgent(w http.ResponseWriter, r *http.Request, id Id, params UpdateAgentParams)
 	// RotateAgentKey Rotate one agent's key
@@ -193,7 +336,7 @@ func (_ Unimplemented) GetAgent(w http.ResponseWriter, r *http.Request, id Id) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
-// UpdateAgent Change one agent
+// UpdateAgent Change one agent's rules or freeze it
 // (PATCH /v1/agents/{id})
 func (_ Unimplemented) UpdateAgent(w http.ResponseWriter, r *http.Request, id Id, params UpdateAgentParams) {
 	w.WriteHeader(http.StatusNotImplemented)

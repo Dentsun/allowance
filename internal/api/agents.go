@@ -1,0 +1,376 @@
+package api
+
+import (
+	"errors"
+	"net/http"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/Dentsun/allowance/internal/agents"
+	"github.com/Dentsun/allowance/internal/db"
+	"github.com/Dentsun/allowance/internal/money"
+	"github.com/Dentsun/allowance/internal/wallet"
+)
+
+const maxListItems = 100
+
+// ruleValues is the stored form of an agent's rules.
+type ruleValues struct {
+	perPurchase, daily int64
+	anySeller          bool
+	blocked, sellers   []string
+}
+
+func ruleValuesOf(r db.Rule, sellers []string) ruleValues {
+	return ruleValues{r.PerPurchaseMicro, r.DailyMicro, r.AnySeller, r.BlockedCategories, sellers}
+}
+
+// normalizeAll normalizes every item, drops duplicates and sorts, so equal sets compare equal.
+func normalizeAll(items []string, normalize func(string) (string, error)) ([]string, bool) {
+	if len(items) > maxListItems {
+		return nil, false
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		n, err := normalize(item)
+		if err != nil {
+			return nil, false
+		}
+		out = append(out, n)
+	}
+	slices.Sort(out)
+	return slices.Compact(out), true
+}
+
+func agentBody(a db.Agent, r ruleValues, version int64) Agent {
+	var expires *time.Time
+	if a.ExpiresAt != nil {
+		utc := a.ExpiresAt.UTC()
+		expires = &utc
+	}
+	return Agent{
+		Id: a.ID, Name: a.Name, Status: AgentStatus(a.Status), WalletAddress: a.WalletAddress, KeyPrefix: a.KeyPrefix,
+		ExpiresAt: expires, CreatedAt: a.CreatedAt.UTC(),
+		Rules: Rules{
+			PerPurchase: money.Format(r.perPurchase), Daily: money.Format(r.daily), AnySeller: r.anySeller,
+			BlockedCategories: orEmpty(r.blocked), AllowedSellers: orEmpty(r.sellers), Version: version,
+		},
+	}
+}
+
+// agentWithKey adds the plaintext key, which only the create and rotate replies carry.
+type agentWithKey struct {
+	Agent
+	Key string `json:"key"`
+}
+
+// loadAgent reads an agent's rules and sellers into the reply shape.
+func loadAgent(r *http.Request, q *db.Queries, a db.Agent) (Agent, error) {
+	rules, err := q.GetRules(r.Context(), a.ID)
+	if err != nil {
+		return Agent{}, err
+	}
+	sellers, err := q.ListAllowedSellers(r.Context(), a.ID)
+	if err != nil {
+		return Agent{}, err
+	}
+	return agentBody(a, ruleValuesOf(rules, sellers), rules.Version), nil
+}
+
+// CreateAgent creates an agent, its rules and its wallet in the request transaction, and returns the key once.
+func (s *server) CreateAgent(w http.ResponseWriter, r *http.Request, _ CreateAgentParams) {
+	var in AgentCreate
+	if !decodeJSON(w, r, &in) {
+		return
+	}
+	name, nameErr := agents.NormalizeName(in.Name)
+	perPurchase, ppErr := money.Parse(in.Rules.PerPurchase)
+	daily, dailyErr := money.Parse(in.Rules.Daily)
+	sellers, sellersOK := normalizeAll(deref(in.Rules.AllowedSellers), agents.NormalizeHost)
+	blocked, blockedOK := normalizeAll(deref(in.Rules.BlockedCategories), agents.NormalizeCategory)
+	pastExpiry := in.ExpiresAt != nil && !in.ExpiresAt.After(s.clock.Now())
+	if nameErr != nil || ppErr != nil || dailyErr != nil || !sellersOK || !blockedOK || pastExpiry {
+		writeError(w, http.StatusBadRequest, reasonInvalidRequest)
+		return
+	}
+	rules := ruleValues{perPurchase, daily, in.Rules.AnySeller != nil && *in.Rules.AnySeller, blocked, sellers}
+
+	key, err := agents.NewKey()
+	if err != nil {
+		writeInternal(w, r, "create agent: generate key", err)
+		return
+	}
+	wk, err := wallet.NewKey()
+	if err != nil {
+		writeInternal(w, r, "create agent: generate wallet", err)
+		return
+	}
+	ref := uuid.NewString()
+	keyEnc, err := wallet.SealKey(s.wallets, ref, wk.Private)
+	clear(wk.Private)
+	if err != nil {
+		writeInternal(w, r, "create agent: seal wallet key", err)
+		return
+	}
+
+	q := s.q(r)
+	owner, _ := ownerFrom(r.Context())
+	var expires *time.Time
+	if in.ExpiresAt != nil {
+		utc := in.ExpiresAt.UTC()
+		expires = &utc
+	}
+	agent, err := q.CreateAgent(r.Context(), db.CreateAgentParams{
+		OwnerID: owner, Name: name, KeyHash: key.Hash, KeyPrefix: key.Prefix,
+		WalletAddress: wk.Address, WalletKeyRef: ref, ExpiresAt: expires,
+	})
+	if err == nil {
+		err = q.CreateWalletKey(r.Context(), db.CreateWalletKeyParams{Ref: ref, AgentID: agent.ID, KeyEnc: keyEnc})
+	}
+	var row db.Rule
+	if err == nil {
+		row, err = q.CreateRules(r.Context(), db.CreateRulesParams{
+			AgentID: agent.ID, PerPurchaseMicro: perPurchase, DailyMicro: daily, AnySeller: rules.anySeller, BlockedCategories: blocked,
+		})
+	}
+	for _, host := range sellers {
+		if err != nil {
+			break
+		}
+		err = q.AddAllowedSeller(r.Context(), db.AddAllowedSellerParams{AgentID: agent.ID, Host: host})
+	}
+	if err != nil {
+		writeInternal(w, r, "create agent: insert", err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, agentWithKey{agentBody(agent, rules, row.Version), key.Plain})
+}
+
+// ListAgents returns the owner's agents with their rules.
+func (s *server) ListAgents(w http.ResponseWriter, r *http.Request) {
+	owner, _ := ownerFrom(r.Context())
+	q := s.q(r)
+	list, err := q.ListAgentsForOwner(r.Context(), owner)
+	if err != nil {
+		writeInternal(w, r, "list agents", err)
+		return
+	}
+	rules, err := q.ListRulesForOwner(r.Context(), owner)
+	if err != nil {
+		writeInternal(w, r, "list agents: rules", err)
+		return
+	}
+	hosts, err := q.ListAllowedSellersForOwner(r.Context(), owner)
+	if err != nil {
+		writeInternal(w, r, "list agents: sellers", err)
+		return
+	}
+	sellers := map[uuid.UUID][]string{}
+	for _, h := range hosts {
+		sellers[h.AgentID] = append(sellers[h.AgentID], h.Host)
+	}
+	byAgent := map[uuid.UUID]db.Rule{}
+	for _, rule := range rules {
+		byAgent[rule.AgentID] = rule
+	}
+	out := make([]Agent, 0, len(list))
+	for _, a := range list {
+		rule := byAgent[a.ID]
+		out = append(out, agentBody(a, ruleValuesOf(rule, sellers[a.ID]), rule.Version))
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// GetAgent returns one of the owner's agents.
+func (s *server) GetAgent(w http.ResponseWriter, r *http.Request, id Id) {
+	owner, _ := ownerFrom(r.Context())
+	q := s.q(r)
+	agent, err := q.GetAgentForOwner(r.Context(), db.GetAgentForOwnerParams{ID: id, OwnerID: owner})
+	if !agentFound(w, r, err) {
+		return
+	}
+	body, err := loadAgent(r, q, agent)
+	if err != nil {
+		writeInternal(w, r, "get agent", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, body)
+}
+
+// UpdateAgent merges rule changes into the agent's rules and freezes or unfreezes it.
+func (s *server) UpdateAgent(w http.ResponseWriter, r *http.Request, id Id, _ UpdateAgentParams) {
+	var in AgentUpdate
+	if !decodeJSON(w, r, &in) {
+		return
+	}
+	patch := in.Rules
+	if in.Frozen == nil && (patch == nil || *patch == (RulesPatch{})) {
+		writeError(w, http.StatusBadRequest, reasonInvalidRequest)
+		return
+	}
+	owner, _ := ownerFrom(r.Context())
+	q := s.q(r)
+	agent, err := q.LockAgentForOwner(r.Context(), db.LockAgentForOwnerParams{ID: id, OwnerID: owner})
+	if !agentFound(w, r, err) {
+		return
+	}
+	if agent.Status == agents.StatusClosed {
+		writeError(w, http.StatusConflict, reasonAgentClosed)
+		return
+	}
+	row, err := q.GetRules(r.Context(), agent.ID)
+	var sellers []string
+	if err == nil {
+		sellers, err = q.ListAllowedSellers(r.Context(), agent.ID)
+	}
+	if err != nil {
+		writeInternal(w, r, "update agent: read rules", err)
+		return
+	}
+	current := ruleValuesOf(row, sellers)
+	next, ok := mergeRules(current, patch)
+	if !ok {
+		writeError(w, http.StatusBadRequest, reasonInvalidRequest)
+		return
+	}
+	if !next.equal(current) {
+		row, err = q.UpdateRules(r.Context(), db.UpdateRulesParams{
+			AgentID: agent.ID, PerPurchaseMicro: next.perPurchase, DailyMicro: next.daily, AnySeller: next.anySeller, BlockedCategories: orEmpty(next.blocked),
+		})
+		if err == nil && !slices.Equal(next.sellers, current.sellers) {
+			err = q.DeleteAllowedSellers(r.Context(), agent.ID)
+			for _, host := range next.sellers {
+				if err != nil {
+					break
+				}
+				err = q.AddAllowedSeller(r.Context(), db.AddAllowedSellerParams{AgentID: agent.ID, Host: host})
+			}
+		}
+	}
+	if err == nil && in.Frozen != nil {
+		status := agents.StatusActive
+		if *in.Frozen {
+			status = agents.StatusFrozen
+		}
+		agent, err = q.SetAgentStatus(r.Context(), db.SetAgentStatusParams{ID: agent.ID, Status: status})
+	}
+	if err != nil {
+		writeInternal(w, r, "update agent: write", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, agentBody(agent, next, row.Version))
+}
+
+// CloseAgent closes an agent: its key stops working, and the row, rules and wallet key stay. Closing twice changes nothing.
+func (s *server) CloseAgent(w http.ResponseWriter, r *http.Request, id Id, _ CloseAgentParams) {
+	owner, _ := ownerFrom(r.Context())
+	q := s.q(r)
+	agent, err := q.LockAgentForOwner(r.Context(), db.LockAgentForOwnerParams{ID: id, OwnerID: owner})
+	if !agentFound(w, r, err) {
+		return
+	}
+	if agent.Status != agents.StatusClosed {
+		agent, err = q.SetAgentStatus(r.Context(), db.SetAgentStatusParams{ID: agent.ID, Status: agents.StatusClosed})
+		if err != nil {
+			writeInternal(w, r, "close agent", err)
+			return
+		}
+	}
+	body, err := loadAgent(r, q, agent)
+	if err != nil {
+		writeInternal(w, r, "close agent: read", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, body)
+}
+
+// RotateAgentKey replaces the agent's key at once and returns the new one once.
+func (s *server) RotateAgentKey(w http.ResponseWriter, r *http.Request, id Id, _ RotateAgentKeyParams) {
+	owner, _ := ownerFrom(r.Context())
+	q := s.q(r)
+	agent, err := q.LockAgentForOwner(r.Context(), db.LockAgentForOwnerParams{ID: id, OwnerID: owner})
+	if !agentFound(w, r, err) {
+		return
+	}
+	if agent.Status == agents.StatusClosed {
+		writeError(w, http.StatusConflict, reasonAgentClosed)
+		return
+	}
+	key, err := agents.NewKey()
+	if err == nil {
+		agent, err = q.SetAgentKey(r.Context(), db.SetAgentKeyParams{ID: agent.ID, KeyHash: key.Hash, KeyPrefix: key.Prefix})
+	}
+	var body Agent
+	if err == nil {
+		body, err = loadAgent(r, q, agent)
+	}
+	if err != nil {
+		writeInternal(w, r, "rotate agent key", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, agentWithKey{body, key.Plain})
+}
+
+// agentFound answers 404 or 500 for a failed agent lookup and reports whether the handler may go on.
+func agentFound(w http.ResponseWriter, r *http.Request, err error) bool {
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, pgx.ErrNoRows):
+		writeError(w, http.StatusNotFound, reasonNotFound)
+	default:
+		writeInternal(w, r, "find agent", err)
+	}
+	return false
+}
+
+// mergeRules applies a patch to the current rules. It reports false when a value is invalid.
+func mergeRules(cur ruleValues, p *RulesPatch) (ruleValues, bool) {
+	if p == nil {
+		return cur, true
+	}
+	var err error
+	if p.PerPurchase != nil {
+		if cur.perPurchase, err = money.Parse(*p.PerPurchase); err != nil {
+			return cur, false
+		}
+	}
+	if p.Daily != nil {
+		if cur.daily, err = money.Parse(*p.Daily); err != nil {
+			return cur, false
+		}
+	}
+	if p.AnySeller != nil {
+		cur.anySeller = *p.AnySeller
+	}
+	ok := true
+	if p.BlockedCategories != nil {
+		cur.blocked, ok = normalizeAll(*p.BlockedCategories, agents.NormalizeCategory)
+	}
+	if ok && p.AllowedSellers != nil {
+		cur.sellers, ok = normalizeAll(*p.AllowedSellers, agents.NormalizeHost)
+	}
+	return cur, ok
+}
+
+func (a ruleValues) equal(b ruleValues) bool {
+	return a.perPurchase == b.perPurchase && a.daily == b.daily && a.anySeller == b.anySeller &&
+		slices.Equal(a.blocked, b.blocked) && slices.Equal(a.sellers, b.sellers)
+}
+
+func deref(s *[]string) []string {
+	if s == nil {
+		return nil
+	}
+	return *s
+}
+
+func orEmpty(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
+}

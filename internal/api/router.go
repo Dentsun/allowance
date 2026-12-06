@@ -6,17 +6,24 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/Dentsun/allowance/internal/clock"
 	"github.com/Dentsun/allowance/internal/owners"
+	"github.com/Dentsun/allowance/internal/wallet"
 )
 
 const maxBodyBytes = 1 << 20
 
-// Deps is what the router needs. Pool and Tokens may be nil in tests that never reach them.
+// Deps is what the router needs. Pool, Tokens, Replies and Wallets may be nil in tests that never reach them;
+// a nil Clock means the system clock.
 type Deps struct {
 	Ready          Pinger
 	Pool           *pgxpool.Pool
 	Tokens         *owners.Tokens
 	FingerprintKey []byte
+	// Replies seals stored idempotency replies, which can hold a key shown once. Wallets seals wallet private keys.
+	Replies wallet.Keystore
+	Wallets wallet.Keystore
+	Clock   clock.Clock
 }
 
 // NewRouter returns the gateway's routes: /healthz and /readyz, and the /v1 API behind its middlewares.
@@ -29,11 +36,14 @@ func NewRouter(d Deps) http.Handler {
 	r.Get("/healthz", healthz)
 	r.Get("/readyz", readyz(d.Ready))
 
-	srv := &server{pool: d.Pool, tokens: d.Tokens}
+	if d.Clock == nil {
+		d.Clock = clock.System{}
+	}
+	srv := &server{pool: d.Pool, tokens: d.Tokens, wallets: d.Wallets, clock: d.Clock}
 	// A group, not ChiServerOptions.Middlewares: the generated wrapper binds parameters before those run,
 	// so a missing header would answer 400 where an unauthenticated caller must get 401.
 	r.Group(func(v1 chi.Router) {
-		v1.Use(limitBody, guard(d.Tokens), scope(d.Pool), idempotency(d.Pool, d.FingerprintKey))
+		v1.Use(noStore, limitBody, guard(d.Tokens), scope(d.Pool), idempotency(d.Pool, d.FingerprintKey, d.Replies))
 		HandlerWithOptions(srv, ChiServerOptions{
 			BaseRouter: v1,
 			ErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, _ error) {
@@ -42,6 +52,14 @@ func NewRouter(d Deps) http.Handler {
 		})
 	})
 	return r
+}
+
+// noStore keeps proxies from caching /v1 replies, some of which carry a live agent key.
+func noStore(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		next.ServeHTTP(w, r)
+	})
 }
 
 func limitBody(next http.Handler) http.Handler {

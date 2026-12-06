@@ -112,80 +112,132 @@ paths:
     post:
       operationId: createAgent
       summary: Create an agent
-      description: Not built yet.
+      description: Creates the agent, its rules and a new wallet. The reply carries the agent key once; it is never shown again.
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentCreate'
       responses:
+        '201':
+          description: The agent, with its key.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentWithKey'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
-        '501':
-          $ref: '#/components/responses/NotImplemented'
+        '409':
+          $ref: '#/components/responses/IdempotencyConflict'
+        '413':
+          $ref: '#/components/responses/RequestTooLarge'
     get:
       operationId: listAgents
       summary: List the owner's agents
-      description: Not built yet.
       responses:
+        '200':
+          description: The owner's agents, oldest first.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Agent'
         '401':
           $ref: '#/components/responses/Unauthorized'
-        '501':
-          $ref: '#/components/responses/NotImplemented'
   /v1/agents/{id}:
     get:
       operationId: getAgent
       summary: Read one agent
-      description: Not built yet.
       parameters:
         - $ref: '#/components/parameters/Id'
       responses:
+        '200':
+          description: The agent.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Agent'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
-        '501':
-          $ref: '#/components/responses/NotImplemented'
     patch:
       operationId: updateAgent
-      summary: Change one agent
-      description: Not built yet.
+      summary: Change one agent's rules or freeze it
+      description: Rules are merged field by field; allowed_sellers replaces the whole list. The rules version rises when any rule changes.
       parameters:
         - $ref: '#/components/parameters/Id'
         - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentUpdate'
       responses:
+        '200':
+          description: The agent after the change.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Agent'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
-        '501':
-          $ref: '#/components/responses/NotImplemented'
+        '409':
+          $ref: '#/components/responses/ConflictAgentOrKey'
+        '413':
+          $ref: '#/components/responses/RequestTooLarge'
     delete:
       operationId: closeAgent
       summary: Close one agent
-      description: Not built yet.
+      description: Marks the agent closed and stops its key. The row, the rules and the wallet key stay. Closing a closed agent changes nothing.
       parameters:
         - $ref: '#/components/parameters/Id'
         - $ref: '#/components/parameters/IdempotencyKey'
       responses:
+        '200':
+          description: The closed agent.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Agent'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
-        '501':
-          $ref: '#/components/responses/NotImplemented'
+        '409':
+          $ref: '#/components/responses/IdempotencyConflict'
   /v1/agents/{id}/key:
     post:
       operationId: rotateAgentKey
       summary: Rotate one agent's key
-      description: Not built yet.
+      description: Replaces the key at once; the old one stops working. The new key is shown once.
       parameters:
         - $ref: '#/components/parameters/Id'
         - $ref: '#/components/parameters/IdempotencyKey'
       responses:
+        '200':
+          description: The agent, with its new key.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentWithKey'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
-        '501':
-          $ref: '#/components/responses/NotImplemented'
+        '409':
+          $ref: '#/components/responses/ConflictAgentOrKey'
   /v1/agents/{id}/purchases:
     get:
       operationId: listAgentPurchases
@@ -285,6 +337,127 @@ components:
         expires_at:
           type: string
           format: date-time
+    Rules:
+      type: object
+      required: [per_purchase, daily, any_seller, blocked_categories, allowed_sellers, version]
+      properties:
+        per_purchase:
+          type: string
+          description: Cap on one purchase in USD or USDC, a decimal string with at least 2 decimals.
+        daily:
+          type: string
+          description: Cap on one UTC day's spending, both funding sources together.
+        any_seller:
+          type: boolean
+          description: When true the allowed_sellers list is not checked.
+        blocked_categories:
+          type: array
+          items:
+            type: string
+        allowed_sellers:
+          type: array
+          description: Seller host names, lower case, no port. Every port of a host is the same seller.
+          items:
+            type: string
+        version:
+          type: integer
+          format: int64
+    RulesInput:
+      type: object
+      required: [per_purchase, daily]
+      properties:
+        per_purchase:
+          type: string
+        daily:
+          type: string
+        any_seller:
+          type: boolean
+        blocked_categories:
+          type: array
+          maxItems: 100
+          items:
+            type: string
+        allowed_sellers:
+          type: array
+          maxItems: 100
+          items:
+            type: string
+    RulesPatch:
+      type: object
+      properties:
+        per_purchase:
+          type: string
+        daily:
+          type: string
+        any_seller:
+          type: boolean
+        blocked_categories:
+          type: array
+          maxItems: 100
+          items:
+            type: string
+        allowed_sellers:
+          type: array
+          maxItems: 100
+          items:
+            type: string
+    AgentCreate:
+      type: object
+      required: [name, rules]
+      properties:
+        name:
+          type: string
+          description: 1 to 100 characters.
+        rules:
+          $ref: '#/components/schemas/RulesInput'
+        expires_at:
+          type: string
+          format: date-time
+          description: Optional, and in the future.
+    AgentUpdate:
+      type: object
+      description: At least one field.
+      properties:
+        rules:
+          $ref: '#/components/schemas/RulesPatch'
+        frozen:
+          type: boolean
+    Agent:
+      type: object
+      required: [id, name, status, wallet_address, key_prefix, rules, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        status:
+          type: string
+          enum: [active, frozen, closed]
+        wallet_address:
+          type: string
+          description: The agent's own wallet, 0x plus 40 hex digits, EIP-55 checksummed.
+        key_prefix:
+          type: string
+          description: The first 8 characters of the current key, to tell keys apart.
+        rules:
+          $ref: '#/components/schemas/Rules'
+        expires_at:
+          type: string
+          format: date-time
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+    AgentWithKey:
+      allOf:
+        - $ref: '#/components/schemas/Agent'
+        - type: object
+          required: [key]
+          properties:
+            key:
+              type: string
+              description: The agent key (alw_ plus 43 characters). Shown only in this reply.
     Error:
       type: object
       required: [reason, message]
@@ -293,7 +466,7 @@ components:
           type: string
           description: >
             One of invalid_request, unauthorized, invalid_credentials, not_found, method_not_allowed,
-            email_taken, idempotency_conflict, request_too_large, not_implemented, internal_error.
+            email_taken, agent_closed, idempotency_conflict, request_too_large, not_implemented, internal_error.
         message:
           type: string
   responses:
@@ -333,6 +506,12 @@ components:
             $ref: '#/components/schemas/Error'
     NotImplemented:
       description: Not built yet (reason not_implemented).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ConflictAgentOrKey:
+      description: The agent is closed (reason agent_closed) or the Idempotency-Key was used for a different request (reason idempotency_conflict).
       content:
         application/json:
           schema:
