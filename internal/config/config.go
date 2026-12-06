@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -48,7 +49,12 @@ type Config struct {
 	IssuerDrizzleURL string
 	// IssuerCheckInterval is how often every active issuer connection is checked with a fresh token.
 	IssuerCheckInterval time.Duration
+	// PaymentProviders maps a shop's payment provider name to the base URL a card is sent to, without a trailing slash.
+	// A card goes nowhere else (P5): a provider the shop names that is not here is refused.
+	PaymentProviders map[string]string
 }
+
+var providerName = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 
 // Load reads ALLOWANCE_DATABASE_URL, ALLOWANCE_HTTP_HOST and ALLOWANCE_HTTP_PORT; empty or unset means the default.
 // ALLOWANCE_JWT_KEY and ALLOWANCE_MASTER_KEY have no default and must hold at least 32 bytes.
@@ -57,7 +63,8 @@ type Config struct {
 // ALLOWANCE_ENV is "local" or "production" (default). ALLOWANCE_SELLER_HTTP_HOSTS (default empty) is a comma list of
 // seller host names that may use plain http, and Load refuses to start with it set unless ALLOWANCE_ENV is "local".
 // ALLOWANCE_ISSUER_DRIZZLE_URL (default none) is Drizzle's base URL and ALLOWANCE_ISSUER_CHECK_SECONDS (default 300)
-// the pause between checks of the issuer connections.
+// the pause between checks of the issuer connections. ALLOWANCE_PAYMENT_PROVIDERS (default none) is a comma list of
+// name=url pairs, each URL checked as the issuer URL is.
 func Load() (Config, error) {
 	cfg := Config{
 		DatabaseURL: env("ALLOWANCE_DATABASE_URL", "postgres://allowance:allowance@localhost:5433/allowance?sslmode=disable"),
@@ -110,7 +117,10 @@ func Load() (Config, error) {
 	if len(cfg.SellerHTTPHosts) > 0 && cfg.Env != "local" {
 		return Config{}, errors.New("config: ALLOWANCE_SELLER_HTTP_HOSTS is honoured only when ALLOWANCE_ENV is local")
 	}
-	if cfg.IssuerDrizzleURL, err = issuerURL(os.Getenv("ALLOWANCE_ISSUER_DRIZZLE_URL"), cfg.Env == "local"); err != nil {
+	if cfg.IssuerDrizzleURL, err = baseURL("ALLOWANCE_ISSUER_DRIZZLE_URL", os.Getenv("ALLOWANCE_ISSUER_DRIZZLE_URL"), cfg.Env == "local"); err != nil {
+		return Config{}, err
+	}
+	if cfg.PaymentProviders, err = paymentProviders(os.Getenv("ALLOWANCE_PAYMENT_PROVIDERS"), cfg.Env == "local"); err != nil {
 		return Config{}, err
 	}
 	secs, err := strconv.Atoi(env("ALLOWANCE_ISSUER_CHECK_SECONDS", "300"))
@@ -121,18 +131,46 @@ func Load() (Config, error) {
 	return cfg, nil
 }
 
-// issuerURL checks ALLOWANCE_ISSUER_DRIZZLE_URL: an https URL (http too in a local environment) with a host and no
+// baseURL checks the base URL in the variable name: an https URL (http too in a local environment) with a host and no
 // credentials, query or fragment. The value is never echoed, because a mistaken one may hold a password.
-func issuerURL(raw string, local bool) (string, error) {
+func baseURL(name, raw string, local bool) (string, error) {
 	if raw == "" {
 		return "", nil
 	}
 	u, err := url.Parse(raw)
 	httpOK := u != nil && (u.Scheme == "https" || (local && u.Scheme == "http"))
 	if err != nil || !httpOK || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.Contains(raw, "#") {
-		return "", errors.New("config: ALLOWANCE_ISSUER_DRIZZLE_URL must be an https URL (http only when ALLOWANCE_ENV is local) with no credentials, query or fragment")
+		return "", fmt.Errorf("config: %s must be an https URL (http only when ALLOWANCE_ENV is local) with no credentials, query or fragment", name)
 	}
 	return strings.TrimRight(raw, "/"), nil
+}
+
+// paymentProviders parses ALLOWANCE_PAYMENT_PROVIDERS: name=url pairs, a name being a shop's provider name. Unset means
+// none, so no card is sent anywhere.
+func paymentProviders(raw string, local bool) (map[string]string, error) {
+	const name = "ALLOWANCE_PAYMENT_PROVIDERS"
+	out := map[string]string{}
+	if raw == "" {
+		return out, nil
+	}
+	for item := range strings.SplitSeq(raw, ",") {
+		provider, rawURL, _ := strings.Cut(item, "=")
+		if !providerName.MatchString(provider) {
+			return nil, fmt.Errorf("config: %s must be a comma list of name=url, each name 1 to 32 of a-z, 0-9 and -", name)
+		}
+		if _, dup := out[provider]; dup {
+			return nil, fmt.Errorf("config: %s names the provider %s twice", name, provider)
+		}
+		u, err := baseURL(name, rawURL, local)
+		if err != nil {
+			return nil, err
+		}
+		if u == "" {
+			return nil, fmt.Errorf("config: %s gives the provider %s no URL", name, provider)
+		}
+		out[provider] = u
+	}
+	return out, nil
 }
 
 // String redacts the database URL so formatting a Config never leaks the password.

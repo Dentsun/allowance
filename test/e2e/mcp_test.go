@@ -23,6 +23,12 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(r)
 }
 
+// connectMCP opens an MCP session on the running gateway with the agent key.
+func connectMCP(key string) (*sdk.ClientSession, error) {
+	transport := &sdk.StreamableClientTransport{Endpoint: baseURL() + "/mcp", HTTPClient: &http.Client{Transport: bearer{key}, Timeout: 30 * time.Second}, DisableStandaloneSSE: true}
+	return sdk.NewClient(&sdk.Implementation{Name: "e2e", Version: "v0"}, nil).Connect(context.Background(), transport, nil)
+}
+
 func TestMCP_AgentKeyListsToolsAndReadsItsBudget(t *testing.T) {
 	email := fmt.Sprintf("e2e-mcp-%d@example.com", time.Now().UnixNano())
 	creds := map[string]string{"email": email, "password": "an e2e test password"} //nolint:gosec // test value
@@ -41,18 +47,12 @@ func TestMCP_AgentKeyListsToolsAndReadsItsBudget(t *testing.T) {
 		t.Fatalf("create agent = %d %s", status, body)
 	}
 
-	mcpURL := baseURL() + "/mcp"
-	connect := func(key string) (*sdk.ClientSession, error) {
-		transport := &sdk.StreamableClientTransport{Endpoint: mcpURL, HTTPClient: &http.Client{Transport: bearer{key}, Timeout: 30 * time.Second}, DisableStandaloneSSE: true}
-		return sdk.NewClient(&sdk.Implementation{Name: "e2e", Version: "v0"}, nil).Connect(context.Background(), transport, nil)
-	}
-
-	if s, err := connect("alw_" + strings.Repeat("0", 43)); err == nil {
+	if s, err := connectMCP("alw_" + strings.Repeat("0", 43)); err == nil {
 		_ = s.Close()
 		t.Fatal("a made-up key connected")
 	}
 
-	s, err := connect(agent.Key)
+	s, err := connectMCP(agent.Key)
 	if err != nil {
 		t.Fatalf("connect with the agent key: %v", err)
 	}
@@ -66,7 +66,7 @@ func TestMCP_AgentKeyListsToolsAndReadsItsBudget(t *testing.T) {
 		names = append(names, tool.Name)
 	}
 	slices.Sort(names)
-	if !slices.Equal(names, []string{"get_budget", "list_purchases", "pay_x402"}) {
+	if !slices.Equal(names, []string{"get_budget", "list_purchases", "pay_checkout", "pay_x402"}) {
 		t.Fatalf("tools = %v", names)
 	}
 

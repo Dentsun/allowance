@@ -46,6 +46,8 @@ services:
   gateway:
     environment:
       ALLOWANCE_SELLER_HTTP_HOSTS: seller,shop
+      # Shop3's mock provider, by the name its sessions give (P5). Plain http works only because ALLOWANCE_ENV is local.
+      ALLOWANCE_PAYMENT_PROVIDERS: mock=http://shop:8082/mock-acquirer
 
 volumes:
   shop-pgdata:

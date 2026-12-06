@@ -59,7 +59,8 @@ func (p *paidReply) detail(by string) ([]byte, error) {
 // transition is one compare-and-set status change, with the reservation settled in the same transaction.
 type transition struct {
 	from, to, reason, ref string
-	commit                bool // commit the reservation (the money moved) rather than release it
+	order                 string // the shop's order ID, for a card checkout
+	commit                bool   // commit the reservation (the money moved) rather than release it
 	raw                   []byte
 }
 
@@ -79,7 +80,7 @@ func (s *Service) transition(ctx context.Context, id uuid.UUID, t transition) er
 	defer func() { _ = tx.Rollback(ctx) }()
 	q := db.New(tx)
 	n, err := q.FinishPurchase(ctx, db.FinishPurchaseParams{
-		ID: id, OldStatus: t.from, NewStatus: t.to, Reason: t.reason, PaymentRef: t.ref, Raw: t.raw, UpdatedAt: s.clock.Now(),
+		ID: id, OldStatus: t.from, NewStatus: t.to, Reason: t.reason, PaymentRef: t.ref, OrderID: t.order, Raw: t.raw, UpdatedAt: s.clock.Now(),
 	})
 	if err != nil || n == 0 {
 		return err
