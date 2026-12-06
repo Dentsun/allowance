@@ -100,8 +100,12 @@ func run() error {
 		return db.New(pool).GetWalletKey(ctx, ref)
 	})
 	chain := wallet.NewChain(eth, cfg.ChainID, cfg.TokenAddress, clock.System{}, signer)
+
+	// The Drizzle client only verifies a connection until its agent calls arrive (task A4.5), so no issuer is offered for
+	// connecting agents yet: those routes answer 404, the loop has nothing to do, and no agent has a card to pay with.
+	agentLinks := links.New(pool, clock.System{}, map[string]issuer.Issuer{}, issuerSecrets, issuerCards)
 	pay := purchases.NewService(pool, clock.System{}, budget.NewService(pool, clock.System{}, chain), chain, signedPayments,
-		purchases.Settings{ChainID: cfg.ChainID, Token: cfg.TokenAddress, HTTPHosts: cfg.SellerHTTPHosts})
+		purchases.Settings{ChainID: cfg.ChainID, Token: cfg.TokenAddress, HTTPHosts: cfg.SellerHTTPHosts, PaymentProviders: cfg.PaymentProviders, Cards: agentLinks})
 
 	// Without ALLOWANCE_ISSUER_DRIZZLE_URL linking answers 404 and no check runs; a connection saved earlier stays readable and removable.
 	var issuers map[string]api.IssuerTarget
@@ -111,10 +115,6 @@ func run() error {
 		issuers = map[string]api.IssuerTarget{issuer.Drizzle: {Verifier: client, BaseURL: cfg.IssuerDrizzleURL}}
 		verifiers[issuer.Drizzle] = client
 	}
-
-	// The Drizzle client only verifies a connection until its agent calls arrive (task A4.5), so no issuer is offered for
-	// connecting agents yet: those routes answer 404 and the loop has nothing to do.
-	agentLinks := links.New(pool, clock.System{}, map[string]issuer.Issuer{}, issuerSecrets, issuerCards)
 
 	router := api.NewRouter(api.Deps{Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: api.DeriveFingerprintKey(cfg.JWTKey), Replies: replies, Wallets: wallets,
 		Issuers: issuers, IssuerSecrets: issuerSecrets, Links: agentLinks,
