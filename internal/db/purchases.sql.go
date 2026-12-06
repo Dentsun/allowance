@@ -14,14 +14,15 @@ import (
 
 const finishPurchase = `-- name: FinishPurchase :execrows
 update purchases set status = $1, reason = $2, payment_ref = $3,
-  raw = raw || $4::jsonb, updated_at = $5
-where id = $6 and status = $7
+  order_id = $4, raw = raw || $5::jsonb, updated_at = $6
+where id = $7 and status = $8
 `
 
 type FinishPurchaseParams struct {
 	NewStatus  string
 	Reason     string
 	PaymentRef string
+	OrderID    string
 	Raw        []byte
 	UpdatedAt  time.Time
 	ID         uuid.UUID
@@ -33,6 +34,7 @@ func (q *Queries) FinishPurchase(ctx context.Context, arg FinishPurchaseParams) 
 		arg.NewStatus,
 		arg.Reason,
 		arg.PaymentRef,
+		arg.OrderID,
 		arg.Raw,
 		arg.UpdatedAt,
 		arg.ID,
@@ -86,7 +88,8 @@ type GetPurchaseRow struct {
 	UpdatedAt   time.Time
 }
 
-// Reads never select signed_payment: the sealed payment is written once and nothing here needs it back.
+// Reads never select signed_payment, except GetPurchaseSignedPayment: only the checkout reconciler reads the sealed
+// payment token back, to replay the complete call it was sent with.
 func (q *Queries) GetPurchase(ctx context.Context, id uuid.UUID) (GetPurchaseRow, error) {
 	row := q.db.QueryRow(ctx, getPurchase, id)
 	var i GetPurchaseRow
@@ -223,6 +226,17 @@ func (q *Queries) GetPurchaseForOwner(ctx context.Context, arg GetPurchaseForOwn
 	return i, err
 }
 
+const getPurchaseSignedPayment = `-- name: GetPurchaseSignedPayment :one
+select signed_payment from purchases where id = $1
+`
+
+func (q *Queries) GetPurchaseSignedPayment(ctx context.Context, id uuid.UUID) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getPurchaseSignedPayment, id)
+	var signed_payment []byte
+	err := row.Scan(&signed_payment)
+	return signed_payment, err
+}
+
 const getWalletKey = `-- name: GetWalletKey :one
 select key_enc from wallet_keys where ref = $1
 `
@@ -236,7 +250,7 @@ func (q *Queries) GetWalletKey(ctx context.Context, ref string) ([]byte, error) 
 
 const listDuePurchases = `-- name: ListDuePurchases :many
 select id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, raw, created_at, updated_at
-from purchases where rail = 'x402' and status in ('reserved', 'paying') and updated_at < $1
+from purchases where status in ('reserved', 'paying') and updated_at < $1
 order by updated_at, id limit 100
 `
 

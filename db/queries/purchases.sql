@@ -1,4 +1,5 @@
--- Reads never select signed_payment: the sealed payment is written once and nothing here needs it back.
+-- Reads never select signed_payment, except GetPurchaseSignedPayment: only the checkout reconciler reads the sealed
+-- payment token back, to replay the complete call it was sent with.
 
 -- name: GetPurchase :one
 select id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, raw, created_at, updated_at
@@ -10,7 +11,7 @@ from purchases where agent_id = $1 and dedupe_key = $2;
 
 -- name: ListDuePurchases :many
 select id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, raw, created_at, updated_at
-from purchases where rail = 'x402' and status in ('reserved', 'paying') and updated_at < $1
+from purchases where status in ('reserved', 'paying') and updated_at < $1
 order by updated_at, id limit 100;
 
 -- name: ListPurchasesForAgent :many
@@ -30,8 +31,11 @@ where id = sqlc.arg(id) and status = 'reserved';
 
 -- name: FinishPurchase :execrows
 update purchases set status = sqlc.arg(new_status), reason = sqlc.arg(reason), payment_ref = sqlc.arg(payment_ref),
-  raw = raw || sqlc.arg(raw)::jsonb, updated_at = sqlc.arg(updated_at)
+  order_id = sqlc.arg(order_id), raw = raw || sqlc.arg(raw)::jsonb, updated_at = sqlc.arg(updated_at)
 where id = sqlc.arg(id) and status = sqlc.arg(old_status);
+
+-- name: GetPurchaseSignedPayment :one
+select signed_payment from purchases where id = $1;
 
 -- name: GetAllowedSellerPayee :one
 select payee_address from allowed_sellers where agent_id = $1 and host = $2;
