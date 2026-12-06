@@ -37,6 +37,7 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 - 0035 Onboarding sends a body that cannot change, the real rules follow, and the gateway acts before the issuer
 - 0036 Card checkout: one open purchase per session, tied to it by the purchase key (amends 0029 for an unclear complete)
 - 0037 The Drizzle adapter, a Drizzle-shaped fake server for the gateway check, and three issuer-suite adjustments
+- 0038 make smoke runs Drizzle and Pour as its own Compose project, joined by one network (amends 0031)
 
 ## Adding one
 
