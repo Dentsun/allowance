@@ -157,6 +157,18 @@ func (f *Fake) SetOutcome(issuerAgentID string, o Outcome) {
 	}
 }
 
+// AgentID returns the issuer's ID for the agent made from externalRef in c's account, or "" when there is none.
+func (f *Fake) AgentID(c issuer.Connection, externalRef string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if cl := f.clients[c.ClientID]; cl != nil {
+		if a := f.refs[cl.account+"/"+externalRef]; a != nil {
+			return a.id
+		}
+	}
+	return ""
+}
+
 // Limits returns what SyncRules last stored for the agent.
 func (f *Fake) Limits(issuerAgentID string) Limits {
 	f.mu.Lock()

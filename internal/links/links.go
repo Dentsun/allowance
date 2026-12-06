@@ -1,0 +1,323 @@
+// Package links connects an agent to an owner's card issuer and keeps the two in step: it onboards the agent, seals
+// its card, sends the rules and the freeze state the issuer enforces, and walks a disconnecting agent from closing to
+// closed. The gateway's own rules stay authoritative (ADR 0015): a failure here can only make a card payment wait.
+package links
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Dentsun/allowance/internal/agents"
+	"github.com/Dentsun/allowance/internal/clock"
+	"github.com/Dentsun/allowance/internal/connections"
+	"github.com/Dentsun/allowance/internal/db"
+	"github.com/Dentsun/allowance/internal/issuer"
+	"github.com/Dentsun/allowance/internal/wallet"
+)
+
+// callTimeout bounds one issuer call made on behalf of one agent.
+const callTimeout = 10 * time.Second
+
+// Link statuses.
+const (
+	StatusActive  = "active"
+	StatusClosing = "closing"
+	StatusClosed  = "closed"
+)
+
+// ErrAlreadyLinked is an agent that has a link already. An agent is connected once, so a closed link stays closed:
+// the issuer would answer a second onboarding of the same agent ID with the closed agent.
+var ErrAlreadyLinked = errors.New("links: the agent already has a link")
+
+// ErrNotOffered is a connection whose issuer this gateway has no client for.
+var ErrNotOffered = errors.New("links: the issuer is not offered")
+
+// openingLimitMicros is the smallest cap and daily limit the issuer accepts (1 cent). Onboarding sends it instead of
+// the agent's rules, so the body for one agent can never differ between a first attempt whose reply was lost and its
+// retry, whatever the owner changed in between; the real rules follow in SyncRules.
+const openingLimitMicros = 1
+
+// Service connects agents to issuers. Issuers maps an issuer name to its client.
+type Service struct {
+	pool    *pgxpool.Pool
+	clock   clock.Clock
+	issuers map[string]issuer.Issuer
+	secrets wallet.Keystore // the keystore the connections package opens client secrets with
+	cards   wallet.Keystore
+}
+
+// New returns a Service. secrets opens the sealed client secrets, and cards seals the card numbers.
+func New(pool *pgxpool.Pool, clk clock.Clock, issuers map[string]issuer.Issuer, secrets, cards wallet.Keystore) *Service {
+	return &Service{pool: pool, clock: clk, issuers: issuers, secrets: secrets, cards: cards}
+}
+
+// Offers reports whether the issuer called name can be used to connect agents.
+func (s *Service) Offers(name string) bool {
+	_, ok := s.issuers[name]
+	return ok
+}
+
+// CardAAD is what a card number is sealed against: the agent, so a number copied to another agent's row does not open.
+func CardAAD(agent uuid.UUID) []byte { return []byte("card\n" + agent.String()) }
+
+// OpenCard returns the agent's card number. Nothing in a reply, a log line or an activity row may carry it.
+func (s *Service) OpenCard(link db.AgentIssuerLink) (string, error) {
+	n, err := s.cards.Open(link.CardEnc, CardAAD(link.AgentID))
+	return string(n), err
+}
+
+// Session is one issuer and one connection, ready for calls.
+type Session struct {
+	Issuer issuer.Issuer
+	Conn   issuer.Connection
+}
+
+// Dial opens the connection's secret and finds its issuer's client.
+func (s *Service) Dial(row db.IssuerConnection) (Session, error) {
+	iss, ok := s.issuers[row.Issuer]
+	if !ok {
+		return Session{}, ErrNotOffered
+	}
+	conn, err := connections.Open(s.secrets, row)
+	if err != nil {
+		return Session{}, err
+	}
+	return Session{Issuer: iss, Conn: conn}, nil
+}
+
+// Onboard connects the agent: the link row first, then the issuer's agent, its card and the rules. It runs in the
+// caller's transaction, which must hold the agent's row lock and the connection row for share. The body sent to the
+// issuer depends only on what cannot change (agent ID, name, expiry and the opening allocation of this request), so a
+// repeat after a lost reply meets the agent it made and gets its card from ReplaceCard. If this fails after the issuer
+// has made the agent, the caller rolls back and the repeat repairs it.
+//
+// shortcut: a gateway that dies after the issuer made the agent and before this transaction commits leaves an issuer
+// agent with its opening allocation and no link until the owner repeats the request. A committed intent row and a
+// recovery pass would close it; do that when owners connect without watching the reply.
+func (s *Service) Onboard(ctx context.Context, q *db.Queries, agent db.Agent, rules db.Rule, row db.IssuerConnection, openingMicros int64) (db.AgentIssuerLink, issuer.AllocationStatus, error) {
+	sess, err := s.Dial(row)
+	if err != nil {
+		return db.AgentIssuerLink{}, "", err
+	}
+	_, err = q.InsertAgentIssuerLink(ctx, db.InsertAgentIssuerLinkParams{AgentID: agent.ID, ConnectionID: row.ID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return db.AgentIssuerLink{}, "", ErrAlreadyLinked
+	}
+	if err != nil {
+		return db.AgentIssuerLink{}, "", err
+	}
+
+	callCtx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	created, err := sess.Issuer.Onboard(callCtx, sess.Conn, issuer.AgentSpec{
+		ID: agent.ID.String(), Name: agent.Name, OpeningAllocationMicros: openingMicros,
+		Rules: issuer.Rules{PerPurchaseCapMicros: openingLimitMicros, DailyLimitMicros: openingLimitMicros, ExpiresAt: agent.ExpiresAt},
+	})
+	if err != nil {
+		return db.AgentIssuerLink{}, "", err
+	}
+	card := created.Card
+	if card == nil { // the reply was lost: the number is shown only once, so ask for a new card
+		c, err := sess.Issuer.ReplaceCard(callCtx, sess.Conn, created.ID)
+		if err != nil {
+			return db.AgentIssuerLink{}, "", err
+		}
+		card = &c
+	}
+	sealed, err := s.cards.Seal([]byte(card.Number), CardAAD(agent.ID))
+	if err != nil {
+		return db.AgentIssuerLink{}, "", fmt.Errorf("links: seal the card: %w", err)
+	}
+	now := s.clock.Now()
+	link, err := q.FinishOnboarding(ctx, db.FinishOnboardingParams{
+		AgentID: agent.ID, IssuerAgentID: created.ID, CardEnc: sealed, CardLast4: card.Last4, CardExpiry: card.Expiry, OnboardedAt: &now,
+	})
+	if err != nil {
+		return db.AgentIssuerLink{}, "", err
+	}
+	if err := syncLink(ctx, q, sess, link, agent, rules); err != nil {
+		// Not fatal: the link is saved unsynced, card payments wait, and the loop sends the rules.
+		slog.WarnContext(ctx, "links: the rules did not reach the issuer after onboarding", "agent", agent.ID, "error", err)
+	} else if link, err = q.GetAgentIssuerLink(ctx, agent.ID); err != nil {
+		return db.AgentIssuerLink{}, "", err
+	}
+	return link, created.Allocation, nil
+}
+
+// ReplaceCard asks the issuer for a new card and keeps its number sealed. It takes no key, because a repeat would
+// issue another card; the caller's idempotency key makes the request run once.
+func (s *Service) ReplaceCard(ctx context.Context, q *db.Queries, link db.AgentIssuerLink, row db.IssuerConnection) (db.AgentIssuerLink, error) {
+	sess, err := s.Dial(row)
+	if err != nil {
+		return db.AgentIssuerLink{}, err
+	}
+	callCtx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	card, err := sess.Issuer.ReplaceCard(callCtx, sess.Conn, link.IssuerAgentID)
+	if err != nil {
+		return db.AgentIssuerLink{}, err
+	}
+	sealed, err := s.cards.Seal([]byte(card.Number), CardAAD(link.AgentID))
+	if err != nil {
+		return db.AgentIssuerLink{}, fmt.Errorf("links: seal the card: %w", err)
+	}
+	return q.SetLinkCard(ctx, db.SetLinkCardParams{AgentID: link.AgentID, CardEnc: sealed, CardLast4: card.Last4, CardExpiry: card.Expiry})
+}
+
+// Move allocates money to the agent, or returns it to the owner's main balance when allocate is false. key is the
+// request's Idempotency-Key, which the issuer uses to make a repeat move nothing.
+func (s *Service) Move(ctx context.Context, row db.IssuerConnection, link db.AgentIssuerLink, micros int64, key string, allocate bool) error {
+	sess, err := s.Dial(row)
+	if err != nil {
+		return err
+	}
+	callCtx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	if allocate {
+		return sess.Issuer.Allocate(callCtx, sess.Conn, link.IssuerAgentID, micros, key)
+	}
+	return sess.Issuer.Return(callCtx, sess.Conn, link.IssuerAgentID, micros, key)
+}
+
+// Synced reports whether the issuer holds the rules version and the freeze state the gateway holds now.
+func Synced(link db.AgentIssuerLink, agent db.Agent, rules db.Rule) bool {
+	return link.RulesSyncedVersion == rules.Version && link.IssuerFrozen == (agent.Status == agents.StatusFrozen)
+}
+
+// syncLink sends what the issuer lacks: the rules when their version moved, then the freeze state when it differs. Each
+// step is recorded when it succeeds, so a failure at the second leaves the first done.
+func syncLink(ctx context.Context, q *db.Queries, sess Session, link db.AgentIssuerLink, agent db.Agent, rules db.Rule) error {
+	callCtx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	if link.RulesSyncedVersion != rules.Version {
+		err := sess.Issuer.SyncRules(callCtx, sess.Conn, link.IssuerAgentID, issuer.Rules{
+			PerPurchaseCapMicros: rules.PerPurchaseMicro, DailyLimitMicros: rules.DailyMicro, ExpiresAt: agent.ExpiresAt,
+		})
+		if err != nil {
+			return err
+		}
+		if err := q.SetLinkRulesSynced(ctx, db.SetLinkRulesSyncedParams{AgentID: link.AgentID, RulesSyncedVersion: rules.Version}); err != nil {
+			return err
+		}
+	}
+	frozen := agent.Status == agents.StatusFrozen
+	if link.IssuerFrozen != frozen {
+		if err := sess.Issuer.Freeze(callCtx, sess.Conn, link.IssuerAgentID, frozen); err != nil {
+			return err
+		}
+		return q.SetLinkIssuerFrozen(ctx, db.SetLinkIssuerFrozenParams{AgentID: link.AgentID, IssuerFrozen: frozen})
+	}
+	return nil
+}
+
+// Reconcile brings one agent's link up to date: it sends the rules and the freeze state the issuer lacks, or, for a
+// closing link, asks the issuer to close the agent and marks the link closed once Balance says it is. It does nothing
+// when another pass holds the link, when the connection is not active, or when there is nothing to do. The link row
+// stays locked during the issuer calls, so two passes cannot send an older state after a newer one. What succeeded is
+// kept even when a later step failed; the error is the first failure.
+func (s *Service) Reconcile(ctx context.Context, agentID uuid.UUID) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	q := db.New(tx)
+	link, err := q.LockAgentIssuerLinkForSync(ctx, agentID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if link.OnboardedAt == nil || link.Status == StatusClosed {
+		return nil
+	}
+	row, err := q.GetIssuerConnectionByID(ctx, link.ConnectionID)
+	if err != nil {
+		return err
+	}
+	if row.Status != "active" {
+		return nil
+	}
+	sess, err := s.Dial(row)
+	if errors.Is(err, ErrNotOffered) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var workErr error
+	if link.Status == StatusClosing {
+		workErr = offboard(ctx, q, sess, link)
+	} else {
+		var agent db.Agent
+		var rules db.Rule
+		if agent, workErr = q.GetAgent(ctx, agentID); workErr == nil {
+			if rules, workErr = q.GetRules(ctx, agentID); workErr == nil {
+				workErr = syncLink(ctx, q, sess, link, agent, rules)
+			}
+		}
+	}
+	if err := tx.Commit(context.WithoutCancel(ctx)); err != nil {
+		return errors.Join(workErr, err)
+	}
+	return workErr
+}
+
+// offboard asks the issuer to close the agent unless it is closing already, and marks the link closed once the
+// issuer reports the agent closed.
+func offboard(ctx context.Context, q *db.Queries, sess Session, link db.AgentIssuerLink) error {
+	callCtx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	bal, err := sess.Issuer.Balance(callCtx, sess.Conn, link.IssuerAgentID)
+	if err != nil {
+		return err
+	}
+	switch bal.Status {
+	case issuer.StatusClosed:
+		return q.SetLinkClosed(ctx, link.AgentID)
+	case issuer.StatusClosing:
+		return nil
+	}
+	return sess.Issuer.Offboard(callCtx, sess.Conn, link.IssuerAgentID)
+}
+
+// Once reconciles every link that needs it, one after the other.
+func (s *Service) Once(ctx context.Context) error {
+	ids, err := db.New(s.pool).ListLinksToReconcile(ctx)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err := s.Reconcile(ctx, id); err != nil && ctx.Err() == nil {
+			slog.WarnContext(ctx, "links: reconcile failed, it is tried again", "agent", id, "error", err)
+		}
+	}
+	return nil
+}
+
+// Run reconciles at start and then every interval until ctx ends.
+func (s *Service) Run(ctx context.Context, every time.Duration) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		if err := s.Once(ctx); err != nil && ctx.Err() == nil {
+			slog.ErrorContext(ctx, "links: could not list the links to reconcile", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}

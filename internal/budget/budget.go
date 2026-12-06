@@ -18,6 +18,7 @@ import (
 	"github.com/Dentsun/allowance/internal/agents"
 	"github.com/Dentsun/allowance/internal/clock"
 	"github.com/Dentsun/allowance/internal/db"
+	"github.com/Dentsun/allowance/internal/links"
 	"github.com/Dentsun/allowance/internal/reasons"
 )
 
@@ -30,6 +31,7 @@ const (
 	RulePerPurchaseCap  = "per_purchase_cap"
 	RuleDailyLimit      = "daily_limit"
 	RuleFunds           = "funds"
+	RuleFundingSource   = "funding_source"
 )
 
 // Errors that are not declines: nothing is written for any of them.
@@ -39,6 +41,10 @@ var (
 	ErrAgentClosed        = errors.New("budget: agent is closed")
 	ErrNoReservation      = errors.New("budget: no reservation for this purchase")
 	ErrBalanceUnavailable = errors.New("budget: wallet balance unavailable")
+	// ErrCardUnsynced is a card payment for an agent whose issuer does not yet hold its current rules or freeze state.
+	// The pay flow answers processor_unavailable. It is no decline, so the same request ID can be tried again once the
+	// sync has landed.
+	ErrCardUnsynced = errors.New("budget: the card issuer has not caught up with the agent's rules")
 )
 
 const (
@@ -138,6 +144,12 @@ func (s *Service) Reserve(ctx context.Context, req Request) (Outcome, error) {
 	if err != nil {
 		return Outcome{}, err
 	}
+	if d == nil && req.Source == "card" {
+		d, err = cardGate(ctx, q, agent, rules, req)
+		if err != nil {
+			return Outcome{}, err
+		}
+	}
 	if d == nil {
 		d, err = s.reserveDaily(ctx, q, rules, req, day)
 		if err != nil {
@@ -210,6 +222,26 @@ func (s *Service) checkRules(ctx context.Context, q *db.Queries, agent db.Agent,
 	if req.AmountMicro > rules.PerPurchaseMicro {
 		values["cap_micro"] = rules.PerPurchaseMicro
 		return &Decline{Reason: reasons.LimitExceeded, Rule: RulePerPurchaseCap, Values: values}, nil
+	}
+	return nil, nil
+}
+
+// cardGate refuses a card payment for an agent whose card link is closing or closed (no funding source), and returns
+// ErrCardUnsynced while the issuer lacks the current rules version or freeze state. An agent with no link at all is
+// not judged here: the card flow needs the link for the card number and answers for that case itself.
+func cardGate(ctx context.Context, q *db.Queries, agent db.Agent, rules db.Rule, req Request) (*Decline, error) {
+	link, err := q.GetAgentIssuerLink(ctx, req.AgentID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if link.Status != "active" {
+		return &Decline{Reason: reasons.NoFundingSource, Rule: RuleFundingSource, Values: map[string]int64{"amount_micro": req.AmountMicro}}, nil
+	}
+	if !links.Synced(link, agent, rules) {
+		return nil, ErrCardUnsynced
 	}
 	return nil, nil
 }
