@@ -4,7 +4,7 @@ status: accepted
 
 # Issuer connections: the issuer URL comes from configuration, and the route is scoped by name
 
-Picked by Claude on Denton's delegation ("pickforme"), 2026-12-06. Builds on [ADR 0008](0008-the-issuer-connection-is-checked-every-five-minutes.md) and [ADR 0028](0028-issuer-interface-and-reduced-rule-sync.md).
+Picked by Claude on Denton's delegation ("pickforme"), 2026-12-06. Builds on [ADR 0008](0008-issuer-connection-checked-every-five-minutes.md) and [ADR 0028](0028-issuer-interface-and-reduced-rule-sync.md).
 
 ## Context
 
@@ -18,7 +18,7 @@ An owner links a Drizzle account by pasting an API client's ID and secret (`PUT 
 
 ## Decision
 
-- **The issuer's base URL is the operator's, not the owner's.** `ALLOWANCE_ISSUER_DRIZZLE_URL` (an `https` URL, or `http` when `ALLOWANCE_ENV` is `local`; no credentials, query or fragment) is stored with the connection when it is linked. The request body holds only the client ID and the secret, and a body with a `base_url` is refused. With the variable unset the issuer is not offered: its routes answer 404 and no check runs. The adapter follows no redirect and ignores proxy settings.
+- **The issuer's base URL is the operator's, not the owner's.** `ALLOWANCE_ISSUER_DRIZZLE_URL` (an `https` URL, or `http` when `ALLOWANCE_ENV` is `local`; no credentials, query or fragment) is stored with the connection when it is linked. The request body holds only the client ID and the secret, and a body with a `base_url` is refused. With the variable unset the issuer is not offered: linking answers 404 and no check runs (a connection saved earlier stays readable and removable). The adapter follows no redirect and ignores proxy settings.
 - **The account is the one `GET /v1/me` returns, and only if it returns exactly one.** None or several is refused with `account_not_single`, and nothing is saved.
 - **A route keyed on a name has its own rule shape.** A scope rule now names the path parameter it reads. The rule for `/v1/issuer-connections/{issuer}` reads `issuer` and passes only a known issuer name, because the row key is (the owner from the token, the name) and every query takes the owner from the token: another owner's connection cannot be named. The test that every parameterised route has a rule is unchanged and passes. Other routes keep reading a UUID from `{id}`.
 - **The secret is sealed under its own keystore purpose, `issuer secrets`, bound to the owner and the issuer name** (not the row ID, so linking a new pair over the same row keeps the binding). It is in no reply and no stored idempotency reply, and a removed connection keeps an empty value.

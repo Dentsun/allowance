@@ -77,7 +77,7 @@ func TestConnect_LinksAndSealsTheSecret(t *testing.T) {
 	}
 }
 
-// B20, P4: a wrong secret is refused, and neither the connection nor the idempotency key is kept, so the owner can
+// B10, P4: a wrong secret is refused, and neither the connection nor the idempotency key is kept, so the owner can
 // fix the secret and send the same request again.
 func TestConnect_WrongSecret_SavesNothing(t *testing.T) {
 	e := newEnv(t)
@@ -101,7 +101,7 @@ func TestConnect_WrongSecret_SavesNothing(t *testing.T) {
 	}
 }
 
-// B20: a client without the agents scope is refused and nothing is saved.
+// B10: a client without the agents scope is refused and nothing is saved.
 func TestConnect_MissingScope_SavesNothing(t *testing.T) {
 	e := newEnv(t)
 	_, token := e.signUp("a@example.com")
