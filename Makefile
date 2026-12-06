@@ -20,6 +20,9 @@ COMPOSE = docker compose -f deploy/compose/compose.yml $(addprefix -f ,$(COMPOSE
 
 RACE ?=
 
+# Per test binary. Go's default is 10m, the same as the agent shell's cap, so a hang was cut off before Go could print where it hung.
+TEST_TIMEOUT ?= 5m
+
 # The full check (ADR 0038) runs Drizzle and Pour from DRIZZLE_DIR as its own Compose project, through its own make.
 # Compose reads SHOP3_DIR from the environment, relative to deploy/compose; from a git worktree give both as absolute paths.
 DRIZZLE_DIR ?= ../drizzle-and-pour
@@ -59,7 +62,7 @@ lint:
 
 # -race needs cgo, so it is off by default and on in CI: RACE=1 make test
 test:
-	go test $(if $(filter 1,$(RACE)),-race) ./...
+	go test -timeout $(TEST_TIMEOUT) $(if $(filter 1,$(RACE)),-race) ./...
 
 # forge-std is a submodule (ADR 0013); this rule checks it out on a fresh clone.
 contracts/lib/forge-std/src/Test.sol:
@@ -71,7 +74,7 @@ test-contracts: contracts/lib/forge-std/src/Test.sol
 	docker run --rm allowance-contracts-test
 
 test-int: test-contracts
-	go test -tags integration -count=1 ./...
+	go test -timeout $(TEST_TIMEOUT) -tags integration -count=1 ./...
 
 test-e2e: up
 	go test -tags e2e -count=1 ./test/e2e/...
