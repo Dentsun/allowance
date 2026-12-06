@@ -1,0 +1,766 @@
+//go:build integration
+
+package purchases_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"reflect"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Dentsun/allowance/internal/chaintest"
+	"github.com/Dentsun/allowance/internal/connections"
+	"github.com/Dentsun/allowance/internal/db"
+	"github.com/Dentsun/allowance/internal/dbtest"
+	"github.com/Dentsun/allowance/internal/issuer"
+	"github.com/Dentsun/allowance/internal/issuer/fake"
+	"github.com/Dentsun/allowance/internal/links"
+	"github.com/Dentsun/allowance/internal/purchases"
+	"github.com/Dentsun/allowance/internal/reasons"
+	"github.com/Dentsun/allowance/internal/wallet"
+)
+
+const (
+	sessionCents  = 250
+	sessionMicros = sessionCents * 10_000
+	// pastTokenLife moves the clock past a token's 4 m 30 s life and the reconciler's minute of slack.
+	pastTokenLife = 4*time.Minute + 30*time.Second + time.Minute + time.Second
+	cutOffEvery   = 1_000
+)
+
+// countingCards counts how often a card number is opened.
+type countingCards struct {
+	inner purchases.CardOpener
+	n     atomic.Int64
+}
+
+func (c *countingCards) OpenCard(l db.AgentIssuerLink) (string, error) {
+	c.n.Add(1)
+	return c.inner.OpenCard(l)
+}
+
+// checkoutRig is the purchases rig with a card: the fake issuer as "drizzle", an owner's connection to it, the shop
+// double, and a Service that pays checkouts through the rig's pool, budget, chain and sealer.
+type checkoutRig struct {
+	*rig
+	shop    *testShop
+	issuer  *fake.Fake
+	links   *links.Service
+	cards   *countingCards
+	co      *purchases.Service
+	connRow db.IssuerConnection
+}
+
+func newCheckoutRig(t *testing.T) *checkoutRig { return newCheckoutRigOn(t, dbtest.New(t)) }
+
+func newCheckoutRigOn(t *testing.T, pool *pgxpool.Pool) *checkoutRig {
+	t.Helper()
+	r := newRigOn(t, pool)
+	shop := newTestShop(t, r.clk)
+	f := fake.New(r.clk)
+	secrets, err := wallet.NewKeystore(testKey, "issuer secrets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cardKS, err := wallet.NewKeystore(testKey, "issuer cards")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls := links.New(pool, r.clk, map[string]issuer.Issuer{issuer.Drizzle: f}, secrets, cardKS)
+	conn := f.Connect(1000 * unit)
+	sealed, err := secrets.Seal([]byte(conn.Secret), connections.SecretAAD(r.owner, issuer.Drizzle))
+	if err != nil {
+		t.Fatal(err)
+	}
+	row, err := r.q.UpsertIssuerConnection(context.Background(), db.UpsertIssuerConnectionParams{
+		OwnerID: r.owner, Issuer: issuer.Drizzle, BaseUrl: conn.BaseURL, ClientID: conn.ClientID, SecretEnc: sealed, IssuerAccountID: conn.AccountID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cards := &countingCards{inner: ls}
+	co := purchases.NewService(pool, r.clk, r.budget, r.chain, r.sealer, purchases.Settings{
+		ChainID: chaintest.ChainID, Token: chaintest.Token, HTTPHosts: []string{"localhost"},
+		PaymentProviders: map[string]string{"mock": shop.url("/mock-acquirer")}, Cards: cards,
+	})
+	co.PollEvery = 20 * time.Millisecond
+	return &checkoutRig{rig: r, shop: shop, issuer: f, links: ls, cards: cards, co: co, connRow: row}
+}
+
+// cardAgent stores an agent and connects it to the issuer. Onboarding comes after the agent's last clock sync, so a
+// sync cannot push the fake clock past the code 14 window by accident.
+func (c *checkoutRig) cardAgent(o agentOpts) db.Agent {
+	c.t.Helper()
+	a := c.agent(o)
+	c.onboard(a)
+	return a
+}
+
+func (c *checkoutRig) onboard(a db.Agent) {
+	c.t.Helper()
+	ctx := context.Background()
+	tx, err := c.pool.Begin(ctx)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := db.New(tx)
+	agent, err := q.LockAgent(ctx, a.ID)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	rules, err := q.GetRules(ctx, a.ID)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	row, err := q.GetActiveIssuerConnectionForShare(ctx, db.GetActiveIssuerConnectionForShareParams{OwnerID: c.owner, Issuer: issuer.Drizzle})
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	if _, _, err := c.links.Onboard(ctx, q, agent, rules, row, 0); err != nil {
+		c.t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// setCard is the issuer-side rule hook: the agent gets the card for o, and the gateway reads it from a new card.
+func (c *checkoutRig) setCard(a db.Agent, o fake.Outcome) {
+	c.t.Helper()
+	ctx := context.Background()
+	link, err := c.q.GetAgentIssuerLink(ctx, a.ID)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	c.issuer.SetOutcome(link.IssuerAgentID, o)
+	if _, err := c.links.ReplaceCard(ctx, c.q, link, c.connRow); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+func (c *checkoutRig) checkoutCtx(ctx context.Context, a db.Agent, session string) purchases.Result {
+	c.t.Helper()
+	res, err := c.co.Checkout(ctx, a, purchases.CheckoutInput{ShopURL: c.shop.url(""), SessionID: session})
+	if err != nil {
+		c.t.Fatalf("Checkout(%s): %v", session, err)
+	}
+	return res
+}
+
+// checkout pays the session and fails the test on an error or a call stuck for a minute.
+func (c *checkoutRig) checkout(a db.Agent, session string) purchases.Result {
+	c.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	return c.checkoutCtx(ctx, a, session)
+}
+
+// key is the dedupe key of attempt n at the session.
+func (c *checkoutRig) key(session string, n int) string {
+	return "checkout " + strings.TrimPrefix(c.shop.url(""), "http://") + " " + session + "#" + strconv.Itoa(n)
+}
+
+func (c *checkoutRig) attempt(a db.Agent, session string, n int) row {
+	c.t.Helper()
+	return c.purchase(a, c.key(session, n))
+}
+
+func (c *checkoutRig) orderOf(id uuid.UUID) string {
+	c.t.Helper()
+	var o string
+	if err := c.pool.QueryRow(context.Background(), "select order_id from purchases where id = $1", id).Scan(&o); err != nil {
+		c.t.Fatal(err)
+	}
+	return o
+}
+
+func (c *checkoutRig) once(rec *purchases.Reconciler) {
+	c.t.Helper()
+	if err := rec.Once(context.Background()); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+func wantDeclined(t *testing.T, res purchases.Result, reason reasons.Reason, retryable bool) {
+	t.Helper()
+	if res.Status != "declined" || res.Reason != reason || res.Retryable != retryable {
+		t.Fatalf("result = %s %s retryable=%v (%q), want declined %s retryable=%v", res.Status, res.Reason, res.Retryable, res.Message, reason, retryable)
+	}
+	if strings.Contains(res.Message, "request ID") || (retryable && !strings.Contains(res.Message, "pay_checkout again")) {
+		t.Errorf("message %q: a checkout is retried by its session", res.Message)
+	}
+}
+
+func wantCounts(t *testing.T, s *testShop, tokens, completes, orders int) {
+	t.Helper()
+	if gt, gc, go_ := s.counts(); gt != tokens || gc != completes || go_ != orders {
+		t.Fatalf("shop saw %d token requests, %d completes, %d orders; want %d, %d, %d", gt, gc, go_, tokens, completes, orders)
+	}
+}
+
+// B11: an agent pays a checkout with its card. The purchase is approved with the shop's order, the token is bounded to
+// this merchant, this session and the total, and the wallet is not touched.
+func TestPayCheckout_Approved(t *testing.T) {
+	c := newCheckoutRig(t)
+	a := c.cardAgent(agentOpts{})
+	before := c.onChain(a)
+	session := c.shop.newSession(sessionCents)
+	res := c.checkout(a, session)
+
+	if res.Status != "approved" || res.OrderID != "ord_1" || len(res.PaymentRef) != 15 || res.Currency != "USD" || res.Source != "card" || res.Amount != "2.50" {
+		t.Fatalf("result = %+v", res)
+	}
+	p := c.attempt(a, session, 1)
+	if p.ID != res.PurchaseID || p.Status != "approved" || p.Ref != res.PaymentRef || p.ReservationStatus != "committed" || c.orderOf(p.ID) != "ord_1" {
+		t.Fatalf("purchase = %+v", p)
+	}
+	if got := c.used(a); got != sessionMicros {
+		t.Errorf("daily counter %d, want %d", got, sessionMicros)
+	}
+	if got := c.onChain(a); got != before {
+		t.Errorf("the wallet moved from %d to %d", before, got)
+	}
+	wantCounts(t, c.shop, 1, 1, 1)
+	keys, bodies := c.shop.seenTokenKeys(), c.shop.seenTokenBodies()
+	b := bodies[0]
+	if keys[0] != res.PurchaseID.String() || b.MaxAmountMinor != sessionCents || b.Currency != "USD" || b.MerchantID != shopMerchant || b.CheckoutSessionID != session {
+		t.Errorf("token request %q %+v", keys[0], b)
+	}
+	if ahead := b.ExpiresAt.Sub(c.clk.Now()); ahead <= 0 || ahead > 4*time.Minute+30*time.Second {
+		t.Errorf("the token expires %v ahead, want at most 4m30s", ahead)
+	}
+	if got := c.shop.seenCompleteKeys(); !reflect.DeepEqual(got, []string{res.PurchaseID.String()}) {
+		t.Errorf("complete keys %v", got)
+	}
+}
+
+// B12: a card short of funds is declined with code 51, released and not retryable, and the same session replays it.
+func TestPayCheckout_Declined51_ReleasedNotRetryable(t *testing.T) {
+	c := newCheckoutRig(t)
+	c.issuer.SetDefaultOutcome(fake.OutcomeInsufficientFunds)
+	a := c.cardAgent(agentOpts{})
+	before := c.onChain(a)
+	session := c.shop.newSession(sessionCents)
+	res := c.checkout(a, session)
+	wantDeclined(t, res, reasons.InsufficientFunds, false)
+	if !strings.Contains(res.Message, "(response code 51)") {
+		t.Errorf("message %q", res.Message)
+	}
+	if p := c.attempt(a, session, 1); p.ReservationStatus != "released" {
+		t.Errorf("reservation %s, want released", p.ReservationStatus)
+	}
+	if c.used(a) != 0 || c.onChain(a) != before {
+		t.Errorf("counter %d, wallet %d -> %d", c.used(a), before, c.onChain(a))
+	}
+	if again := c.checkout(a, session); !reflect.DeepEqual(again, res) {
+		t.Fatalf("replay = %+v, want %+v", again, res)
+	}
+	wantCounts(t, c.shop, 1, 1, 0)
+	if n := c.purchaseCount(a); n != 1 {
+		t.Errorf("%d purchases, want 1", n)
+	}
+}
+
+// B13: rules set at the issuer decline a payment the gateway's own rules allow.
+func TestPayCheckout_IssuerRules_B13(t *testing.T) {
+	c := newCheckoutRig(t)
+	a := c.cardAgent(agentOpts{})
+	for outcome, want := range map[fake.Outcome]reasons.Reason{
+		fake.OutcomeOverLimit:    reasons.LimitExceeded,
+		fake.OutcomeNotPermitted: reasons.SellerNotAllowed,
+		fake.OutcomeRestricted:   reasons.AgentFrozen,
+	} {
+		c.setCard(a, outcome)
+		res := c.checkout(a, c.shop.newSession(sessionCents))
+		wantDeclined(t, res, want, false)
+		if res.OrderID != "" {
+			t.Errorf("%s: order %q", outcome, res.OrderID)
+		}
+	}
+	if _, _, orders := c.shop.counts(); orders != 0 {
+		t.Errorf("%d orders, want none", orders)
+	}
+}
+
+// The shop's total rises between the gateway's read and its complete: the token's maximum stops the charge, and the
+// purchase is a payment mismatch, released.
+func TestPayCheckout_PriceBump_PaymentMismatch(t *testing.T) {
+	c := newCheckoutRig(t)
+	c.shop.set(func(s *testShop) { s.priceBump = true })
+	a := c.cardAgent(agentOpts{})
+	session := c.shop.newSession(sessionCents)
+	res := c.checkout(a, session)
+	wantDeclined(t, res, reasons.PaymentMismatch, false)
+	if p := c.attempt(a, session, 1); p.ReservationStatus != "released" || c.orderOf(p.ID) != "" {
+		t.Errorf("purchase %+v", p)
+	}
+	wantCounts(t, c.shop, 1, 1, 0)
+}
+
+// ADR 0036: the acquirer authorized but the shop answered 503. The retry with the same key and token resolves the
+// pending payment, and there is one order.
+func TestPayCheckout_AcquirerTimeout_RetrySameKey_OneOrder(t *testing.T) {
+	c := newCheckoutRig(t)
+	c.shop.set(func(s *testShop) { s.timeouts = 1 })
+	a := c.cardAgent(agentOpts{})
+	res := c.checkout(a, c.shop.newSession(sessionCents))
+	if res.Status != "approved" || res.OrderID != "ord_1" {
+		t.Fatalf("result = %+v", res)
+	}
+	wantCounts(t, c.shop, 1, 2, 1)
+	id := res.PurchaseID.String()
+	if got := c.shop.seenCompleteKeys(); !reflect.DeepEqual(got, []string{id, id}) {
+		t.Errorf("complete keys %v, want the purchase ID twice", got)
+	}
+}
+
+// ADR 0036: two unclear answers leave the purchase paying, and a second call for the session waits rather than making
+// attempt 2. The shop completes the session on its own, and the reconciler's replay finds the order, once.
+func TestPayCheckout_CompleteFailsTwice_StaysPayingThenReconcilerSettles(t *testing.T) {
+	c := newCheckoutRig(t)
+	c.shop.set(func(s *testShop) { s.timeouts = 2 })
+	c.co.AwaitFor = 200 * time.Millisecond
+	a := c.cardAgent(agentOpts{})
+	session := c.shop.newSession(sessionCents)
+	res := c.checkout(a, session)
+	if res.Status != purchases.StatusPending || !res.Retryable || !strings.Contains(res.Message, "pay_checkout again") {
+		t.Fatalf("result = %+v", res)
+	}
+	if p := c.attempt(a, session, 1); p.Status != "paying" || p.ReservationStatus != "reserved" {
+		t.Fatalf("purchase %+v", p)
+	}
+	if again := c.checkout(a, session); again.Status != purchases.StatusPending || again.PurchaseID != res.PurchaseID {
+		t.Fatalf("second call = %+v, want the same pending purchase", again)
+	}
+	if n := c.purchaseCount(a); n != 1 {
+		t.Fatalf("%d purchases: the second call made a new attempt", n)
+	}
+	c.shop.resolvePending(session)
+
+	rec := purchases.NewReconciler(c.co)
+	c.clk.Advance(11 * time.Second)
+	c.once(rec)
+	if p := c.attempt(a, session, 1); p.Status != "paying" {
+		t.Fatalf("the reconciler settled before the token expired: %+v", p)
+	}
+	c.clk.Advance(pastTokenLife)
+	c.once(rec)
+	p := c.attempt(a, session, 1)
+	if p.Status != "approved" || p.ReservationStatus != "committed" || c.orderOf(p.ID) != "ord_1" {
+		t.Fatalf("purchase %+v order %q", p, c.orderOf(p.ID))
+	}
+	c.once(rec)
+	wantCounts(t, c.shop, 1, 3, 1)
+	if got := c.checkout(a, session); got.Status != "approved" || got.OrderID != "ord_1" {
+		t.Errorf("after the reconciler: %+v", got)
+	}
+}
+
+// ADR 0036: a connection cut during complete may have charged the card, so it is retried with the same key, never
+// released as the shop's error.
+func TestPayCheckout_ConnectionResetOnComplete_RetriedNotReleased(t *testing.T) {
+	c := newCheckoutRig(t)
+	c.shop.set(func(s *testShop) { s.drop = 1 })
+	a := c.cardAgent(agentOpts{})
+	res := c.checkout(a, c.shop.newSession(sessionCents))
+	if res.Status != "approved" {
+		t.Fatalf("result = %+v", res)
+	}
+	id := res.PurchaseID.String()
+	if dropped, done := c.shop.seenDroppedKeys(), c.shop.seenCompleteKeys(); !reflect.DeepEqual(dropped, []string{id}) || !reflect.DeepEqual(done, []string{id}) {
+		t.Errorf("dropped %v, completed %v: want the purchase ID on both", dropped, done)
+	}
+}
+
+// A 409 on the first complete comes before the shop records any payment, so the purchase is released and no order is
+// the agent's, even though another buyer's order exists.
+func TestPayCheckout_FirstComplete409_ReleasedNothingCharged(t *testing.T) {
+	c := newCheckoutRig(t)
+	a := c.cardAgent(agentOpts{})
+	session := c.shop.newSession(sessionCents)
+	c.shop.set(func(s *testShop) { s.onToken = func(*http.Request) { s.completeByOther(session) } })
+	res := c.checkout(a, session)
+	wantDeclined(t, res, reasons.SellerError, true)
+	p := c.attempt(a, session, 1)
+	if p.ReservationStatus != "released" || c.orderOf(p.ID) != "" || res.OrderID != "" {
+		t.Errorf("purchase %+v", p)
+	}
+	wantCounts(t, c.shop, 1, 1, 1)
+}
+
+// ADR 0029: a retryable decline does not hold the session; the next call makes a new purchase with a new token key.
+func TestPayCheckout_Retryable91_NewPurchaseAllowed(t *testing.T) {
+	c := newCheckoutRig(t)
+	c.issuer.SetDefaultOutcome(fake.OutcomeTimeout)
+	a := c.cardAgent(agentOpts{})
+	session := c.shop.newSession(sessionCents)
+	first := c.checkout(a, session)
+	wantDeclined(t, first, reasons.ProcessorUnavailable, true)
+	if p := c.attempt(a, session, 1); p.ReservationStatus != "released" {
+		t.Errorf("attempt 1 reservation %s", p.ReservationStatus)
+	}
+	c.setCard(a, fake.OutcomeApproved)
+	second := c.checkout(a, session)
+	if second.Status != "approved" || second.PurchaseID == first.PurchaseID || second.PurchaseID != c.attempt(a, session, 2).ID {
+		t.Fatalf("second = %+v", second)
+	}
+	if n := c.purchaseCount(a); n != 2 {
+		t.Errorf("%d purchases, want 2", n)
+	}
+	wantCounts(t, c.shop, 2, 2, 1)
+	if keys := c.shop.seenTokenKeys(); keys[0] == keys[1] {
+		t.Errorf("both attempts used token key %s", keys[0])
+	}
+}
+
+// Code 14 right after onboarding is the card still opening (retryable); ten seconds later it means no usable card.
+func TestPayCheckout_Code14_ByOnboardingAge(t *testing.T) {
+	c := newCheckoutRig(t)
+	c.shop.set(func(s *testShop) { s.code = "14" })
+	a := c.cardAgent(agentOpts{})
+	session := c.shop.newSession(sessionCents)
+	wantDeclined(t, c.checkout(a, session), reasons.ProcessorUnavailable, true)
+	c.clk.Advance(11 * time.Second)
+	wantDeclined(t, c.checkout(a, session), reasons.NoFundingSource, false)
+}
+
+// P5: a provider the operator did not name gets no card: nothing is reserved and the card is never opened.
+func TestPayCheckout_UnknownProvider_NoCardSent(t *testing.T) {
+	c := newCheckoutRig(t)
+	c.shop.set(func(s *testShop) { s.psp = "evil" })
+	a := c.cardAgent(agentOpts{})
+	res := c.checkout(a, c.shop.newSession(sessionCents))
+	wantDeclined(t, res, reasons.SellerError, true)
+	if res.PurchaseID != uuid.Nil || c.purchaseCount(a) != 0 || c.cards.n.Load() != 0 {
+		t.Errorf("purchase %v, %d rows, card opened %d times", res.PurchaseID, c.purchaseCount(a), c.cards.n.Load())
+	}
+	wantCounts(t, c.shop, 0, 0, 0)
+}
+
+// A session whose merchant differs from the shop's descriptor is a payment mismatch, released before any token.
+func TestPayCheckout_MerchantMismatch_PaymentMismatch(t *testing.T) {
+	c := newCheckoutRig(t)
+	c.shop.set(func(s *testShop) { s.descMerchant = "other" })
+	a := c.cardAgent(agentOpts{})
+	session := c.shop.newSession(sessionCents)
+	res := c.checkout(a, session)
+	wantDeclined(t, res, reasons.PaymentMismatch, false)
+	if !strings.Contains(res.Message, "merchant ID") {
+		t.Errorf("message %q", res.Message)
+	}
+	if p := c.attempt(a, session, 1); p.ReservationStatus != "released" {
+		t.Errorf("purchase %+v", p)
+	}
+	wantCounts(t, c.shop, 0, 0, 0)
+}
+
+// B20: an agent with no issuer link has no funding source. Nothing is recorded and the shop is asked only for its
+// descriptor.
+func TestPayCheckout_NoLink_NoFundingSourceNothingReserved(t *testing.T) {
+	c := newCheckoutRig(t)
+	a := c.agent(agentOpts{})
+	res := c.checkout(a, c.shop.newSession(sessionCents))
+	wantDeclined(t, res, reasons.NoFundingSource, false)
+	if res.PurchaseID != uuid.Nil || c.purchaseCount(a) != 0 || c.reservationCount(a) != 0 {
+		t.Errorf("purchase %v, %d rows, %d reservations", res.PurchaseID, c.purchaseCount(a), c.reservationCount(a))
+	}
+	if c.shop.reads() != 0 {
+		t.Errorf("the session was read %d times", c.shop.reads())
+	}
+	wantCounts(t, c.shop, 0, 0, 0)
+}
+
+// B21 (the card half): a broken connection is the same as no link.
+func TestPayCheckout_BrokenConnection_NoFundingSource(t *testing.T) {
+	c := newCheckoutRig(t)
+	a := c.cardAgent(agentOpts{})
+	if _, err := c.pool.Exec(context.Background(), "update issuer_connections set status = 'broken' where id = $1", c.connRow.ID); err != nil {
+		t.Fatal(err)
+	}
+	res := c.checkout(a, c.shop.newSession(sessionCents))
+	wantDeclined(t, res, reasons.NoFundingSource, false)
+	if res.PurchaseID != uuid.Nil || c.purchaseCount(a) != 0 {
+		t.Errorf("purchase %v, %d rows", res.PurchaseID, c.purchaseCount(a))
+	}
+	wantCounts(t, c.shop, 0, 0, 0)
+}
+
+// ADR 0035: until the issuer holds the agent's current rules, a card payment is processor_unavailable and nothing is
+// recorded; once the sync lands, the same call goes through.
+func TestPayCheckout_Unsynced_ProcessorUnavailable(t *testing.T) {
+	c := newCheckoutRig(t)
+	a := c.cardAgent(agentOpts{})
+	if _, err := c.q.UpdateRules(context.Background(), db.UpdateRulesParams{AgentID: a.ID, PerPurchaseMicro: 6 * unit, DailyMicro: 20 * unit, BlockedCategories: []string{}}); err != nil {
+		t.Fatal(err)
+	}
+	session := c.shop.newSession(sessionCents)
+	res := c.checkout(a, session)
+	wantDeclined(t, res, reasons.ProcessorUnavailable, true)
+	if res.PurchaseID != uuid.Nil || c.purchaseCount(a) != 0 {
+		t.Fatalf("purchase %v, %d rows", res.PurchaseID, c.purchaseCount(a))
+	}
+	if err := c.links.Once(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if res := c.checkout(a, session); res.Status != "approved" {
+		t.Fatalf("after the sync: %+v", res)
+	}
+}
+
+// B17 (the card half): a link that is closing records a no_funding_source decline and asks for no token.
+func TestPayCheckout_ClosingLink_NoFundingSource(t *testing.T) {
+	c := newCheckoutRig(t)
+	a := c.cardAgent(agentOpts{})
+	if _, err := c.q.StartOffboarding(context.Background(), a.ID); err != nil {
+		t.Fatal(err)
+	}
+	res := c.checkout(a, c.shop.newSession(sessionCents))
+	wantDeclined(t, res, reasons.NoFundingSource, false)
+	if res.PurchaseID == uuid.Nil || c.purchaseCount(a) != 1 {
+		t.Errorf("purchase %v, %d rows: want one recorded decline", res.PurchaseID, c.purchaseCount(a))
+	}
+	wantCounts(t, c.shop, 0, 0, 0)
+}
+
+// P3, AGENTS rule 5: the same call twice gives the same bytes, one purchase, one token and one complete.
+func TestPayCheckout_Duplicate(t *testing.T) {
+	c := newCheckoutRig(t)
+	a := c.cardAgent(agentOpts{})
+	session := c.shop.newSession(sessionCents)
+	first, err := json.Marshal(c.checkout(a, session))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := json.Marshal(c.checkout(a, session))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(first) != string(second) || !strings.Contains(string(first), `"Status":"approved"`) {
+		t.Fatalf("first %s\nsecond %s", first, second)
+	}
+	if n := c.purchaseCount(a); n != 1 {
+		t.Errorf("%d purchases, want 1", n)
+	}
+	wantCounts(t, c.shop, 1, 1, 1)
+}
+
+// P3, AGENTS rule 5: twenty concurrent calls on one session make one purchase and one order, and all answer alike.
+func TestPayCheckout_Concurrent(t *testing.T) {
+	c := newCheckoutRigOn(t, dbtest.NewLimited(t, 2))
+	a := c.cardAgent(agentOpts{})
+	session := c.shop.newSession(sessionCents)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	results := make([]purchases.Result, 20)
+	errs := make([]error, 20)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range results {
+		wg.Go(func() {
+			<-start
+			results[i], errs[i] = c.co.Checkout(ctx, a, purchases.CheckoutInput{ShopURL: c.shop.url(""), SessionID: session})
+		})
+	}
+	close(start)
+	wg.Wait()
+	if ctx.Err() != nil {
+		t.Fatal("the burst did not finish within 30 seconds")
+	}
+	for i := range results {
+		if errs[i] != nil {
+			t.Fatalf("call %d: %v", i, errs[i])
+		}
+		if !reflect.DeepEqual(results[i], results[0]) {
+			t.Fatalf("call %d differs:\n %+v\n %+v", i, results[i], results[0])
+		}
+	}
+	if results[0].Status != "approved" {
+		t.Fatalf("result = %+v", results[0])
+	}
+	if n := c.purchaseCount(a); n != 1 {
+		t.Errorf("%d purchases, want 1", n)
+	}
+	wantCounts(t, c.shop, 1, 1, 1)
+}
+
+// Every outside effect is written down before the next one, so a crash at either point settles once and the session
+// can be paid by a later attempt.
+func TestPayCheckout_CrashAfterTokenBeforeComplete_SettlesOnce(t *testing.T) {
+	t.Run("complete never processed", func(t *testing.T) {
+		c := newCheckoutRig(t)
+		c.shop.set(func(s *testShop) { s.drop = cutOffEvery })
+		a := c.cardAgent(agentOpts{})
+		session := c.shop.newSession(sessionCents)
+		if res := c.checkout(a, session); res.Status != purchases.StatusPending {
+			t.Fatalf("result = %+v", res)
+		}
+		p := c.attempt(a, session, 1)
+		if p.Status != "paying" || len(p.Signed) == 0 {
+			t.Fatalf("purchase %+v", p)
+		}
+		wantCounts(t, c.shop, 1, 0, 0)
+		c.shop.set(func(s *testShop) { s.drop = 0 })
+		rec := purchases.NewReconciler(c.co)
+		c.clk.Advance(pastTokenLife)
+		c.once(rec)
+		if p := c.attempt(a, session, 1); p.Status != "expired" || p.ReservationStatus != "released" {
+			t.Fatalf("after the replay: %+v", p)
+		}
+		c.once(rec)
+		wantCounts(t, c.shop, 1, 1, 0)
+		if res := c.checkout(a, session); res.Status != "approved" || res.PurchaseID != c.attempt(a, session, 2).ID {
+			t.Fatalf("attempt 2 = %+v", res)
+		}
+		wantCounts(t, c.shop, 2, 2, 1)
+	})
+	t.Run("crash before the mark", func(t *testing.T) {
+		c := newCheckoutRig(t)
+		a := c.cardAgent(agentOpts{})
+		session := c.shop.newSession(sessionCents)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		c.shop.set(func(s *testShop) {
+			s.onToken = func(r *http.Request) {
+				cancel()
+				<-r.Context().Done() // the gateway has hung up: the token is never read
+			}
+		})
+		if res := c.checkoutCtx(ctx, a, session); res.Status != purchases.StatusPending {
+			t.Fatalf("result = %+v", res)
+		}
+		c.shop.set(func(s *testShop) { s.onToken = nil })
+		if p := c.attempt(a, session, 1); p.Status != "reserved" || len(p.Signed) != 0 {
+			t.Fatalf("purchase %+v", p)
+		}
+		rec := purchases.NewReconciler(c.co)
+		c.touch(a, c.key(session, 1))
+		c.clk.Advance(2*time.Minute + time.Second)
+		c.once(rec)
+		if p := c.attempt(a, session, 1); p.Status != "expired" || p.ReservationStatus != "released" {
+			t.Fatalf("after the reconciler: %+v", p)
+		}
+		if res := c.checkout(a, session); res.Status != "approved" {
+			t.Fatalf("attempt 2 = %+v", res)
+		}
+		wantCounts(t, c.shop, 2, 1, 1)
+	})
+}
+
+// The shop completed the session but the caller left before reading the reply. The reconciler's replay gets the
+// stored 200 and approves with the order.
+func TestReconciler_Checkout_ReplayFindsCompletion(t *testing.T) {
+	c := newCheckoutRig(t)
+	a := c.cardAgent(agentOpts{})
+	session := c.shop.newSession(sessionCents)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c.shop.set(func(s *testShop) {
+		s.onPaid = func(r *http.Request) {
+			cancel()
+			<-r.Context().Done()
+		}
+	})
+	if res := c.checkoutCtx(ctx, a, session); res.Status != purchases.StatusPending {
+		t.Fatalf("result = %+v", res)
+	}
+	c.shop.set(func(s *testShop) { s.onPaid = nil })
+	c.clk.Advance(pastTokenLife)
+	c.once(purchases.NewReconciler(c.co))
+	p := c.attempt(a, session, 1)
+	if p.Status != "approved" || p.ReservationStatus != "committed" || c.orderOf(p.ID) != "ord_1" || len(p.Ref) != 15 {
+		t.Fatalf("purchase %+v order %q", p, c.orderOf(p.ID))
+	}
+	wantCounts(t, c.shop, 1, 2, 1)
+}
+
+// The session was cancelled while the purchase was paying and nothing was authorized: the replay gets a 409 with no
+// order, and the purchase expires, released.
+func TestReconciler_Checkout_409WithoutOrder_Released(t *testing.T) {
+	c := newCheckoutRig(t)
+	c.shop.set(func(s *testShop) { s.drop = cutOffEvery })
+	a := c.cardAgent(agentOpts{})
+	session := c.shop.newSession(sessionCents)
+	if res := c.checkout(a, session); res.Status != purchases.StatusPending {
+		t.Fatalf("result = %+v", res)
+	}
+	c.shop.set(func(s *testShop) { s.drop = 0 })
+	c.shop.cancelSession(session)
+	c.clk.Advance(pastTokenLife)
+	c.once(purchases.NewReconciler(c.co))
+	if p := c.attempt(a, session, 1); p.Status != "expired" || p.ReservationStatus != "released" {
+		t.Fatalf("purchase %+v", p)
+	}
+	wantCounts(t, c.shop, 1, 1, 0)
+}
+
+// P4: neither the card number nor the payment token appears in a log line, a result, the raw detail or the stored
+// payment bytes; the token is stored sealed and opens only under its purchase.
+func TestPayCheckout_CardNumberAndTokenNeverStoredOrLogged_P4(t *testing.T) {
+	logs := captureLogs(t)
+	c := newCheckoutRig(t)
+	a := c.cardAgent(agentOpts{})
+	approved := c.checkout(a, c.shop.newSession(sessionCents))
+	c.shop.set(func(s *testShop) { s.timeouts = 2 })
+	pending := c.checkout(a, c.shop.newSession(sessionCents))
+	c.shop.set(func(s *testShop) { s.priceBump = true })
+	mismatch := c.checkout(a, c.shop.newSession(sessionCents))
+	if approved.Status != "approved" || pending.Status != purchases.StatusPending || mismatch.Reason != reasons.PaymentMismatch {
+		t.Fatalf("results %s, %s, %s", approved.Status, pending.Status, mismatch.Reason)
+	}
+
+	var seen strings.Builder
+	seen.WriteString(logs.String())
+	for _, res := range []purchases.Result{approved, pending, mismatch} {
+		b, _ := json.Marshal(res)
+		seen.Write(b)
+	}
+	rows, err := c.pool.Query(context.Background(), "select id, raw::text, coalesce(signed_payment, '') from purchases where agent_id = $1", a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type stored struct {
+		id     uuid.UUID
+		raw    string
+		signed []byte
+	}
+	var all []stored
+	for rows.Next() {
+		var s stored
+		if err := rows.Scan(&s.id, &s.raw, &s.signed); err != nil {
+			t.Fatal(err)
+		}
+		all = append(all, s)
+		seen.WriteString(s.raw)
+		seen.Write(s.signed)
+	}
+	rows.Close()
+	tokens := c.shop.mintedTokens()
+	if len(tokens) != 3 || len(all) != 3 {
+		t.Fatalf("%d tokens, %d purchases", len(tokens), len(all))
+	}
+	for _, secret := range append(tokens, fake.CardApproved) {
+		if strings.Contains(seen.String(), secret) {
+			t.Fatalf("a secret appears in logs, results or stored purchases") // the value itself is not printed
+		}
+	}
+	for _, s := range all {
+		want := c.shop.tokenFor(s.id.String())
+		got, err := c.sealer.Open(s.signed, []byte("purchases:"+s.id.String()))
+		if err != nil || string(got) != want {
+			t.Errorf("purchase %s: the sealed token does not open to the minted one (%v)", s.id, err)
+		}
+		if _, err := c.sealer.Open(s.signed, []byte("purchases:"+uuid.NewString())); err == nil {
+			t.Errorf("purchase %s: the sealed token opens under another purchase", s.id)
+		}
+	}
+}

@@ -1,0 +1,509 @@
+//go:build integration
+
+package purchases_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/Dentsun/allowance/internal/clock"
+	"github.com/Dentsun/allowance/internal/issuer/fake"
+)
+
+// shopMerchant is the merchant ID the double's descriptor and sessions carry, as Shop3's do.
+const shopMerchant = "shop3"
+
+// testShop is a double of Shop3's ACP checkout routes and its mock payment provider, shaped after Shop3's own sources
+// so the card path meets the same wire as the real shop:
+//   - the session follows internal/api/checkout_wire.go SessionBody;
+//   - complete follows internal/api/complete.go completeReply and notReadyBody;
+//   - the token call follows internal/api/acquirer.openapi.yaml PaymentTokenRequest and PaymentToken.
+//
+// It models these rules of Shop3's: only a 200 complete is stored, under its key and the fingerprint handler_id plus
+// token; a 409 is answered before any payment is recorded and carries the order once the session has completed; a
+// pending payment survives a 503, and the next complete for the session, whatever its key, resolves it with its own
+// stored token (internal/orders/service.go Complete and recordIntent); a token's expires_at must be in the future and at
+// most five minutes ahead, and an expired token is token_rejected. It decides a payment by the card number, and it reads
+// time from the rig's fake clock.
+type testShop struct {
+	t   *testing.T
+	clk *clock.Fake
+	srv *httptest.Server
+
+	mu           sync.Mutex
+	descMerchant string
+	sessions     map[string]*shopSessionState
+	minted       map[string]mintedToken  // token to its card and bounds
+	tokenReplies map[string]tokenReplied // idempotency key to the request and the token it got
+	stored       map[string]storedReply  // complete's idempotency key to its stored 200
+	orders       int
+	tokenKeys    []string
+	tokenBodies  []tokenBody
+	completeKeys []string
+	droppedKeys  []string
+	sessionReads int
+	seq          int
+
+	priceBump bool                // the total rises by 100 cents after the first read of a session
+	psp       string              // the provider the sessions name; empty means mock
+	code      string              // a response code that overrides the card's own
+	timeouts  int                 // completes left that authorize, keep the payment pending and answer 503
+	drop      int                 // completes left that are cut off; net/http resends some on a new connection, so cutting off every call takes a large count
+	onToken   func(*http.Request) // runs before a 201 token reply is written
+	onPaid    func(*http.Request) // runs after a complete is processed and before its reply is written
+}
+
+type shopSessionState struct {
+	id      string
+	total   int64
+	status  string
+	reads   int
+	pending *pendingPayment
+	orderID string
+}
+
+type pendingPayment struct {
+	token  string
+	amount int64
+	auth   *authorization // set once the acquirer answered while the shop could not reply
+}
+
+type authorization struct {
+	approved  bool
+	refused   bool // the token did not fit: token_rejected
+	code      string
+	lifecycle string
+}
+
+type mintedToken struct {
+	card      string
+	merchant  string
+	session   string
+	max       int64
+	expiresAt time.Time
+}
+
+type tokenReplied struct {
+	body  []byte
+	token string
+}
+
+type storedReply struct {
+	fingerprint string
+	body        []byte
+}
+
+// tokenBody is the token request as the shop saw it, without the card number.
+type tokenBody struct {
+	MerchantID        string
+	CheckoutSessionID string
+	MaxAmountMinor    int64
+	Currency          string
+	ExpiresAt         time.Time
+}
+
+func newTestShop(t *testing.T, clk *clock.Fake) *testShop {
+	t.Helper()
+	s := &testShop{
+		t: t, clk: clk, descMerchant: shopMerchant, sessions: map[string]*shopSessionState{}, minted: map[string]mintedToken{},
+		tokenReplies: map[string]tokenReplied{}, stored: map[string]storedReply{},
+	}
+	s.srv = httptest.NewServer(s)
+	t.Cleanup(s.srv.Close)
+	return s
+}
+
+// url is the shop's URL under a host name, because the gateway refuses IP literals.
+func (s *testShop) url(path string) string {
+	return strings.Replace(s.srv.URL, "127.0.0.1", "localhost", 1) + path
+}
+
+func (s *testShop) set(fn func(*testShop)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	fn(s)
+}
+
+// newSession opens a session ready for payment with the total in cents.
+func (s *testShop) newSession(totalCents int64) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.seq++
+	id := fmt.Sprintf("cs_%032x", s.seq)
+	s.sessions[id] = &shopSessionState{id: id, total: totalCents, status: "ready_for_payment"}
+	return id
+}
+
+// completeByOther completes the session for another buyer, as if they had paid it first.
+func (s *testShop) completeByOther(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.makeOrder(s.sessions[id])
+}
+
+// cancelSession cancels the session, as when it expires unpaid.
+func (s *testShop) cancelSession(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sessions[id].status = "canceled"
+}
+
+// resolvePending settles a pending payment by what the acquirer answered, as Shop3's own reconciler does.
+func (s *testShop) resolvePending(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess := s.sessions[id]
+	if sess.pending == nil {
+		s.t.Fatalf("session %s has no pending payment", id)
+	}
+	s.apply(sess, s.authorizeLocked(sess))
+}
+
+func (s *testShop) counts() (tokens, completes, orders int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.tokenKeys), len(s.completeKeys), s.orders
+}
+
+func (s *testShop) seenTokenKeys() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.tokenKeys...)
+}
+
+func (s *testShop) seenCompleteKeys() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.completeKeys...)
+}
+
+func (s *testShop) seenTokenBodies() []tokenBody {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]tokenBody(nil), s.tokenBodies...)
+}
+
+func (s *testShop) seenDroppedKeys() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.droppedKeys...)
+}
+
+// tokenFor is the token minted for the idempotency key, or "".
+func (s *testShop) tokenFor(key string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.tokenReplies[key].token
+}
+
+func (s *testShop) mintedTokens() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]string, 0, len(s.minted))
+	for tok := range s.minted {
+		out = append(out, tok)
+	}
+	return out
+}
+
+func (s *testShop) reads() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sessionReads
+}
+
+func (s *testShop) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/v1/merchant":
+		s.mu.Lock()
+		merchant := s.descMerchant
+		s.mu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"name": "Test shop", "merchant_id": merchant, "category": "5651", "payment_provider": "mock",
+			"checkout": map[string]string{"base_url": s.url(""), "api_version": "2026-04-17"},
+		})
+	case r.Method == http.MethodPost && r.URL.Path == "/mock-acquirer/v1/acquirer/payment_tokens":
+		s.paymentToken(w, r)
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/checkout_sessions/"):
+		s.getSession(w, r, strings.TrimPrefix(r.URL.Path, "/checkout_sessions/"))
+	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/checkout_sessions/") && strings.HasSuffix(r.URL.Path, "/complete"):
+		s.complete(w, r, strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/checkout_sessions/"), "/complete"))
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	b, _ := json.Marshal(v)
+	writeRaw(w, status, b)
+}
+
+func writeRaw(w http.ResponseWriter, status int, b []byte) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(b)
+}
+
+func acpError(w http.ResponseWriter, status int, code string) {
+	writeJSON(w, status, map[string]string{"type": "invalid_request", "code": code, "message": code})
+}
+
+// sessionBody is the ACP session as SessionBody writes it.
+func (s *testShop) sessionBody(sess *shopSessionState) map[string]any {
+	psp := s.psp
+	if psp == "" {
+		psp = "mock"
+	}
+	totals := []map[string]any{
+		{"type": "subtotal", "display_text": "Subtotal", "amount": sess.total},
+		{"type": "total", "display_text": "Total", "amount": sess.total},
+	}
+	return map[string]any{
+		"id": sess.id, "protocol": map[string]string{"version": "2026-04-17"}, "status": sess.status, "currency": "usd",
+		"line_items": []any{}, "totals": totals, "messages": []any{}, "fulfillment_options": []any{}, "links": []any{},
+		"capabilities": map[string]any{"payment": map[string]any{"handlers": []map[string]any{{
+			"id": "card_tokenized", "name": "dev.acp.tokenized.card", "version": "2026-01-22", "spec": "https://acp.dev/handlers/tokenized.card",
+			"requires_delegate_payment": true, "requires_pci_compliance": false, "psp": psp,
+			"config_schema": "https://acp.dev/schemas/handlers/tokenized.card/config.json", "instrument_schemas": []string{"https://acp.dev/schemas/handlers/tokenized.card/instrument.json"},
+			"config": map[string]string{"merchant_id": shopMerchant, "psp": psp},
+		}}}},
+	}
+}
+
+func (s *testShop) getSession(w http.ResponseWriter, r *http.Request, id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r.Header.Get("API-Version") != "2026-04-17" {
+		acpError(w, http.StatusBadRequest, "unsupported_api_version")
+		return
+	}
+	sess := s.sessions[id]
+	if sess == nil {
+		acpError(w, http.StatusNotFound, "not_found")
+		return
+	}
+	s.sessionReads++
+	writeJSON(w, http.StatusOK, s.sessionBody(sess))
+	sess.reads++
+	if s.priceBump && sess.reads == 1 {
+		sess.total += 100
+	}
+}
+
+func (s *testShop) paymentToken(w http.ResponseWriter, r *http.Request) {
+	raw := new(bytes.Buffer)
+	_, _ = raw.ReadFrom(r.Body)
+	s.mu.Lock()
+	key := r.Header.Get("Idempotency-Key")
+	s.tokenKeys = append(s.tokenKeys, key)
+	var req struct {
+		Card struct {
+			Number string `json:"number"`
+			Expiry string `json:"expiry"`
+		} `json:"card"`
+		Allowance struct {
+			MerchantID        string    `json:"merchant_id"`
+			CheckoutSessionID string    `json:"checkout_session_id"`
+			MaxAmountMinor    int64     `json:"max_amount_minor"`
+			Currency          string    `json:"currency"`
+			ExpiresAt         time.Time `json:"expires_at"`
+		} `json:"allowance"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw.Bytes()))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil || key == "" {
+		s.mu.Unlock()
+		acpError(w, http.StatusBadRequest, "invalid_request")
+		return
+	}
+	a := req.Allowance
+	s.tokenBodies = append(s.tokenBodies, tokenBody{a.MerchantID, a.CheckoutSessionID, a.MaxAmountMinor, a.Currency, a.ExpiresAt})
+	now := s.clk.Now()
+	if !a.ExpiresAt.After(now) || a.ExpiresAt.Sub(now) > 5*time.Minute || a.Currency != "USD" || a.MaxAmountMinor < 1 {
+		s.mu.Unlock()
+		acpError(w, http.StatusBadRequest, "invalid_request")
+		return
+	}
+	if prev, ok := s.tokenReplies[key]; ok {
+		s.mu.Unlock()
+		if !bytes.Equal(prev.body, raw.Bytes()) {
+			acpError(w, http.StatusConflict, "idempotency_conflict")
+			return
+		}
+		writeJSON(w, http.StatusCreated, map[string]any{"token": prev.token, "expires_at": a.ExpiresAt})
+		return
+	}
+	if outcomeOf(req.Card.Number) == "" {
+		s.mu.Unlock()
+		acpError(w, http.StatusUnprocessableEntity, "invalid_card")
+		return
+	}
+	if a.MerchantID != shopMerchant {
+		s.mu.Unlock()
+		acpError(w, http.StatusUnprocessableEntity, "unknown_merchant")
+		return
+	}
+	token := "pt_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	s.minted[token] = mintedToken{card: req.Card.Number, merchant: a.MerchantID, session: a.CheckoutSessionID, max: a.MaxAmountMinor, expiresAt: a.ExpiresAt}
+	s.tokenReplies[key] = tokenReplied{body: raw.Bytes(), token: token}
+	hook := s.onToken
+	s.mu.Unlock()
+	if hook != nil {
+		hook(r)
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"token": token, "expires_at": a.ExpiresAt})
+}
+
+// outcomeOf is the response code Shop3's mock acquirer gives the card, or "" for a card it does not know.
+func outcomeOf(card string) string {
+	return map[string]string{
+		fake.CardApproved: "00", fake.CardInsufficientFunds: "51", fake.CardOverLimit: "61",
+		fake.CardNotPermitted: "57", fake.CardRestricted: "62", fake.CardTimeout: "91",
+	}[card]
+}
+
+func (s *testShop) complete(w http.ResponseWriter, r *http.Request, id string) {
+	s.mu.Lock()
+	if s.drop > 0 {
+		s.drop--
+		s.droppedKeys = append(s.droppedKeys, r.Header.Get("Idempotency-Key"))
+		s.mu.Unlock()
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err == nil {
+			_ = conn.Close()
+		}
+		return
+	}
+	key := r.Header.Get("Idempotency-Key")
+	s.completeKeys = append(s.completeKeys, key)
+	var req struct {
+		PaymentData struct {
+			HandlerID  string `json:"handler_id"`
+			Instrument struct {
+				Type       string `json:"type"`
+				Credential struct {
+					Type  string `json:"type"`
+					Token string `json:"token"`
+				} `json:"credential"`
+			} `json:"instrument"`
+		} `json:"payment_data"`
+	}
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if r.Header.Get("API-Version") != "2026-04-17" || dec.Decode(&req) != nil || key == "" ||
+		req.PaymentData.HandlerID != "card_tokenized" || req.PaymentData.Instrument.Credential.Token == "" {
+		s.mu.Unlock()
+		acpError(w, http.StatusBadRequest, "invalid_request")
+		return
+	}
+	token := req.PaymentData.Instrument.Credential.Token
+	fingerprint := req.PaymentData.HandlerID + "\n" + token
+	if prev, ok := s.stored[key]; ok {
+		s.mu.Unlock()
+		if prev.fingerprint != fingerprint {
+			acpError(w, http.StatusUnprocessableEntity, "idempotency_conflict")
+			return
+		}
+		writeRaw(w, http.StatusOK, prev.body)
+		return
+	}
+	sess := s.sessions[id]
+	if sess == nil {
+		s.mu.Unlock()
+		acpError(w, http.StatusNotFound, "not_found")
+		return
+	}
+	if sess.status != "ready_for_payment" {
+		body := s.sessionBody(sess)
+		if sess.orderID != "" {
+			body["order"] = s.orderRef(sess)
+		}
+		s.mu.Unlock()
+		writeJSON(w, http.StatusConflict, body)
+		return
+	}
+	if sess.pending == nil {
+		sess.pending = &pendingPayment{token: token, amount: sess.total}
+	}
+	auth := s.authorizeLocked(sess)
+	if s.timeouts > 0 {
+		s.timeouts--
+		sess.pending.auth = &auth
+		s.mu.Unlock()
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"type": "service_unavailable", "code": "acquirer_unavailable", "message": "the card acquirer did not answer"})
+		return
+	}
+	body := s.apply(sess, auth)
+	s.stored[key] = storedReply{fingerprint: fingerprint, body: body}
+	hook := s.onPaid
+	s.mu.Unlock()
+	if hook != nil {
+		hook(r)
+	}
+	writeRaw(w, http.StatusOK, body)
+}
+
+// authorizeLocked is the acquirer's answer for the session's pending payment, with its own stored token and amount.
+func (s *testShop) authorizeLocked(sess *shopSessionState) authorization {
+	p := sess.pending
+	if p.auth != nil {
+		return *p.auth
+	}
+	m, ok := s.minted[p.token]
+	if !ok || !s.clk.Now().Before(m.expiresAt) || m.merchant != shopMerchant || m.session != sess.id || p.amount > m.max {
+		return authorization{refused: true}
+	}
+	code := outcomeOf(m.card)
+	if s.code != "" {
+		code = s.code
+	}
+	if code != "00" {
+		return authorization{code: code}
+	}
+	s.seq++
+	return authorization{approved: true, code: "00", lifecycle: fmt.Sprintf("2026120%08d", s.seq)}
+}
+
+// apply settles the pending payment by the authorization and returns the 200 body, as completeReply writes it.
+func (s *testShop) apply(sess *shopSessionState, a authorization) []byte {
+	sess.pending = nil
+	result := map[string]any{"approved": a.approved}
+	if a.code != "" {
+		result["response_code"] = a.code
+	}
+	body := map[string]any{}
+	switch {
+	case a.refused:
+		result["error"] = "token_rejected"
+	case a.approved:
+		result["lifecycle_id"], result["approval_code"] = a.lifecycle, "A1B2C3"
+		s.makeOrder(sess)
+	}
+	for k, v := range s.sessionBody(sess) {
+		body[k] = v
+	}
+	if sess.orderID != "" {
+		body["order"] = s.orderRef(sess)
+	}
+	body["payment_result"] = result
+	b, _ := json.Marshal(body)
+	return b
+}
+
+func (s *testShop) makeOrder(sess *shopSessionState) {
+	s.orders++
+	sess.status, sess.orderID = "completed", fmt.Sprintf("ord_%d", s.orders)
+}
+
+func (s *testShop) orderRef(sess *shopSessionState) map[string]string {
+	return map[string]string{"id": sess.orderID, "checkout_session_id": sess.id, "permalink_url": s.url("/orders/" + sess.orderID)}
+}

@@ -428,7 +428,8 @@ func (s *Service) storeCheckout(ctx context.Context, id uuid.UUID, rec checkoutR
 }
 
 // complete sends the session's complete call with the token, keyed by the purchase ID, so a repeat (the caller's one
-// retry, or the reconciler's replay) is the same request to the shop.
+// retry, or the reconciler's replay) is the same request to the shop. net/http may also resend it by itself when a
+// reused connection drops before any reply, because it carries an Idempotency-Key; that is the same request again.
 func (s *Service) complete(ctx context.Context, rec checkoutRecord, id uuid.UUID, token string) (sellerReply, error) {
 	type credential struct {
 		Type  string `json:"type"`
