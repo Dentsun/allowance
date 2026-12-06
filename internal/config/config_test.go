@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Dentsun/allowance/internal/config"
 )
@@ -28,6 +29,8 @@ func setEnv(t *testing.T, databaseURL, httpPort string) {
 	t.Setenv("ALLOWANCE_CHAIN_ID", "")
 	t.Setenv("ALLOWANCE_SELLER_HTTP_HOSTS", "")
 	t.Setenv("ALLOWANCE_ENV", "")
+	t.Setenv("ALLOWANCE_ISSUER_DRIZZLE_URL", "")
+	t.Setenv("ALLOWANCE_ISSUER_CHECK_SECONDS", "")
 	t.Setenv("ALLOWANCE_DATABASE_URL", databaseURL)
 	t.Setenv("ALLOWANCE_HTTP_PORT", httpPort)
 	t.Setenv("ALLOWANCE_JWT_KEY", jwtKey)
@@ -343,5 +346,56 @@ func TestLoadRejectsUnknownEnv(t *testing.T) {
 	t.Setenv("ALLOWANCE_ENV", "dev")
 	if _, err := config.Load(); err == nil {
 		t.Error("ALLOWANCE_ENV=dev was accepted")
+	}
+}
+
+func TestLoadIssuerCheckSeconds(t *testing.T) {
+	setEnv(t, "", "")
+	cfg, err := config.Load()
+	if err != nil || cfg.IssuerCheckInterval != 300*time.Second {
+		t.Fatalf("default: %v, %v; want 5 minutes", cfg.IssuerCheckInterval, err)
+	}
+	t.Setenv("ALLOWANCE_ISSUER_CHECK_SECONDS", "30")
+	cfg, err = config.Load()
+	if err != nil || cfg.IssuerCheckInterval != 30*time.Second {
+		t.Fatalf("override: %v, %v; want 30s", cfg.IssuerCheckInterval, err)
+	}
+	for _, bad := range []string{"0", "-5", "abc", "1.5", "86401"} {
+		t.Setenv("ALLOWANCE_ISSUER_CHECK_SECONDS", bad)
+		if _, err := config.Load(); err == nil {
+			t.Errorf("ALLOWANCE_ISSUER_CHECK_SECONDS=%q was accepted", bad)
+		}
+	}
+}
+
+func TestLoadIssuerDrizzleURL(t *testing.T) {
+	setEnv(t, "", "")
+	cfg, err := config.Load()
+	if err != nil || cfg.IssuerDrizzleURL != "" {
+		t.Fatalf("default: %q, %v; want none", cfg.IssuerDrizzleURL, err)
+	}
+	t.Setenv("ALLOWANCE_ISSUER_DRIZZLE_URL", "https://drizzle.example/api/")
+	cfg, err = config.Load()
+	if err != nil || cfg.IssuerDrizzleURL != "https://drizzle.example/api" {
+		t.Fatalf("https: %q, %v; want the URL without its trailing slash", cfg.IssuerDrizzleURL, err)
+	}
+	for _, bad := range []string{"drizzle.example", "ftp://drizzle.example", "https://", "https://u:p@drizzle.example", "https://drizzle.example/?a=b", "https://drizzle.example/#f", "http://drizzle.example"} {
+		t.Setenv("ALLOWANCE_ISSUER_DRIZZLE_URL", bad)
+		if _, err := config.Load(); err == nil {
+			t.Errorf("ALLOWANCE_ISSUER_DRIZZLE_URL=%q was accepted in production", bad)
+		}
+	}
+	t.Setenv("ALLOWANCE_ENV", "local")
+	t.Setenv("ALLOWANCE_ISSUER_DRIZZLE_URL", "http://localhost:8090")
+	if cfg, err = config.Load(); err != nil || cfg.IssuerDrizzleURL != "http://localhost:8090" {
+		t.Fatalf("local http: %q, %v", cfg.IssuerDrizzleURL, err)
+	}
+}
+
+func TestLoadIssuerDrizzleURL_NeverEchoed(t *testing.T) {
+	setEnv(t, "", "")
+	t.Setenv("ALLOWANCE_ISSUER_DRIZZLE_URL", "https://user:hunter2@drizzle.example")
+	if _, err := config.Load(); err == nil || strings.Contains(err.Error(), "hunter2") {
+		t.Errorf("a URL with credentials must be refused without echoing it: %v", err)
 	}
 }
