@@ -20,10 +20,19 @@ COMPOSE = docker compose -f deploy/compose/compose.yml $(addprefix -f ,$(COMPOSE
 
 RACE ?=
 
-.PHONY: help tools gen check-gen lint test test-contracts test-int test-e2e test-e2e-shop3 up down demo
+# The full check (ADR 0038) runs Drizzle and Pour from DRIZZLE_DIR as its own Compose project, through its own make.
+# Compose reads SHOP3_DIR from the environment, relative to deploy/compose; from a git worktree give both as absolute paths.
+DRIZZLE_DIR ?= ../drizzle-and-pour
+DRIZZLE_STACKS := postgres kafka temporal services
+SMOKE_EXTRA := deploy/compose/compose.shop3.yml deploy/compose/compose.smoke.yml
+# With its extension on Windows, where os/exec needs one.
+DRIZZLECTL = $(BIN)/drizzlectl$(shell go env GOEXE)
+SMOKE_ENV = ALLOWANCE_DRIZZLE_URL=http://127.0.0.1:8090 DRIZZLECTL="$(DRIZZLECTL)"
+
+.PHONY: help tools gen check-gen lint test test-contracts test-int test-e2e test-e2e-shop3 up down demo smoke smoke-down
 
 help:
-	@echo "targets: tools gen check-gen lint test test-contracts test-int test-e2e test-e2e-shop3 up down demo"
+	@echo "targets: tools gen check-gen lint test test-contracts test-int test-e2e test-e2e-shop3 up down demo smoke smoke-down"
 
 # sqlc and goose need Go 1.26 or newer, so go install must be allowed to download it.
 tools:
@@ -86,3 +95,33 @@ demo: up
 # -v removes the data volume, so the next `make up` starts with an empty database.
 down:
 	$(COMPOSE) down -v
+
+# The issuer suite and the card scenarios against the real stacks: Drizzle and Pour's services, Shop3 on network-sim,
+# this gateway, one Anvil and this repo's MockUSDC (ADRs 0031 and 0038). Drizzle's ledger checks its invariants every
+# 5 seconds here. The stacks stay up until make smoke-down, given the same DRIZZLE_DIR and SHOP3_DIR. Never run it
+# while another Drizzle stack or Drizzle's Docker suite runs: they share its project name and host ports.
+smoke:
+	@test -f "$(DRIZZLE_DIR)/deploy/compose/compose.services.yml" || { echo "smoke: no Drizzle services stack in $(DRIZZLE_DIR); set DRIZZLE_DIR"; exit 1; }
+	@grep -qs SHOP3_ACQUIRER_URL "$${SHOP3_DIR:-../shop3}/internal/config/config.go" || { echo "smoke: no Shop3 with the network-sim acquirer in $${SHOP3_DIR:-../shop3}; set SHOP3_DIR"; exit 1; }
+	GOTOOLCHAIN=local go -C "$(DRIZZLE_DIR)" build -o "$(DRIZZLECTL)" ./apps/drizzlectl/cmd/drizzlectl
+	docker network inspect allowance-smoke >/dev/null 2>&1 || docker network create allowance-smoke
+	DRIZZLE_LEDGER_INVARIANT_INTERVAL=5s $(MAKE) -C "$(DRIZZLE_DIR)" up STACKS="$(DRIZZLE_STACKS)"
+	@for service in accounts-api network-sim; do \
+		id=$$(docker ps -q --filter label=com.docker.compose.project=drizzle-and-pour --filter label=com.docker.compose.service=$$service); \
+		if [ -z "$$id" ]; then echo "smoke: Drizzle's $$service is not running"; exit 1; fi; \
+		case " $$(docker network inspect -f '{{range .Containers}}{{.Name}} {{end}}' allowance-smoke)" in \
+			*" drizzle-and-pour-$$service-"*) ;; \
+			*) docker network connect --alias $$service allowance-smoke $$id ;; \
+		esac; \
+	done
+	$(MAKE) up COMPOSE_EXTRA="$(SMOKE_EXTRA)"
+	"$(DRIZZLECTL)" scenario approved-tap
+	$(SMOKE_ENV) go test -tags smoke -count=1 ./internal/issuer/drizzle/
+	$(SMOKE_ENV) go test -tags "e2e shop3 smoke" -count=1 -v -run 'TestScenario_B(10|11|12|13|17|20|21)_' ./test/e2e/ 2>&1 | \
+		grep -E '^(--- (PASS|FAIL)|PASS|FAIL|ok|panic)|scenarios_test.go'
+
+# Every step runs even when one fails, so a half-started smoke is still taken down.
+smoke-down:
+	-$(MAKE) down COMPOSE_EXTRA="$(SMOKE_EXTRA)"
+	-$(MAKE) -C "$(DRIZZLE_DIR)" down STACKS="$(DRIZZLE_STACKS)"
+	-docker network rm allowance-smoke
