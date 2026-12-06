@@ -28,7 +28,7 @@ const (
 
 	microsPerCent    = 10_000
 	maxCheckoutCents = 999_999_999_999 // the largest amount the card network carries
-	maxTokenBytes    = 512             // the longest token the shop accepts on complete
+	maxTokenBytes    = 512             // the shop accepts at most 512 characters on complete; we count bytes, which is stricter
 
 	readyForPayment = "ready_for_payment"
 	tokenRejected   = "token_rejected"
@@ -399,7 +399,7 @@ func (s *Service) paymentToken(ctx context.Context, providerURL string, id uuid.
 	return got.Token, ""
 }
 
-// validToken accepts what the shop takes on complete: 1 to 512 visible ASCII characters.
+// validToken accepts 1 to 512 visible ASCII characters, a subset of what the shop takes on complete.
 func validToken(t string) bool {
 	if t == "" || len(t) > maxTokenBytes {
 		return false

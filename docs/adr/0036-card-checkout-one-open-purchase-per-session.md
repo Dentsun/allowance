@@ -61,7 +61,8 @@ Also:
 - net/http may resend a request that carries an `Idempotency-Key` when a reused connection drops before any reply. That resend has the same key and body, so it is the same request to the shop and to the provider.
 - The card path first runs against the real Shop3 when the Drizzle adapter arrives (task A4.5). Until then it runs against an in-repo double shaped after Shop3's own sources, and the Compose gateway offers no issuer, so only the no-issuer scenario (B20) runs end to end. B11, B12 and B13 are integration tests.
 - `MessageFor` still says "USDC" for the cap and daily-limit declines of a card purchase.
+- After the retry, a 409 whose body is not JSON (a proxy error page, say) stays unclear, because an order it might carry cannot be read. The purchase stays `paying` and every pass replays it until a readable answer settles it. Shop3 always sends JSON on 409.
 
 ## Revisit if
 
-Shop3 or the provider changes which answers it stores or when it records a payment, the ACP version moves, the attempt walk grows long enough to matter (cap it), or a session read starts to carry the order.
+Shop3 or the provider changes which answers it stores or when it records a payment, the ACP version moves, the attempt walk grows long enough to matter (cap it), a session read starts to carry the order, or a `paying` checkout stays unclear for many passes (cap the replays).
