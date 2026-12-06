@@ -2,7 +2,7 @@
 
 A spending gateway for AI agents. An owner creates an agent, the agent gets its own USDC wallet, and the owner can connect a card issuer to give it a card as well. The agent pays through the gateway's MCP tools. The gateway enforces the owner's rules and keeps every key and card number away from the model.
 
-> Status: early. The design is written and the gateway runs with health checks; payments are not built yet. Testnet only, no real cards or money.
+> Status: early. The design is written, the gateway runs with health checks and the local chain has a mock USDC token; payments are not built yet. Testnet only, no real cards or money.
 
 ## What it will do
 
@@ -17,7 +17,7 @@ You need Go 1.25.4, Docker, `make` and `bash`.
 
 ```bash
 make tools   # once: sqlc, goose, oapi-codegen and golangci-lint into ./bin
-make up      # Postgres, Anvil and the gateway, all waited on until healthy
+make up      # Postgres, Anvil (with the mock USDC deployed) and the gateway, all waited on
 make down    # stop everything and delete the database volume
 ```
 
@@ -26,12 +26,14 @@ make down    # stop everything and delete the database volume
 | Gateway | `http://127.0.0.1:8081` (`/healthz`, `/readyz`); run outside Compose it binds `127.0.0.1` unless `ALLOWANCE_HTTP_HOST` says otherwise |
 | Postgres | `127.0.0.1:5433`, user, password and database `allowance` |
 | Anvil (local chain) | `http://127.0.0.1:8546` |
+| Mock USDC (6 decimals, open mint, EIP-3009) | `0x5FbDB2315678afecb367f032d93F642f64180aa3` on Anvil, deployed by `make up`; see [`contracts/`](contracts/README.md) |
 
 Checks, all run locally before a pull request:
 
 - `make lint`
 - `make test`
-- `make test-int` (starts Postgres in a container)
+- `make test-contracts` (the Solidity tests, run in a Docker image)
+- `make test-int` (runs `make test-contracts`, then starts Postgres in a container)
 - `make test-e2e` (runs `make up` first; run `make down` afterwards)
 
 [`env.example`](env.example) lists the variables that override the ports, the gateway's bind address and the database URL.

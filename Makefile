@@ -15,10 +15,10 @@ COMPOSE := docker compose -f deploy/compose/compose.yml
 
 RACE ?=
 
-.PHONY: help tools gen check-gen lint test test-int test-e2e up down
+.PHONY: help tools gen check-gen lint test test-contracts test-int test-e2e up down
 
 help:
-	@echo "targets: tools gen check-gen lint test test-int test-e2e up down"
+	@echo "targets: tools gen check-gen lint test test-contracts test-int test-e2e up down"
 
 # sqlc and goose need Go 1.26 or newer, so go install must be allowed to download it.
 tools:
@@ -44,14 +44,23 @@ lint:
 test:
 	go test $(if $(filter 1,$(RACE)),-race) ./...
 
-test-int:
+# forge-std is a submodule (ADR 0013); this rule checks it out on a fresh clone.
+contracts/lib/forge-std/src/Test.sol:
+	git submodule update --init contracts/lib/forge-std
+
+# The tests run in an image, not on a bind mount: no path conversion on Windows, no root-owned files on Linux.
+test-contracts: contracts/lib/forge-std/src/Test.sol
+	docker build --target test -t allowance-contracts-test -f deploy/compose/contracts.Dockerfile .
+	docker run --rm allowance-contracts-test
+
+test-int: test-contracts
 	go test -tags integration -count=1 ./...
 
 test-e2e: up
 	go test -tags e2e -count=1 ./test/e2e/...
 
 up:
-	$(COMPOSE) up -d --wait --build
+	@status=0; $(COMPOSE) up -d --wait --build || status=$$?; $(COMPOSE) logs --no-log-prefix --tail 1 token-deploy; exit $$status
 
 # -v removes the data volume, so the next `make up` starts with an empty database.
 down:
