@@ -1,6 +1,6 @@
 // Package reasons holds the eleven reasons an agent can be given for a declined or failed payment, with their
-// retry flags, and the tables that map HTTP replies and transport errors onto them. The tables for card codes
-// and issuer errors come with the card rail.
+// retry flags, and the tables that map HTTP replies, transport errors and issuer errors onto them. The table for
+// card codes comes with the card checkout.
 package reasons
 
 import (
@@ -8,6 +8,8 @@ import (
 	"errors"
 	"net"
 	"net/http"
+
+	"github.com/Dentsun/allowance/internal/issuer"
 )
 
 // Reason is what an agent is told when a payment does not go through.
@@ -56,4 +58,18 @@ func FromTransport(err error) Reason {
 		return ProcessorUnavailable
 	}
 	return SellerError
+}
+
+// FromIssuer maps an error from an issuer call to a reason: a broken connection or a missing scope means the
+// card cannot be used, a timeout or outage is retryable, and anything the gateway does not expect is unknown.
+func FromIssuer(err error) Reason {
+	switch {
+	case errors.Is(err, issuer.ErrBroken), errors.Is(err, issuer.ErrMissingScope):
+		return NoFundingSource
+	case errors.Is(err, issuer.ErrUnavailable), errors.Is(err, context.DeadlineExceeded):
+		return ProcessorUnavailable
+	case errors.Is(err, issuer.ErrInsufficientFunds):
+		return InsufficientFunds
+	}
+	return Unknown
 }
