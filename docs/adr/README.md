@@ -35,6 +35,7 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 - 0029 A retryable card decline does not hold the checkout session
 - 0030 Checkout follows ACP 2026-04-17, as Shop3 built it
 - 0035 Onboarding sends a body that cannot change, the real rules follow, and the gateway acts before the issuer
+- 0036 Card checkout: one open purchase per session, tied to it by the purchase key (amends 0029 for an unclear complete)
 
 ## Adding one
 
