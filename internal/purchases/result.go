@@ -27,11 +27,13 @@ const (
 )
 
 // SellerResponse is what the seller sent back, kept as data. Body is UTF-8 text, or base64 when Encoding says so.
+// Truncated is set when the seller sent more than was kept.
 type SellerResponse struct {
 	Status      int    `json:"status"`
 	ContentType string `json:"content_type"`
 	Body        string `json:"body"`
 	Encoding    string `json:"encoding,omitempty"`
+	Truncated   bool   `json:"truncated,omitempty"`
 }
 
 // Result is the answer to a pay request. Status is approved, declined, paid_no_delivery, expired, pending or

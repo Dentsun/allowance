@@ -3,6 +3,7 @@ package api_test
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -159,5 +160,44 @@ func TestV1_BadTokensAre401(t *testing.T) {
 		} else if rec.Body.String() != want.Body.String() {
 			t.Errorf("%s: body differs from the others: %s vs %s", name, rec.Body, want.Body)
 		}
+	}
+}
+
+func TestMCP_MountedOutsideTheOwnerAPI(t *testing.T) {
+	tokens, err := owners.NewTokens(testKey, clock.NewFake(t0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawBody int
+	mcp := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		sawBody = len(b)
+		w.WriteHeader(http.StatusTeapot)
+	})
+	h := api.NewRouter(api.Deps{Tokens: tokens, FingerprintKey: testKey, MCP: mcp})
+
+	// No owner token and no Idempotency-Key are needed: the handler does its own auth.
+	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader("{}"))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusTeapot || sawBody != 2 || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Errorf("POST /mcp = %d, body %d bytes, Cache-Control %q", rec.Code, sawBody, rec.Header().Get("Cache-Control"))
+	}
+
+	// The body limit still applies.
+	big := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(strings.Repeat("a", 1<<20+1)))
+	var readErr error
+	limited := api.NewRouter(api.Deps{Tokens: tokens, FingerprintKey: testKey, MCP: http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, readErr = io.ReadAll(r.Body)
+	})})
+	limited.ServeHTTP(httptest.NewRecorder(), big)
+	if readErr == nil {
+		t.Error("a body over 1 MiB was read in full")
+	}
+
+	// Without a handler the path does not exist.
+	plain, _ := unitRouter(t)
+	if rec := do(plain, http.MethodPost, "/mcp", ""); rec.Code != http.StatusNotFound {
+		t.Errorf("POST /mcp with no MCP handler = %d, want 404", rec.Code)
 	}
 }

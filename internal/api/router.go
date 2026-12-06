@@ -24,9 +24,11 @@ type Deps struct {
 	Replies wallet.Keystore
 	Wallets wallet.Keystore
 	Clock   clock.Clock
+	// MCP serves the agent tools at /mcp with its own agent-key auth, outside the owner API. Nil leaves the path unrouted.
+	MCP http.Handler
 }
 
-// NewRouter returns the gateway's routes: /healthz and /readyz, and the /v1 API behind its middlewares.
+// NewRouter returns the gateway's routes: /healthz and /readyz, /mcp when given, and the /v1 API behind its middlewares.
 func NewRouter(d Deps) http.Handler {
 	r := chi.NewRouter()
 	r.NotFound(func(w http.ResponseWriter, _ *http.Request) { writeError(w, http.StatusNotFound, reasonNotFound) })
@@ -38,6 +40,9 @@ func NewRouter(d Deps) http.Handler {
 
 	if d.Clock == nil {
 		d.Clock = clock.System{}
+	}
+	if d.MCP != nil {
+		r.With(noStore, limitBody).Handle("/mcp", d.MCP)
 	}
 	srv := &server{pool: d.Pool, tokens: d.Tokens, wallets: d.Wallets, clock: d.Clock}
 	// A group, not ChiServerOptions.Middlewares: the generated wrapper binds parameters before those run,
