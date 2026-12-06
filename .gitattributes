@@ -1,3 +1,8 @@
 * text=auto eol=lf
 *.png binary
 *.jpg binary
+
+# Built by `make gen` from the SQL and OpenAPI sources (and templ files); GitHub folds them in diffs. Edit the source, not these.
+*.gen.go linguist-generated=true
+**/internal/db/*.go linguist-generated=true
+*_templ.go linguist-generated=true
