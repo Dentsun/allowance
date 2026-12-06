@@ -99,10 +99,13 @@ down:
 # The issuer suite and the card scenarios against the real stacks: Drizzle and Pour's services, Shop3 on network-sim,
 # this gateway, one Anvil and this repo's MockUSDC (ADRs 0031 and 0038). Drizzle's ledger checks its invariants every
 # 5 seconds here. The stacks stay up until make smoke-down, given the same DRIZZLE_DIR and SHOP3_DIR. Never run it
-# while another Drizzle stack or Drizzle's Docker suite runs: they share its project name and host ports.
+# while another Drizzle stack or Drizzle's Docker suite runs: they share its project name and host ports. A database
+# left by any Drizzle checkout keeps that checkout's migrations, which DRIZZLE_DIR's services may not match, so smoke
+# refuses to start on one rather than delete what may be another run's data.
 smoke:
 	@test -f "$(DRIZZLE_DIR)/deploy/compose/compose.services.yml" || { echo "smoke: no Drizzle services stack in $(DRIZZLE_DIR); set DRIZZLE_DIR"; exit 1; }
 	@grep -qs SHOP3_ACQUIRER_URL "$${SHOP3_DIR:-../shop3}/internal/config/config.go" || { echo "smoke: no Shop3 with the network-sim acquirer in $${SHOP3_DIR:-../shop3}; set SHOP3_DIR"; exit 1; }
+	@! docker volume inspect drizzle-and-pour_pgdata >/dev/null 2>&1 || { echo "smoke: a Drizzle and Pour database already exists (volume drizzle-and-pour_pgdata); stop that stack first, with make smoke-down or Drizzle's make down"; exit 1; }
 	GOTOOLCHAIN=local go -C "$(DRIZZLE_DIR)" build -o "$(DRIZZLECTL)" ./apps/drizzlectl/cmd/drizzlectl
 	docker network inspect allowance-smoke >/dev/null 2>&1 || docker network create allowance-smoke
 	DRIZZLE_LEDGER_INVARIANT_INTERVAL=5s $(MAKE) -C "$(DRIZZLE_DIR)" up STACKS="$(DRIZZLE_STACKS)"
