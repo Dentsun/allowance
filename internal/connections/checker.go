@@ -79,9 +79,9 @@ func (c *Checker) check(ctx context.Context, q *db.Queries, row db.IssuerConnect
 		slog.ErrorContext(ctx, "issuer check: cannot open the secret", "connection", row.ID, "error", err)
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
-	defer cancel()
-	_, err = v.Verify(ctx, conn)
+	vctx, cancel := context.WithTimeout(ctx, checkTimeout)
+	_, err = v.Verify(vctx, conn)
+	cancel()
 	now := c.clock.Now()
 	switch {
 	case err == nil:

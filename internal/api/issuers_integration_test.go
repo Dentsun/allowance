@@ -206,7 +206,7 @@ func TestConnection_SecretNeverInReply(t *testing.T) {
 	}
 }
 
-// The same key and body replays the first reply byte for byte and calls the issuer once.
+// B10: the same key and body replays the first reply byte for byte and calls the issuer once.
 func TestConnect_Duplicate(t *testing.T) {
 	e := newEnv(t)
 	_, token := e.signUp("a@example.com")
@@ -228,6 +228,7 @@ func TestConnect_Duplicate(t *testing.T) {
 	}
 }
 
+// B10: parallel requests with one key make one connection and one issuer call.
 func TestConnect_Concurrent(t *testing.T) {
 	e := newLimitedEnv(t)
 	_, token := e.signUp("a@example.com")
@@ -364,6 +365,7 @@ func TestDisconnect_RemovesTheConnectionAndItsSecret(t *testing.T) {
 	}
 }
 
+// B10: a repeated disconnect with the same key replays the first reply and removes the connection once.
 func TestDisconnect_Duplicate(t *testing.T) {
 	e := newEnv(t)
 	_, token := e.signUp("a@example.com")
@@ -378,6 +380,7 @@ func TestDisconnect_Duplicate(t *testing.T) {
 	}
 }
 
+// B10: parallel disconnects with one key remove the connection once.
 func TestDisconnect_Concurrent(t *testing.T) {
 	e := newLimitedEnv(t)
 	_, token := e.signUp("a@example.com")

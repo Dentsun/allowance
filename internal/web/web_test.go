@@ -97,6 +97,8 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(http.StatusUnprocessableEntity, "missing_scope")
 		case "outage-secret":
 			fail(http.StatusBadGateway, "issuer_unavailable")
+		case "reused-key-secret":
+			fail(http.StatusConflict, "idempotency_conflict")
 		case "":
 			fail(http.StatusBadRequest, "invalid_request")
 		default:
@@ -106,6 +108,10 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`{}`))
 		}
 	case "DELETE /v1/issuer-connections/drizzle":
+		if r.Header.Get("Idempotency-Key") == "reused-key" {
+			fail(http.StatusConflict, "idempotency_conflict")
+			return
+		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		if f.linked == "" {
@@ -458,5 +464,21 @@ func TestConnections_BrokenIsSaidPlainlyAndDisconnectWorks(t *testing.T) {
 	rec = g.do(http.MethodPost, "/connections/delete", url.Values{}, c)
 	if !strings.Contains(rec.Body.String(), "was not found") {
 		t.Errorf("a second disconnect: %s", rec.Body)
+	}
+}
+
+// B10: a key the API has already seen on another request is told to the owner as a stale form, not as a wrong secret
+// or a missing connection.
+func TestConnections_ReusedKeyAsksForAReload(t *testing.T) {
+	g := newRig(t)
+	c := g.login(t)
+	g.api.linked = "active"
+	for name, rec := range map[string]*httptest.ResponseRecorder{
+		"link":   g.do(http.MethodPost, "/connections", url.Values{"client_id": {"c"}, "client_secret": {"reused-key-secret"}, "idem": {"k"}}, c),
+		"unlink": g.do(http.MethodPost, "/connections/delete", url.Values{"idem": {"reused-key"}}, c),
+	} {
+		if !strings.Contains(rec.Body.String(), "already submitted") {
+			t.Errorf("%s: %s", name, rec.Body)
+		}
 	}
 }

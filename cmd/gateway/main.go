@@ -95,7 +95,7 @@ func run() error {
 	pay := purchases.NewService(pool, clock.System{}, budget.NewService(pool, clock.System{}, chain), chain, signedPayments,
 		purchases.Settings{ChainID: cfg.ChainID, Token: cfg.TokenAddress, HTTPHosts: cfg.SellerHTTPHosts})
 
-	// Without ALLOWANCE_ISSUER_DRIZZLE_URL the drizzle issuer is not offered: its routes answer 404 and no check runs.
+	// Without ALLOWANCE_ISSUER_DRIZZLE_URL linking answers 404 and no check runs; a connection saved earlier stays readable and removable.
 	var issuers map[string]api.IssuerTarget
 	verifiers := map[string]issuer.Verifier{}
 	if cfg.IssuerDrizzleURL != "" {

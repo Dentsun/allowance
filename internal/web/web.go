@@ -342,6 +342,8 @@ func linkError(status int, reason string) string {
 		return "Drizzle could not be reached. Try again in a moment."
 	case "not_found":
 		return "Drizzle is not set up on this gateway."
+	case "idempotency_conflict":
+		return "This form was already submitted. Reload the page and try again."
 	}
 	if status >= 500 {
 		return serverTrouble
@@ -364,6 +366,8 @@ func (s *server) unlink(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 	case reasonOf(body) == "connection_in_use":
 		s.showConnections(w, r, token, connectionsPage{Error: "Agents are still connected through this link. Disconnect them first."})
+	case reasonOf(body) == "idempotency_conflict":
+		s.showConnections(w, r, token, connectionsPage{Error: "This form was already submitted. Reload the page and try again."})
 	case status >= 500:
 		s.showConnections(w, r, token, connectionsPage{Error: serverTrouble})
 	default:
