@@ -34,6 +34,9 @@ func TestReserve_InvalidRequestIsRefusedBeforeTheDatabase(t *testing.T) {
 		"host with path":  func(r *budget.Request) { r.SellerHost = "shop.example/x" },
 		"no currency":     func(r *budget.Request) { r.Currency = "" },
 		"other currency":  func(r *budget.Request) { r.Currency = "EUR" },
+		"wallet in USD":   func(r *budget.Request) { r.Currency = "USD" },
+		"card in USDC":    func(r *budget.Request) { r.Source, r.Rail = "card", "checkout" },
+		"card in usd":     func(r *budget.Request) { r.Source, r.Rail, r.Currency = "card", "checkout", "usd" },
 		"blank category":  func(r *budget.Request) { r.Category = "  " },
 		"control in cat":  func(r *budget.Request) { r.Category = "a\x01b" },
 	}

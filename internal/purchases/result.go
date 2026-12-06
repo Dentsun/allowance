@@ -3,6 +3,7 @@ package purchases
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 
 	"github.com/google/uuid"
 
@@ -15,16 +16,36 @@ import (
 // The statuses of a Result that are not purchase statuses.
 const (
 	StatusFree    = "free"    // the seller did not ask for payment, so nothing was bought and nothing is recorded
-	StatusPending = "pending" // the payment is not settled yet: send the same request ID to ask again
+	StatusPending = "pending" // the payment is not settled yet: send the same request ID (or checkout session) to ask again
 )
 
-// RulePayee is the Decline rule for a seller whose payee differs from the one on file. The other rules are budget's.
-const RulePayee = "payee"
+// The Decline rules the pay flows add to budget's.
+const (
+	RulePayee    = "payee"     // the seller's payee differs from the one on file
+	RuleMerchant = "merchant"  // the shop's merchant ID differs from its descriptor's
+	RuleCardCode = "card_code" // the card issuer declined; Subject is the response code when it is two digits
+)
 
 const (
-	sameIDAdvice = " Send it again with the same request ID."
-	newIDAdvice  = " Send it again with a new request ID."
+	sameIDAdvice   = " Send it again with the same request ID."
+	newIDAdvice    = " Send it again with a new request ID."
+	checkoutAdvice = " Call pay_checkout again for this checkout session."
 )
+
+// cardCode is the only form of a shop's response code that reaches a sentence.
+var cardCode = regexp.MustCompile(`^[0-9]{2}$`)
+
+// advice is the retry sentence for a rail: a checkout is retried by its session, an x402 payment by a request ID that
+// is the same while the outcome is open and new once it has failed.
+func advice(rail string, sameID bool) string {
+	switch {
+	case rail == "checkout":
+		return checkoutAdvice
+	case sameID:
+		return sameIDAdvice
+	}
+	return newIDAdvice
+}
 
 // SellerResponse is what the seller sent back, kept as data. Body is UTF-8 text, or base64 when Encoding says so.
 // Truncated is set when the seller sent more than was kept.
@@ -49,6 +70,7 @@ type Result struct {
 	Currency       string
 	Source         string
 	PaymentRef     string
+	OrderID        string // the shop's order, for an approved card checkout
 	SellerResponse *SellerResponse
 }
 
@@ -72,6 +94,7 @@ type settlementDetail struct {
 type stored struct {
 	Decline        *budget.Decline   `json:"decline,omitempty"`
 	Payment        *payment          `json:"payment,omitempty"`
+	Checkout       *checkoutRecord   `json:"checkout,omitempty"`
 	SellerResponse *SellerResponse   `json:"seller_response,omitempty"`
 	Settlement     *settlementDetail `json:"settlement,omitempty"`
 }
@@ -92,13 +115,13 @@ func resultFor(p db.GetPurchaseRow) Result {
 	r := Result{PurchaseID: p.ID, Amount: money.Format(p.AmountMicro), Currency: p.Currency, Source: p.Source}
 	switch p.Status {
 	case "approved":
-		r.Status, r.PaymentRef, r.SellerResponse = "approved", p.PaymentRef, st.SellerResponse
+		r.Status, r.PaymentRef, r.OrderID, r.SellerResponse = "approved", p.PaymentRef, p.OrderID, st.SellerResponse
 	case "paid_no_delivery":
 		r.Status, r.Reason, r.PaymentRef, r.SellerResponse = "paid_no_delivery", reasons.SellerError, p.PaymentRef, st.SellerResponse
 		r.Message = "The payment was sent and the seller did not deliver. It will not be paid again."
 	case "expired":
 		r.Status, r.Reason, r.Retryable, r.SellerResponse = "expired", reasons.PaymentExpired, true, st.SellerResponse
-		r.Message = MessageFor(budget.Decline{Reason: reasons.PaymentExpired}) + newIDAdvice
+		r.Message = MessageFor(budget.Decline{Reason: reasons.PaymentExpired}) + advice(p.Rail, false)
 	case "declined":
 		d := budget.Decline{Reason: reasons.Reason(p.Reason)}
 		if st.Decline != nil {
@@ -106,11 +129,11 @@ func resultFor(p db.GetPurchaseRow) Result {
 		}
 		r.Status, r.Reason, r.Retryable, r.Message = "declined", d.Reason, d.Reason.Retryable(), MessageFor(d)
 		if r.Retryable {
-			r.Message += newIDAdvice
+			r.Message += advice(p.Rail, false)
 		}
 	case "reserved", "paying":
 		r.Status, r.Reason, r.Retryable = StatusPending, reasons.ProcessorUnavailable, true
-		r.Message = "The payment is still being settled." + sameIDAdvice
+		r.Message = "The payment is still being settled." + advice(p.Rail, true)
 	default:
 		r.Status, r.Reason, r.Message = p.Status, reasons.Unknown, MessageFor(budget.Decline{Reason: reasons.Unknown})
 	}
@@ -118,10 +141,15 @@ func resultFor(p db.GetPurchaseRow) Result {
 }
 
 // unrecorded is the answer to a failure before any purchase was written: nothing was reserved or paid.
-func unrecorded(reason reasons.Reason) Result {
+func unrecorded(reason reasons.Reason) Result { return unrecordedOn("x402", reason) }
+
+// unrecordedCheckout is unrecorded for a card checkout, whose retry names the session.
+func unrecordedCheckout(reason reasons.Reason) Result { return unrecordedOn("checkout", reason) }
+
+func unrecordedOn(rail string, reason reasons.Reason) Result {
 	r := Result{Status: "declined", Reason: reason, Retryable: reason.Retryable(), Message: MessageFor(budget.Decline{Reason: reason})}
 	if r.Retryable {
-		r.Message += sameIDAdvice
+		r.Message += advice(rail, true)
 	}
 	return r
 }
@@ -147,6 +175,13 @@ func MessageFor(d budget.Decline) string {
 		return fmt.Sprintf("The amount %s is more than the %s available in the wallet.", usdc("amount_micro"), usdc("available_micro"))
 	case RulePayee:
 		return "The seller's payee address is not the one on file for this seller."
+	case RuleMerchant:
+		return "The shop's merchant ID is not the one on file for this seller."
+	case RuleCardCode:
+		if cardCode.MatchString(d.Subject) {
+			return "The card issuer declined the payment (response code " + d.Subject + ")."
+		}
+		return "The card issuer declined the payment."
 	}
 	switch d.Reason {
 	case reasons.InsufficientFunds:
