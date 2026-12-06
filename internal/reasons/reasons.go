@@ -1,6 +1,5 @@
 // Package reasons holds the eleven reasons an agent can be given for a declined or failed payment, with their
-// retry flags, and the tables that map HTTP replies and transport errors onto them. The tables for card codes
-// and issuer errors come with the card rail.
+// retry flags, and the tables that map HTTP replies, transport errors, issuer errors and card response codes onto them.
 package reasons
 
 import (
@@ -8,6 +7,8 @@ import (
 	"errors"
 	"net"
 	"net/http"
+
+	"github.com/Dentsun/allowance/internal/issuer"
 )
 
 // Reason is what an agent is told when a payment does not go through.
@@ -56,4 +57,46 @@ func FromTransport(err error) Reason {
 		return ProcessorUnavailable
 	}
 	return SellerError
+}
+
+// FromIssuer maps an error from an issuer call to a reason: a broken connection or a missing scope means the
+// card cannot be used, a timeout or outage is retryable, and anything the gateway does not expect is unknown.
+func FromIssuer(err error) Reason {
+	switch {
+	case errors.Is(err, issuer.ErrBroken), errors.Is(err, issuer.ErrMissingScope):
+		return NoFundingSource
+	case errors.Is(err, issuer.ErrUnavailable), errors.Is(err, context.DeadlineExceeded):
+		return ProcessorUnavailable
+	case errors.Is(err, issuer.ErrInsufficientFunds):
+		return InsufficientFunds
+	}
+	return Unknown
+}
+
+// FromCardCode maps the response code of a declined card payment to a reason. Code 14 (no such card) within moments
+// of onboarding is the issuer still opening the card, so it is retryable; later it means the agent has no usable card.
+// A code the gateway does not know is unknown.
+func FromCardCode(code string, justOnboarded bool) Reason {
+	switch code {
+	case "51":
+		return InsufficientFunds
+	case "61":
+		return LimitExceeded
+	case "57":
+		return SellerNotAllowed
+	case "62":
+		return AgentFrozen
+	case "54":
+		return AgentExpired
+	case "14":
+		if justOnboarded {
+			return ProcessorUnavailable
+		}
+		return NoFundingSource
+	case "05", "12", "13", "30":
+		return SellerError
+	case "91", "96":
+		return ProcessorUnavailable
+	}
+	return Unknown
 }

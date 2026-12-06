@@ -5,10 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Dentsun/allowance/internal/api"
@@ -32,8 +35,27 @@ type Runner struct {
 	RPCURL, Token string
 	// Faults runs `fault` steps; it may be nil for a scenario that has none.
 	Faults Faults
+	// Shop is Shop3 as this process reaches it, such as http://127.0.0.1:8082, for the sessions pay_checkout steps name.
+	Shop string
+	// Issuer drives the card issuer for a scenario with an issuer setup; it may be nil for one without.
+	Issuer IssuerDriver
 	Out    io.Writer
 }
+
+// run is the state of one scenario run.
+type run struct {
+	Runner
+	sc       *Scenario
+	owner    *ownerclient.Client
+	agents   map[string]uuid.UUID // scenario agent ID to gateway agent ID
+	sessions map[string]*sdk.ClientSession
+	paused   map[string]bool
+	issuer   IssuerOwner
+	shop     map[string]string // session name to checkout session ID
+}
+
+// errSmokeOnly marks a check only the real issuer can answer, which is not run against the fake (ADR 0007).
+var errSmokeOnly = errors.New("smoke only, not run against the fake issuer")
 
 type bearer struct{ key string }
 
@@ -46,27 +68,33 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 // Run provisions the scenario's agents and runs its steps in order. It stops at the first step that does not
 // match and always resumes any service it paused.
 func (r Runner) Run(ctx context.Context, sc *Scenario) (err error) {
-	sessions, err := r.provision(ctx, sc)
+	x := &run{Runner: r, sc: sc, owner: ownerclient.New(r.Gateway), agents: map[string]uuid.UUID{},
+		sessions: map[string]*sdk.ClientSession{}, paused: map[string]bool{}, shop: map[string]string{}}
+	err = x.provision(ctx)
 	defer func() {
-		for _, s := range sessions {
+		for _, s := range x.sessions {
 			_ = s.Close()
 		}
 	}()
 	if err != nil {
 		return err
 	}
-	paused := map[string]bool{}
 	defer func() {
 		uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unpauseTimeout) // a hung docker call must not hang a Ctrl-C
 		defer cancel()
-		for service := range paused {
+		for service := range x.paused {
 			if uerr := r.Faults.Unpause(uctx, service); uerr != nil {
 				err = errors.Join(err, uerr)
 			}
 		}
 	}()
 	for i, s := range sc.Steps {
-		if err := r.step(ctx, sc, sessions, paused, s); err != nil {
+		err := x.step(ctx, s)
+		if errors.Is(err, errSmokeOnly) {
+			_, _ = fmt.Fprintf(r.Out, "skip %s step %d: %s: %v\n", sc.Name, i+1, s.describe(), err)
+			continue
+		}
+		if err != nil {
 			return fmt.Errorf("%s: step %d: %w", sc.Name, i+1, err)
 		}
 		_, _ = fmt.Fprintf(r.Out, "ok   %s step %d: %s\n", sc.Name, i+1, s.describe())
@@ -82,6 +110,20 @@ func (s Step) describe() string {
 		return "unpause " + s.Fault.Unpause
 	case s.Wait != "":
 		return "wait " + s.Wait
+	case s.Owner != nil && s.Owner.Connect != "":
+		return "connect " + s.Owner.Connect + " with " + s.Owner.Allocation
+	case s.Owner != nil && s.Owner.Disconnect != "":
+		return "disconnect " + s.Owner.Disconnect
+	case s.Owner != nil:
+		return "link a new key pair"
+	case s.Issuer != nil && s.Issuer.Revoke:
+		return "revoke the key pair at the issuer"
+	case s.Issuer != nil:
+		return "issuer rule " + s.Issuer.Rule + " for " + s.Agent
+	case s.Check != nil:
+		return strings.TrimSpace("check " + s.Agent + " " + show(s.Check))
+	case s.Session != "":
+		return s.Tool + " session " + s.Session
 	}
 	if id, ok := s.Args["request_id"]; ok {
 		return fmt.Sprintf("%s %v", s.Tool, id)
@@ -89,35 +131,40 @@ func (s Step) describe() string {
 	return s.Tool
 }
 
-// provision returns the sessions it opened even when it fails, so the caller can close them.
-func (r Runner) provision(ctx context.Context, sc *Scenario) (map[string]*sdk.ClientSession, error) {
-	owner := ownerclient.New(r.Gateway)
-	if err := owner.SignUp(ctx, r.OwnerEmail, r.OwnerPassword); err != nil && !ownerclient.IsStatus(err, http.StatusConflict) {
-		return nil, fmt.Errorf("sign up: %w", err)
+// provision signs the owner up, links the issuer when the scenario has one, and creates the agents. The sessions it
+// opened stay in x.sessions even when it fails, so the caller can close them.
+func (x *run) provision(ctx context.Context) error {
+	if err := x.owner.SignUp(ctx, x.OwnerEmail, x.OwnerPassword); err != nil && !ownerclient.IsStatus(err, http.StatusConflict) {
+		return fmt.Errorf("sign up: %w", err)
 	}
-	if err := owner.Login(ctx, r.OwnerEmail, r.OwnerPassword); err != nil {
-		return nil, fmt.Errorf("log in: %w", err)
+	if err := x.owner.Login(ctx, x.OwnerEmail, x.OwnerPassword); err != nil {
+		return fmt.Errorf("log in: %w", err)
 	}
-	sessions := map[string]*sdk.ClientSession{}
-	for _, a := range sc.Agents {
-		key, err := r.createAgent(ctx, owner, sc.Name, a)
-		if err != nil {
-			return sessions, fmt.Errorf("agent %s: %w", a.ID, err)
+	if x.sc.Issuer != nil {
+		if err := x.linkIssuer(ctx); err != nil {
+			return fmt.Errorf("issuer setup: %w", err)
 		}
+	}
+	for _, a := range x.sc.Agents {
+		id, key, err := x.createAgent(ctx, x.owner, x.sc.Name, a)
+		if err != nil {
+			return fmt.Errorf("agent %s: %w", a.ID, err)
+		}
+		x.agents[a.ID] = id
 		transport := &sdk.StreamableClientTransport{
-			Endpoint: r.Gateway + "/mcp", HTTPClient: &http.Client{Transport: bearer{key}, Timeout: callTimeout}, DisableStandaloneSSE: true,
+			Endpoint: x.Gateway + "/mcp", HTTPClient: &http.Client{Transport: bearer{key}, Timeout: callTimeout}, DisableStandaloneSSE: true,
 		}
 		s, err := sdk.NewClient(&sdk.Implementation{Name: "allowance-runner", Version: "v0"}, nil).Connect(ctx, transport, nil)
 		if err != nil {
-			return sessions, fmt.Errorf("agent %s: connect to /mcp: %w", a.ID, err)
+			return fmt.Errorf("agent %s: connect to /mcp: %w", a.ID, err)
 		}
-		sessions[a.ID] = s
+		x.sessions[a.ID] = s
 	}
-	return sessions, nil
+	return nil
 }
 
-// createAgent makes one scenario agent and returns its key, which never leaves this process.
-func (r Runner) createAgent(ctx context.Context, owner *ownerclient.Client, scenario string, a Agent) (string, error) {
+// createAgent makes one scenario agent and returns its ID and its key, which never leaves this process.
+func (r Runner) createAgent(ctx context.Context, owner *ownerclient.Client, scenario string, a Agent) (uuid.UUID, string, error) {
 	in := api.AgentCreate{Name: scenario + " " + a.ID, Rules: api.RulesInput{PerPurchase: a.Rules.PerPurchase, Daily: a.Rules.Daily}}
 	if a.Rules.AnySeller {
 		in.Rules.AnySeller = &a.Rules.AnySeller
@@ -132,27 +179,27 @@ func (r Runner) createAgent(ctx context.Context, owner *ownerclient.Client, scen
 	}
 	agent, err := owner.CreateAgent(ctx, in)
 	if err != nil {
-		return "", err
+		return uuid.Nil, "", err
 	}
 	if a.Fund != "" {
 		micros, err := money.Parse(a.Fund)
 		if err != nil {
-			return "", fmt.Errorf("fund %q: %w", a.Fund, err)
+			return uuid.Nil, "", fmt.Errorf("fund %q: %w", a.Fund, err)
 		}
 		if err := devchain.Mint(ctx, r.RPCURL, r.Token, agent.WalletAddress, micros); err != nil {
-			return "", err
+			return uuid.Nil, "", err
 		}
 	}
 	if a.Frozen {
 		frozen := true
 		if _, err := owner.PatchAgent(ctx, agent.Id, api.AgentUpdate{Frozen: &frozen}); err != nil {
-			return "", err
+			return uuid.Nil, "", err
 		}
 	}
-	return agent.Key, nil
+	return agent.Id, agent.Key, nil
 }
 
-func (r Runner) step(ctx context.Context, sc *Scenario, sessions map[string]*sdk.ClientSession, paused map[string]bool, s Step) error {
+func (x *run) step(ctx context.Context, s Step) error {
 	switch {
 	case s.Wait != "":
 		d, _ := time.ParseDuration(s.Wait)
@@ -163,24 +210,41 @@ func (r Runner) step(ctx context.Context, sc *Scenario, sessions map[string]*sdk
 			return ctx.Err()
 		}
 	case s.Fault != nil:
-		if r.Faults == nil {
+		if x.Faults == nil {
 			return errors.New("the scenario has a fault step and the runner has no way to inject faults")
 		}
 		if s.Fault.Pause != "" {
-			paused[s.Fault.Pause] = true
-			return r.Faults.Pause(ctx, s.Fault.Pause)
+			x.paused[s.Fault.Pause] = true
+			return x.Faults.Pause(ctx, s.Fault.Pause)
 		}
-		err := r.Faults.Unpause(ctx, s.Fault.Unpause)
+		err := x.Faults.Unpause(ctx, s.Fault.Unpause)
 		if err == nil {
-			delete(paused, s.Fault.Unpause) // a failed unpause stays marked so the exit cleanup retries it
+			delete(x.paused, s.Fault.Unpause) // a failed unpause stays marked so the exit cleanup retries it
 		}
 		return err
+	case s.Owner != nil:
+		return x.ownerStep(ctx, *s.Owner)
+	case s.Issuer != nil:
+		return x.issuerStep(ctx, s.Agent, *s.Issuer)
+	case s.Check != nil:
+		return x.check(ctx, s.Agent, *s.Check)
 	}
 	agent := s.Agent
 	if agent == "" {
-		agent = sc.Agents[0].ID
+		agent = x.sc.Agents[0].ID
 	}
-	return r.call(ctx, sessions[agent], s)
+	if s.Session != "" {
+		id, err := x.shopSession(ctx, s.Session)
+		if err != nil {
+			return err
+		}
+		s.Args = maps.Clone(s.Args)
+		if s.Args == nil {
+			s.Args = map[string]any{}
+		}
+		s.Args["checkout_session_id"] = id
+	}
+	return x.call(ctx, x.sessions[agent], s)
 }
 
 // call makes the step's tool call Times times and checks every reply.

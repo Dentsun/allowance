@@ -41,6 +41,15 @@ type fakeGateway struct {
 	// stateful makes /mcp hand out sessions, so closing one shows up as a DELETE.
 	stateful bool
 	deletes  atomic.Int32
+	// issuerCalls records the issuer routes: method, path and, for a connect or a link, the body.
+	issuerCalls []string
+}
+
+func (g *fakeGateway) record(r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.issuerCalls = append(g.issuerCalls, strings.TrimSpace(r.Method+" "+r.URL.Path+" "+string(body)))
 }
 
 func newFakeGateway(t *testing.T, opts ...func(*fakeGateway)) *fakeGateway {
@@ -76,6 +85,20 @@ func newFakeGateway(t *testing.T, opts ...func(*fakeGateway)) *fakeGateway {
 		g.patched++
 		g.mu.Unlock()
 		_, _ = w.Write([]byte(`{}`))
+	})
+	link := `{"issuer":"drizzle","status":"closed","synced":true,"card":{"last4":"0002","expiry":"3012"}}`
+	for _, route := range []string{"POST /v1/agents/{id}/issuer", "DELETE /v1/agents/{id}/issuer", "POST /v1/agents/{id}/issuer/card"} {
+		mux.HandleFunc(route, func(w http.ResponseWriter, r *http.Request) {
+			g.record(r)
+			_, _ = w.Write([]byte(link))
+		})
+	}
+	mux.HandleFunc("PUT /v1/issuer-connections/drizzle", func(w http.ResponseWriter, r *http.Request) {
+		g.record(r)
+		_, _ = w.Write([]byte(`{"issuer":"drizzle","status":"active"}`))
+	})
+	mux.HandleFunc("GET /v1/issuer-connections/drizzle", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"issuer":"drizzle","status":"active"}`))
 	})
 	mux.HandleFunc("POST /rpc", func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -252,5 +275,116 @@ func TestRun_ProvisioningThatFailsPartwayClosesTheSessionsAlreadyOpen(t *testing
 	}
 	if got := g.deletes.Load(); got != 1 {
 		t.Errorf("%d MCP sessions closed, want the first agent's 1", got)
+	}
+}
+
+// stubIssuer is an IssuerDriver in memory that records what the runner asked of it.
+type stubIssuer struct {
+	smoke bool
+	calls []string
+	main  int64
+}
+
+func (s *stubIssuer) Smoke() bool { return s.smoke }
+func (s *stubIssuer) NewOwner(_ context.Context, micros int64) (IssuerOwner, error) {
+	s.calls = append(s.calls, fmt.Sprintf("new owner %d", micros))
+	s.main = micros
+	return s, nil
+}
+func (s *stubIssuer) TrialBalance(context.Context) error {
+	s.calls = append(s.calls, "trial balance")
+	return nil
+}
+func (s *stubIssuer) Pair() (string, string) { return "client-1", "stub-secret" }
+func (s *stubIssuer) NewPair(context.Context) error {
+	s.calls = append(s.calls, "new pair")
+	return nil
+}
+func (s *stubIssuer) Revoke(context.Context) error {
+	s.calls = append(s.calls, "revoke")
+	return nil
+}
+func (s *stubIssuer) SetRule(_ context.Context, agent, rule string) (bool, error) {
+	s.calls = append(s.calls, "rule "+rule+" "+agent)
+	return true, nil
+}
+func (s *stubIssuer) SetCard(_ context.Context, agent, outcome string) (bool, error) {
+	s.calls = append(s.calls, "card "+outcome+" "+agent)
+	return !s.smoke, nil
+}
+func (s *stubIssuer) MainBalance(context.Context) (int64, error) { return s.main, nil }
+func (s *stubIssuer) Agent(_ context.Context, agent string) (AgentFunds, error) {
+	s.calls = append(s.calls, "read agent "+agent)
+	return AgentFunds{AvailableMicros: 50_000_000}, nil
+}
+
+const issuerRunDoc = `
+name: issuer
+issuer: {fund: "100.00"}
+agents:
+  - id: a
+    rules: {per_purchase: "50.00", daily: "100.00"}
+    card: {fake_outcome: insufficient_funds}
+steps:
+  - owner: {connect: a, allocation: "50.00"}
+  - check: {main_balance: "100.00", connection: active}
+  - {agent: a, check: {available: "50.00", held: "0.00", mode: smoke}}
+  - {agent: a, check: {link: closed}}
+`
+
+func TestRun_ConnectStepCallsTheOwnerRoute(t *testing.T) {
+	g := newFakeGateway(t)
+	sc, err := Parse([]byte(issuerRunDoc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	iss := &stubIssuer{}
+	r := runner(g, io.Discard, nil)
+	r.Issuer = iss
+	if err := r.Run(context.Background(), sc); err != nil {
+		t.Fatal(err)
+	}
+	agent := "0190a000-0000-7000-8000-000000000001"
+	want := []string{
+		`PUT /v1/issuer-connections/drizzle {"client_id":"client-1","client_secret":"stub-secret"}`,
+		`POST /v1/agents/` + agent + `/issuer {"opening_allocation":"50.00"}`,
+		`POST /v1/agents/` + agent + `/issuer/card`,
+		`DELETE /v1/agents/` + agent + `/issuer`,
+	}
+	if strings.Join(g.issuerCalls, "\n") != strings.Join(want, "\n") {
+		t.Errorf("gateway calls:\n%s\nwant:\n%s", strings.Join(g.issuerCalls, "\n"), strings.Join(want, "\n"))
+	}
+	if got := strings.Join(iss.calls, ","); got != "new owner 100000000,card insufficient_funds "+agent {
+		t.Errorf("issuer calls = %s, want the owner made, then the fake card set on the gateway's agent ID", got)
+	}
+}
+
+func TestRun_SmokeOnlyCheckIsNotRunInFakeMode(t *testing.T) {
+	g := newFakeGateway(t)
+	sc, err := Parse([]byte(issuerRunDoc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	iss := &stubIssuer{}
+	var out bytes.Buffer
+	r := runner(g, &out, nil)
+	r.Issuer = iss
+	if err := r.Run(context.Background(), sc); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.Join(iss.calls, ","), "read agent") {
+		t.Errorf("issuer calls = %v: a smoke-only check read the fake", iss.calls)
+	}
+	if !strings.Contains(out.String(), "smoke only") {
+		t.Errorf("output does not say the check is smoke only:\n%s", out.String())
+	}
+
+	iss = &stubIssuer{smoke: true}
+	r.Issuer, r.Out = iss, io.Discard
+	if err := r.Run(context.Background(), sc); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(iss.calls, ","), "read agent") {
+		t.Errorf("issuer calls = %v: against the real issuer the smoke-only check must run", iss.calls)
 	}
 }

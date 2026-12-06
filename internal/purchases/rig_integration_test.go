@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -178,6 +180,8 @@ type agentOpts struct {
 	payee      string
 	expires    *time.Time
 	status     string
+	blocked    []string // blocked categories
+	anySeller  bool
 }
 
 // agent stores an agent with its own sealed wallet key, rules that allow the test seller and funds in its wallet.
@@ -211,7 +215,7 @@ func (r *rig) agent(o agentOpts) db.Agent {
 		err = r.q.CreateWalletKey(ctx, db.CreateWalletKeyParams{Ref: ref, AgentID: a.ID, KeyEnc: enc})
 	}
 	if err == nil {
-		_, err = r.q.CreateRules(ctx, db.CreateRulesParams{AgentID: a.ID, PerPurchaseMicro: o.per, DailyMicro: o.daily, BlockedCategories: []string{}})
+		_, err = r.q.CreateRules(ctx, db.CreateRulesParams{AgentID: a.ID, PerPurchaseMicro: o.per, DailyMicro: o.daily, AnySeller: o.anySeller, BlockedCategories: append([]string{}, o.blocked...)})
 	}
 	for _, h := range o.sellers {
 		if err == nil {
@@ -236,6 +240,14 @@ func (r *rig) agent(o agentOpts) db.Agent {
 	r.agentIDs = append(r.agentIDs, a.ID)
 	r.syncClock()
 	return a
+}
+
+// setDelivery sets the owner's NFT delivery address.
+func (r *rig) setDelivery(address string) {
+	r.t.Helper()
+	if _, err := r.q.SetDeliveryAddress(context.Background(), db.SetDeliveryAddressParams{ID: r.owner, DeliveryAddress: address}); err != nil {
+		r.t.Fatal(err)
+	}
 }
 
 // syncClock moves the fake clock up to the chain's head time if the chain is ahead of it. Anvil never repeats a
@@ -388,11 +400,12 @@ func (r *rig) assertBooksBalance() {
 
 // testSeller is an x402 seller on httptest that settles on Anvil, with a mode for each way a seller can behave.
 type testSeller struct {
-	t      *testing.T
-	anvil  *chaintest.Chain
-	srv    *httptest.Server
-	signed atomic.Int64 // requests that carried PAYMENT-SIGNATURE
-	probes atomic.Int64 // requests that did not
+	t              *testing.T
+	anvil          *chaintest.Chain
+	srv            *httptest.Server
+	signed         atomic.Int64 // requests that carried PAYMENT-SIGNATURE
+	probes         atomic.Int64 // requests that did not
+	descriptorHits atomic.Int64 // GET /v1/merchant requests
 
 	mu         sync.Mutex
 	mode       string
@@ -400,6 +413,15 @@ type testSeller struct {
 	held       []heldPayment
 	signatures []string // every signature hex the seller received
 	lastTx     common.Hash
+	descStatus int    // the status of GET /v1/merchant; 0 means 404
+	descBody   string // its body, with a 200
+	requests   []seenRequest
+}
+
+// seenRequest is a request to a path other than /v1/merchant.
+type seenRequest struct {
+	method, body string
+	signed       bool
 }
 
 type heldPayment struct {
@@ -443,6 +465,11 @@ func (s *testSeller) url(path string) string {
 	return strings.Replace(s.srv.URL, "127.0.0.1", "localhost", 1) + path
 }
 
+// descriptorKey is the key of the seller's stored descriptor: its host name and port.
+func (s *testSeller) descriptorKey() string {
+	return strings.Replace(strings.TrimPrefix(s.srv.URL, "http://"), "127.0.0.1", "localhost", 1)
+}
+
 func (s *testSeller) offer(r *http.Request) x402.PaymentRequired {
 	opt := x402.Requirements{
 		Scheme: x402.SchemeExact, Network: x402.Network(chaintest.ChainID), Amount: "1500000", Asset: chaintest.Token.Hex(), PayTo: payTo.Hex(),
@@ -456,9 +483,49 @@ func (s *testSeller) offer(r *http.Request) x402.PaymentRequired {
 	return x402.PaymentRequired{X402Version: x402.Version, Resource: x402.ResourceInfo{URL: "http://" + r.Host + r.URL.RequestURI()}, Accepts: []x402.Requirements{opt}}
 }
 
+// setDescriptor makes GET /v1/merchant answer status with body. Without it the seller has no descriptor and answers 404.
+func (s *testSeller) setDescriptor(status int, body string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.descStatus, s.descBody = status, body
+}
+
+// setDescriptorFields serves a 200 descriptor shaped like the shop's, with an x402 block when payTo is not empty.
+func (s *testSeller) setDescriptorFields(merchantID, category, pay string, deliverTo bool) {
+	x402Block := ""
+	if pay != "" {
+		x402Block = fmt.Sprintf(`,"x402":{"network":"eip155:31337","asset":%q,"pay_to":%q,"deliver_to":%t}`, chaintest.Token.Hex(), pay, deliverTo)
+	}
+	s.setDescriptor(http.StatusOK, fmt.Sprintf(`{"name":"Test shop","merchant_id":%q,"category":%q,"payment_provider":"mock","checkout":{"base_url":"http://shop","api_version":"2026-04-17"}%s}`, merchantID, category, x402Block))
+}
+
+func (s *testSeller) requestsSeen() []seenRequest {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]seenRequest(nil), s.requests...)
+}
+
 func (s *testSeller) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	mode := s.mode
+	descStatus, descBody := s.descStatus, s.descBody
+	s.mu.Unlock()
+	if r.URL.Path == "/v1/merchant" {
+		s.descriptorHits.Add(1)
+		switch descStatus {
+		case 0:
+			http.NotFound(w, r)
+		case http.StatusOK:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(descBody))
+		default:
+			http.Error(w, "descriptor trouble", descStatus)
+		}
+		return
+	}
+	body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	s.mu.Lock()
+	s.requests = append(s.requests, seenRequest{method: r.Method, body: string(body), signed: r.Header.Get(x402.HeaderSignature) != ""})
 	s.mu.Unlock()
 	if mode == modeNo402 {
 		w.Header().Set("Content-Type", "text/plain")

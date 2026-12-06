@@ -5,6 +5,8 @@ run:
   build-tags:
     - integration
     - e2e
+    - shop3
+    - smoke
 
 linters:
   default: none

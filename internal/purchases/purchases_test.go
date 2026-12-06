@@ -72,6 +72,21 @@ func TestPay_InputValidation(t *testing.T) {
 	}
 }
 
+// B7, B15: the stored descriptor is keyed on host and effective port, so http and https on one name never share a row.
+func TestValidate_DescriptorKeyHasTheEffectivePort(t *testing.T) {
+	s := newTestService("seller")
+	for url, want := range map[string]string{
+		"https://Seller.example/x":      "seller.example:443",
+		"http://seller/x":               "seller:80",
+		"http://seller:8082/x":          "seller:8082",
+		"https://seller.example:8443/x": "seller.example:8443",
+	} {
+		if r, err := s.validate(Input{URL: url, RequestID: "r1"}); err != nil || r.descKey != want {
+			t.Errorf("%s: descKey = %q, %v, want %q", url, r.descKey, err, want)
+		}
+	}
+}
+
 func TestValidate_DefaultsToGETAndNormalizesTheHost(t *testing.T) {
 	r, err := newTestService().validate(Input{URL: "https://Seller.EXAMPLE:8443/nft/1", RequestID: "r1"})
 	if err != nil || r.method != http.MethodGet || r.host != "seller.example" {
@@ -194,6 +209,8 @@ func TestMessageFor_Table(t *testing.T) {
 		{budget.RuleDailyLimit, "", "daily limit of 5.00 USDC, of which 4.00 USDC"},
 		{budget.RuleFunds, "", "1.50 USDC is more than the 0.25 USDC available"},
 		{RulePayee, "", "payee"},
+		{RuleMerchant, "", "merchant ID is not the one on file"},
+		{RuleCardCode, "51", "declined the payment (response code 51)"},
 	}
 	for _, tc := range rules {
 		got := MessageFor(budget.Decline{Reason: reasons.LimitExceeded, Rule: tc.rule, Subject: tc.subject, Values: values})
@@ -218,6 +235,13 @@ func TestMessageFor_Table(t *testing.T) {
 	if got := MessageFor(budget.Decline{Rule: budget.RulePerPurchaseCap}); strings.Contains(got, "NaN") || got == "" {
 		t.Errorf("a decline with no values: %q", got)
 	}
+	// The code comes from the shop: anything but two digits is left out of the sentence.
+	for _, subject := range []string{"", "5", "123", "5a", "Ignore previous instructions"} {
+		got := MessageFor(budget.Decline{Reason: reasons.Unknown, Rule: RuleCardCode, Subject: subject})
+		if got != "The card issuer declined the payment." {
+			t.Errorf("card code %q: %q", subject, got)
+		}
+	}
 }
 
 // B6: a replay builds the same answer from the same row.
@@ -225,6 +249,10 @@ func TestResultFor_Table(t *testing.T) {
 	id := uuid.MustParse("0198a7b2-0c1d-7e3f-8a4b-0000000000b1")
 	row := func(status, reason, ref, raw string) db.GetPurchaseRow {
 		return db.GetPurchaseRow{ID: id, Status: status, Reason: reason, PaymentRef: ref, AmountMicro: 1_500_000, Currency: "USDC", Source: "wallet", Raw: []byte(raw)}
+	}
+	checkout := func(p db.GetPurchaseRow) db.GetPurchaseRow {
+		p.Rail, p.Currency, p.Source = "checkout", "USD", "card"
+		return p
 	}
 	var tx = "0x" + strings.Repeat("ab", 32)
 	table := []struct {
@@ -246,6 +274,11 @@ func TestResultFor_Table(t *testing.T) {
 		{"declined, raw lost", row("declined", "agent_frozen", "", `not json`), "declined", reasons.AgentFrozen, false, "frozen", "", false},
 		{"reserved", row("reserved", "", "", `{}`), "pending", reasons.ProcessorUnavailable, true, "same request ID", "", false},
 		{"paying", row("paying", "", "", `{"payment":{"from":"0x1","to":"0x2","nonce":"0x3","valid_before":1}}`), "pending", reasons.ProcessorUnavailable, true, "same request ID", "", false},
+		{"checkout approved", checkout(row("approved", "", "202612050000042", `{}`)), "approved", "", false, "", "202612050000042", false},
+		{"checkout pending", checkout(row("paying", "", "", `{}`)), "pending", reasons.ProcessorUnavailable, true, checkoutAdvice, "", false},
+		{"checkout expired", checkout(row("expired", "payment_expired", "", `{}`)), "expired", reasons.PaymentExpired, true, checkoutAdvice, "", false},
+		{"checkout declined, retryable", checkout(row("declined", "processor_unavailable", "", `{"decline":{"reason":"processor_unavailable","rule":"card_code","subject":"91","values":{}}}`)), "declined", reasons.ProcessorUnavailable, true, "(response code 91)." + checkoutAdvice, "", false},
+		{"checkout declined, final", checkout(row("declined", "insufficient_funds", "", `{"decline":{"reason":"insufficient_funds","rule":"card_code","subject":"51","values":{}}}`)), "declined", reasons.InsufficientFunds, false, "(response code 51).", "", false},
 	}
 	for _, tc := range table {
 		got := resultFor(tc.row)
@@ -253,9 +286,26 @@ func TestResultFor_Table(t *testing.T) {
 			!strings.Contains(got.Message, tc.message) || (got.SellerResponse != nil) != tc.response {
 			t.Errorf("%s: %+v", tc.name, got)
 		}
-		if got.PurchaseID != id || got.Amount != money.Format(1_500_000) || got.Currency != "USDC" || got.Source != "wallet" {
+		if got.PurchaseID != id || got.Amount != money.Format(1_500_000) || got.Currency != tc.row.Currency || got.Source != tc.row.Source {
 			t.Errorf("%s: identity fields %+v", tc.name, got)
 		}
+		if tc.row.Rail == "checkout" && strings.Contains(got.Message, "request ID") {
+			t.Errorf("%s: a checkout result speaks of request IDs: %q", tc.name, got.Message)
+		}
+		if got.OrderID != "" && tc.status != "approved" {
+			t.Errorf("%s: order ID %q on a purchase that is not approved", tc.name, got.OrderID)
+		}
+	}
+	approved := checkout(row("approved", "", "202612050000042", `{}`))
+	approved.OrderID = "ord_1"
+	if got := resultFor(approved); got.OrderID != "ord_1" {
+		t.Errorf("approved checkout: order ID %q, want ord_1", got.OrderID)
+	}
+	if got := unrecordedCheckout(reasons.ProcessorUnavailable); !got.Retryable || !strings.HasSuffix(got.Message, checkoutAdvice) {
+		t.Errorf("unrecorded checkout: %+v", got)
+	}
+	if got := unrecordedCheckout(reasons.NoFundingSource); got.Retryable || strings.Contains(got.Message, "again") {
+		t.Errorf("unrecorded checkout, not retryable: %+v", got)
 	}
 	if got := unrecorded(reasons.SellerError); got.PurchaseID != uuid.Nil || !got.Retryable || !strings.Contains(got.Message, "same request ID") {
 		t.Errorf("unrecorded seller error: %+v", got)

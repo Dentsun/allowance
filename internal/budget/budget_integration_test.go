@@ -140,8 +140,13 @@ func nextKey() string {
 	return fmt.Sprintf("req-%d", keySeq.n)
 }
 
+// req is a payment from source: a wallet pays x402 in USDC, a card pays a checkout in USD.
 func req(agent uuid.UUID, source string, amount int64) budget.Request {
-	return budget.Request{AgentID: agent, DedupeKey: nextKey(), Rail: "x402", Source: source, SellerHost: "shop.example", Currency: "USDC", AmountMicro: amount}
+	r := budget.Request{AgentID: agent, DedupeKey: nextKey(), Rail: "x402", Source: source, SellerHost: "shop.example", Currency: "USDC", AmountMicro: amount}
+	if source == "card" {
+		r.Rail, r.Currency = "checkout", "USD"
+	}
+	return r
 }
 
 func (r *rig) reserve(t *testing.T, rq budget.Request) budget.Outcome {
@@ -310,6 +315,21 @@ func TestReserve_DailyLimit(t *testing.T) {
 	if got := r.used(t, a, today()); got != 10*unit {
 		t.Errorf("counter = %d, want %d", got, 10*unit)
 	}
+}
+
+// P1: a card pays in USD and a wallet in USDC, and both count in micros against the one daily counter.
+func TestReserve_CardUSD_WalletUSDC(t *testing.T) {
+	r := newRig(t, dbtest.New(t))
+	a := r.agent(t, agentOpts{per: 10 * unit, daily: 10 * unit})
+	card := r.approved(t, req(a, "card", 6*unit))
+	if card.Purchase.Currency != "USD" || card.Purchase.Source != "card" || card.Purchase.Rail != "checkout" {
+		t.Fatalf("card purchase = %s %s %s, want USD card checkout", card.Purchase.Currency, card.Purchase.Source, card.Purchase.Rail)
+	}
+	r.approved(t, req(a, "wallet", 4*unit))
+	if got := r.used(t, a, today()); got != 10*unit {
+		t.Errorf("counter = %d, want %d: card and wallet share it", got, 10*unit)
+	}
+	r.declined(t, req(a, "card", 1), reasons.LimitExceeded, budget.RuleDailyLimit)
 }
 
 func TestReserve_DailyLimitLoweredBelowUsageDeclinesEverything(t *testing.T) {

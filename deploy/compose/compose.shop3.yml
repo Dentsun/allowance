@@ -1,0 +1,53 @@
+# Adds Shop3 (../shop3, built from the sibling folder) to the stack, on this stack's Anvil and MockUSDC (ADR 0031):
+#   make up COMPOSE_EXTRA=deploy/compose/compose.shop3.yml
+# The services are Shop3's own, taken from its Compose file with `extends`, so nothing of its settings is copied here.
+# Shop3's anvil is not extended and does not run. Set SHOP3_DIR when the folder is not next to this repo.
+
+# Same address as in compose.yml, and kept off any line whose name holds "token" (the secret scanner reads it as a key).
+x-mock-usdc: &mock-usdc "0x5FbDB2315678afecb367f032d93F642f64180aa3"
+x-shop-url: &shop-url "http://shop:8082"
+
+services:
+  shop-postgres:
+    extends:
+      file: ${SHOP3_DIR:-../../../shop3}/deploy/compose/compose.yml
+      service: postgres
+    volumes: !override
+      - shop-pgdata:/var/lib/postgresql
+
+  # Shop3 deploys only ShopNFT: the token named here is this repo's, which token-deploy puts on Anvil first.
+  shop-contracts-deploy:
+    extends:
+      file: ${SHOP3_DIR:-../../../shop3}/deploy/compose/compose.yml
+      service: contracts-deploy
+    environment:
+      SHOP3_TOKEN_ADDRESS: *mock-usdc
+      SHOP3_PUBLIC_URL: *shop-url
+    depends_on: !override
+      anvil:
+        condition: service_healthy
+      token-deploy:
+        condition: service_completed_successfully
+
+  shop:
+    extends:
+      file: ${SHOP3_DIR:-../../../shop3}/deploy/compose/compose.yml
+      service: shop
+    environment:
+      SHOP3_DATABASE_URL: postgres://shop3:shop3@shop-postgres:5432/shop3?sslmode=disable
+      SHOP3_TOKEN_ADDRESS: *mock-usdc
+      SHOP3_PUBLIC_URL: *shop-url
+    depends_on: !override
+      shop-postgres:
+        condition: service_healthy
+      shop-contracts-deploy:
+        condition: service_completed_successfully
+
+  gateway:
+    environment:
+      ALLOWANCE_SELLER_HTTP_HOSTS: seller,shop
+      # Shop3's mock provider, by the name its sessions give (P5). Plain http works only because ALLOWANCE_ENV is local.
+      ALLOWANCE_PAYMENT_PROVIDERS: mock=http://shop:8082/mock-acquirer
+
+volumes:
+  shop-pgdata:

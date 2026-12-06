@@ -44,6 +44,7 @@ type AgentIssuerLink struct {
 	RulesSyncedVersion int64
 	OnboardedAt        *time.Time
 	Status             string
+	IssuerFrozen       bool
 }
 
 type AllowedSeller struct {

@@ -16,6 +16,16 @@ const (
 	reasonAgentClosed         = "agent_closed"
 	reasonIdempotencyConflict = "idempotency_conflict"
 	reasonRequestTooLarge     = "request_too_large"
+	reasonConnectionRejected  = "connection_rejected"
+	reasonMissingScope        = "missing_scope"
+	reasonAccountNotSingle    = "account_not_single"
+	reasonConnectionInUse     = "connection_in_use"
+	reasonIssuerUnavailable   = "issuer_unavailable"
+	reasonNoConnection        = "no_connection"
+	reasonAlreadyConnected    = "already_connected"
+	reasonNotConnected        = "not_connected"
+	reasonIssuerConflict      = "issuer_conflict"
+	reasonInsufficientFunds   = "insufficient_funds"
 	reasonInternalError       = "internal_error"
 )
 
@@ -29,6 +39,16 @@ var messages = map[string]string{ //nolint:gosec // fixed sentences, not credent
 	reasonAgentClosed:         "This agent is closed.",
 	reasonIdempotencyConflict: "This Idempotency-Key was already used for a different request.",
 	reasonRequestTooLarge:     "The request body is too large.",
+	reasonConnectionRejected:  "The issuer did not accept this client ID and secret.",
+	reasonMissingScope:        "The issuer's client does not have the agents scope.",
+	reasonAccountNotSingle:    "The client's customer must have exactly one account at the issuer.",
+	reasonConnectionInUse:     "Agents are still connected through this issuer connection.",
+	reasonIssuerUnavailable:   "The issuer could not be reached or answered with an error. Try again.",
+	reasonNoConnection:        "The owner has no active connection to this issuer.",
+	reasonAlreadyConnected:    "This agent is already connected to an issuer, or was and is closed.",
+	reasonNotConnected:        "This agent is not connected to an issuer card.",
+	reasonIssuerConflict:      "The issuer refused this request for the agent's state. Repeat the original request or wait for the agent to settle.",
+	reasonInsufficientFunds:   "There is not enough money at the issuer for this move.",
 	reasonInternalError:       "Something went wrong on the server.",
 }
 

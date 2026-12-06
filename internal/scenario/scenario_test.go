@@ -60,6 +60,7 @@ func TestMatch(t *testing.T) {
 			map[string]any{"status": "approved", "amount": "1.50"},
 		},
 		"payment_ref": "0xabc",
+		"h":           "0x" + strings.Repeat("ab", 32),
 	}
 	cases := []struct {
 		name string
@@ -75,6 +76,8 @@ func TestMatch(t *testing.T) {
 		{"a list of the right length", map[string]any{"purchases": []any{map[string]any{"status": "declined"}, map[string]any{"status": "approved"}}}, true},
 		{"a list that is too short", map[string]any{"purchases": []any{map[string]any{"status": "declined"}}}, false},
 		{"non-empty on a value", map[string]any{"payment_ref": "<nonempty>"}, true},
+		{"hash on a hash", map[string]any{"h": "<txhash>"}, true},
+		{"hash on a short value", map[string]any{"payment_ref": "<txhash>"}, false},
 		{"non-empty on a missing key", map[string]any{"missing": "<nonempty>"}, false},
 		{"absent on a missing key", map[string]any{"missing": "<absent>"}, true},
 		{"absent on a present key", map[string]any{"status": "<absent>"}, false},
@@ -91,7 +94,7 @@ func TestMatch(t *testing.T) {
 }
 
 func TestShippedScenariosParse(t *testing.T) {
-	for _, name := range []string{"b4", "b5", "b6", "b9"} {
+	for _, name := range []string{"b4", "b5", "b6", "b9", "nft", "b10", "b11", "b12", "b13", "b17", "b20", "b21"} {
 		data, err := os.ReadFile(filepath.Join("..", "..", "scenarios", name+".yaml")) //nolint:gosec // fixed names
 		if err != nil {
 			t.Fatal(err)
@@ -110,5 +113,94 @@ func TestParse_KeepsAmountsInTypedFieldsAsWritten(t *testing.T) {
 	}
 	if sc.Agents[0].Fund != "5.00" || sc.Agents[0].Rules.Daily != "10.10" {
 		t.Errorf("fund %q, daily %q: an unquoted amount must keep its digits, not go through a float", sc.Agents[0].Fund, sc.Agents[0].Rules.Daily)
+	}
+}
+
+const issuerDoc = `
+name: B-issuer
+issuer: {fund: "100.00"}
+agents:
+  - id: a
+    rules: {per_purchase: "50.00", daily: "100.00", allowed_sellers: [shop]}
+  - id: b
+    rules: {per_purchase: "50.00", daily: "100.00", allowed_sellers: [shop]}
+    card: {fake_outcome: insufficient_funds}
+steps:
+  - check: {main_balance: "100.00", connection: active}
+  - owner: {connect: a, allocation: "50.00"}
+  - owner: {connect: b, allocation: "20.00"}
+  - {agent: a, check: {available: "50.00"}}
+  - {agent: a, check: {held: "0.00", mode: smoke}}
+  - check: {trial_balance: ok, mode: smoke}
+  - {agent: a, issuer: {rule: over_cap}}
+  - issuer: {revoke: true}
+  - check: {connection: broken, within: 10s}
+  - owner: {new_pair: true}
+  - {agent: a, tool: pay_checkout, session: s1, args: {shop_url: "http://shop:8082"}, expect: {status: approved}}
+  - owner: {disconnect: b}
+  - {agent: b, check: {link: closed, within: 150s}}
+`
+
+func TestParse_IssuerSetupStepsAndChecks(t *testing.T) {
+	sc, err := Parse([]byte(issuerDoc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := sc.Steps
+	if sc.Issuer == nil || sc.Issuer.Fund != "100.00" || sc.Agents[1].Card == nil || sc.Agents[1].Card.FakeOutcome != "insufficient_funds" {
+		t.Fatalf("setup = %+v, agents %+v", sc.Issuer, sc.Agents)
+	}
+	if st[0].Check.MainBalance != "100.00" || st[0].Check.Connection != "active" || st[1].Owner.Connect != "a" || st[1].Owner.Allocation != "50.00" {
+		t.Errorf("first steps = %+v %+v", st[0].Check, st[1].Owner)
+	}
+	if st[4].Check.Held != "0.00" || st[4].Check.Mode != "smoke" || st[5].Check.TrialBalance != "ok" {
+		t.Errorf("smoke checks = %+v %+v", st[4].Check, st[5].Check)
+	}
+	if st[6].Issuer.Rule != "over_cap" || !st[7].Issuer.Revoke || !st[9].Owner.NewPair || st[10].Session != "s1" || st[11].Owner.Disconnect != "b" ||
+		st[12].Check.Link != "closed" || st[12].Check.Within != "150s" {
+		t.Errorf("later steps = %+v", st[6:])
+	}
+}
+
+func TestParse_PayCheckoutIsATool(t *testing.T) {
+	doc := strings.Replace(valid, "tool: pay_x402", "tool: pay_checkout\n    session: s1", 1)
+	if _, err := Parse([]byte(doc)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestParse_RejectsAStepWithTwoKinds(t *testing.T) {
+	cases := map[string]string{
+		"a tool and a check":              "  - {tool: get_budget, check: {main_balance: \"1.00\"}}\n",
+		"an owner action and a wait":      "  - {wait: 1s, owner: {new_pair: true}}\n",
+		"an issuer action and a check":    "  - {agent: a, issuer: {revoke: true}, check: {connection: active}}\n",
+		"two owner actions":               "  - owner: {connect: a, allocation: \"1.00\", disconnect: a}\n",
+		"two issuer actions":              "  - {agent: a, issuer: {rule: frozen, revoke: true}}\n",
+		"an empty check":                  "  - check: {}\n",
+		"connect an unknown agent":        "  - owner: {connect: nobody, allocation: \"1.00\"}\n",
+		"an allocation that is no amount": "  - owner: {connect: a, allocation: lots}\n",
+		"an unknown rule":                 "  - {agent: a, issuer: {rule: be_nice}}\n",
+		"a rule without an agent":         "  - issuer: {rule: frozen}\n",
+		"held outside smoke mode":         "  - {agent: a, check: {held: \"0.00\"}}\n",
+		"trial balance outside smoke":     "  - check: {trial_balance: ok}\n",
+		"a link check without agent":      "  - check: {link: closed}\n",
+		"an unknown connection status":    "  - check: {connection: sleepy}\n",
+		"an unknown mode":                 "  - check: {connection: active, mode: fast}\n",
+		"a bad within":                    "  - check: {connection: active, within: soon}\n",
+		"a session on another tool":       "  - {tool: get_budget, session: s1}\n",
+		"an unknown fake outcome":         "",
+	}
+	for name, step := range cases {
+		doc := issuerDoc + step
+		if name == "an unknown fake outcome" {
+			doc = strings.Replace(issuerDoc, "fake_outcome: insufficient_funds", "fake_outcome: lucky", 1)
+		}
+		if _, err := Parse([]byte(doc)); err == nil {
+			t.Errorf("%s: parsed", name)
+		}
+	}
+	noIssuer := strings.Replace(issuerDoc, "issuer: {fund: \"100.00\"}\n", "", 1)
+	if _, err := Parse([]byte(noIssuer)); err == nil {
+		t.Error("owner and issuer steps without an issuer setup: parsed")
 	}
 }

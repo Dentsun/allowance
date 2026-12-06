@@ -1,0 +1,43 @@
+# B13: rules set on the issuer side only; the gateway's own rules allow the purchase. One agent each: a merchant it
+# may not pay, a cap below the price, and a frozen card. The fake gives each agent the card Shop3's mock acquirer
+# declines with 57, 61 or 62; against Drizzle the step PATCHes the agent there. Nothing is paid and nothing is held.
+name: B13
+description: Issuer-side rules decline a card purchase the gateway allowed
+issuer: {fund: "150.00"}
+agents:
+  - id: merchant
+    rules: {per_purchase: "50.00", daily: "100.00", allowed_sellers: [shop]}
+  - id: cap
+    rules: {per_purchase: "50.00", daily: "100.00", allowed_sellers: [shop]}
+  - id: frozen
+    rules: {per_purchase: "50.00", daily: "100.00", allowed_sellers: [shop]}
+steps:
+  - owner: {connect: merchant, allocation: "40.00"}
+  - owner: {connect: cap, allocation: "40.00"}
+  - owner: {connect: frozen, allocation: "40.00"}
+  - {agent: merchant, issuer: {rule: merchant_not_allowed}}
+  - {agent: cap, issuer: {rule: over_cap}}
+  - {agent: frozen, issuer: {rule: frozen}}
+  # The rules reach the issuer's authorizer through its event stream.
+  - wait: 3s
+  - agent: merchant
+    tool: pay_checkout
+    session: merchant
+    args: {shop_url: "http://shop:8082"}
+    expect: {status: declined, reason: seller_not_allowed, retryable: false}
+  - agent: cap
+    tool: pay_checkout
+    session: cap
+    args: {shop_url: "http://shop:8082"}
+    expect: {status: declined, reason: limit_exceeded, retryable: false}
+  - agent: frozen
+    tool: pay_checkout
+    session: frozen
+    args: {shop_url: "http://shop:8082"}
+    expect: {status: declined, reason: agent_frozen, retryable: false}
+  - {agent: merchant, tool: get_budget, expect: {rules: {spent_today: "0.00"}}}
+  - {agent: cap, tool: get_budget, expect: {rules: {spent_today: "0.00"}}}
+  - {agent: frozen, tool: get_budget, expect: {rules: {spent_today: "0.00"}}}
+  - {agent: merchant, check: {available: "40.00", held: "0.00", mode: smoke}}
+  - {agent: cap, check: {available: "40.00", held: "0.00", mode: smoke}}
+  - {agent: frozen, check: {available: "40.00", held: "0.00", mode: smoke}}

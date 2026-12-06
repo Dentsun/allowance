@@ -16,7 +16,15 @@ import (
 
 // runScenario runs one scenario file from scenarios/ against the running stack, as a fresh owner. The files are
 // the ones `make demo` and the scripted runner use, so a passing test is also a passing demo.
-func runScenario(t *testing.T, file string) {
+func runScenario(t *testing.T, file string) { runScenarioAs(t, file, "") }
+
+// runScenarioAs runs the scenario as the owner with that email, who may already exist (the runner signs up and
+// then logs in, and a sign-up that finds the account is not an error). An empty email means a fresh owner.
+func runScenarioAs(t *testing.T, file, email string) { runScenarioWith(t, file, email, nil) }
+
+// runScenarioWith runs the scenario as runScenarioAs does, after setup has filled in the runner's optional parts
+// (the shop and the issuer driver). A nil setup leaves them out.
+func runScenarioWith(t *testing.T, file, email string, setup func(*scenario.Runner)) {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("..", "..", "scenarios", file)) //nolint:gosec // a fixed scenario name
 	if err != nil {
@@ -34,16 +42,23 @@ func runScenario(t *testing.T, file string) {
 	if port := os.Getenv("ALLOWANCE_ANVIL_PORT"); port != "" {
 		rpc = "http://127.0.0.1:" + port
 	}
-	logWriter := testWriter{t}
-	err = scenario.Runner{ //nolint:gosec // test password
-		Gateway: baseURL(), OwnerEmail: "e2e-" + sc.Name + "-" + hex.EncodeToString(suffix) + "@example.com", OwnerPassword: "an e2e test password",
+	if email == "" {
+		email = "e2e-" + sc.Name + "-" + hex.EncodeToString(suffix) + "@example.com"
+	}
+	runner := scenario.Runner{ //nolint:gosec // test password
+		Gateway: baseURL(), OwnerEmail: email, OwnerPassword: e2ePassword,
 		RPCURL: rpc, Token: devchain.LocalMockUSDC,
-		Faults: scenario.ComposeFaults{File: filepath.Join("..", "..", "deploy", "compose", "compose.yml")}, Out: logWriter,
-	}.Run(context.Background(), sc)
-	if err != nil {
+		Faults: scenario.ComposeFaults{File: filepath.Join("..", "..", "deploy", "compose", "compose.yml")}, Out: testWriter{t},
+	}
+	if setup != nil {
+		setup(&runner)
+	}
+	if err := runner.Run(context.Background(), sc); err != nil {
 		t.Fatal(err)
 	}
 }
+
+const e2ePassword = "an e2e test password" //nolint:gosec // test value
 
 type testWriter struct{ t *testing.T }
 

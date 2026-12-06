@@ -1,0 +1,13 @@
+# B20: an agent its owner never connected to a card issuer pays a real Shop3 session. The answer is no funding
+# source, not retryable, and nothing is recorded.
+name: B20
+description: A card checkout without an issuer connection is declined before anything is reserved
+agents:
+  - id: lone
+    rules: {per_purchase: "100.00", daily: "500.00", allowed_sellers: [shop]}
+steps:
+  - tool: pay_checkout
+    session: tee
+    args: {shop_url: "http://shop:8082"}
+    expect: {status: declined, reason: no_funding_source, retryable: false, purchase_id: "<absent>"}
+  - {tool: list_purchases, expect: {purchases: []}}

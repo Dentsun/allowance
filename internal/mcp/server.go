@@ -15,9 +15,10 @@ import (
 	"github.com/Dentsun/allowance/internal/purchases"
 )
 
-// Payer runs a pay request; *purchases.Service is the real one.
+// Payer runs a pay request or a card checkout; *purchases.Service is the real one.
 type Payer interface {
 	Pay(ctx context.Context, agent db.Agent, in purchases.Input) (purchases.Result, error)
+	Checkout(ctx context.Context, agent db.Agent, in purchases.CheckoutInput) (purchases.Result, error)
 }
 
 // Balances reads a wallet's spendable balance in micros; *wallet.Chain is the real one.

@@ -7,8 +7,10 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -19,6 +21,8 @@ import (
 const (
 	minJWTKeyLen    = 32
 	minMasterKeyLen = 32
+
+	maxIssuerCheckSeconds = 24 * 60 * 60
 )
 
 // Config holds what the gateway needs to start. Defaults match deploy/compose/compose.yml.
@@ -36,15 +40,31 @@ type Config struct {
 	ChainID     int64
 	// TokenAddress is the one token the gateway pays in.
 	TokenAddress common.Address
+	// Env is "local" or "production" (the default). Plain-http seller hosts are honoured only in "local" (ADR 0032).
+	Env string
 	// SellerHTTPHosts are the seller host names that may be called over plain http. Every other seller needs https.
 	SellerHTTPHosts []string
+	// IssuerDrizzleURL is the base URL of Drizzle and Pour's accounts API, without a trailing slash. Empty means the
+	// drizzle issuer is not offered. Owners never choose it, so a client secret goes only where the operator pointed.
+	IssuerDrizzleURL string
+	// IssuerCheckInterval is how often every active issuer connection is checked with a fresh token.
+	IssuerCheckInterval time.Duration
+	// PaymentProviders maps a shop's payment provider name to the base URL a card is sent to, without a trailing slash.
+	// A card goes nowhere else (P5): a provider the shop names that is not here is refused.
+	PaymentProviders map[string]string
 }
+
+var providerName = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 
 // Load reads ALLOWANCE_DATABASE_URL, ALLOWANCE_HTTP_HOST and ALLOWANCE_HTTP_PORT; empty or unset means the default.
 // ALLOWANCE_JWT_KEY and ALLOWANCE_MASTER_KEY have no default and must hold at least 32 bytes.
 // ALLOWANCE_CHAIN_RPC_URL (default the local Anvil) and ALLOWANCE_CHAIN_ID (default 31337) name the one chain,
 // and ALLOWANCE_TOKEN_ADDRESS, which has no default, the one token the gateway pays on.
-// ALLOWANCE_SELLER_HTTP_HOSTS (default empty) is a comma list of seller host names that may use plain http.
+// ALLOWANCE_ENV is "local" or "production" (default). ALLOWANCE_SELLER_HTTP_HOSTS (default empty) is a comma list of
+// seller host names that may use plain http, and Load refuses to start with it set unless ALLOWANCE_ENV is "local".
+// ALLOWANCE_ISSUER_DRIZZLE_URL (default none) is Drizzle's base URL and ALLOWANCE_ISSUER_CHECK_SECONDS (default 300)
+// the pause between checks of the issuer connections. ALLOWANCE_PAYMENT_PROVIDERS (default none) is a comma list of
+// name=url pairs, each URL checked as the issuer URL is.
 func Load() (Config, error) {
 	cfg := Config{
 		DatabaseURL: env("ALLOWANCE_DATABASE_URL", "postgres://allowance:allowance@localhost:5433/allowance?sslmode=disable"),
@@ -91,7 +111,66 @@ func Load() (Config, error) {
 			cfg.SellerHTTPHosts = append(cfg.SellerHTTPHosts, host)
 		}
 	}
+	if cfg.Env = env("ALLOWANCE_ENV", "production"); cfg.Env != "local" && cfg.Env != "production" {
+		return Config{}, errors.New("config: ALLOWANCE_ENV must be local or production")
+	}
+	if len(cfg.SellerHTTPHosts) > 0 && cfg.Env != "local" {
+		return Config{}, errors.New("config: ALLOWANCE_SELLER_HTTP_HOSTS is honoured only when ALLOWANCE_ENV is local")
+	}
+	if cfg.IssuerDrizzleURL, err = baseURL("ALLOWANCE_ISSUER_DRIZZLE_URL", os.Getenv("ALLOWANCE_ISSUER_DRIZZLE_URL"), cfg.Env == "local"); err != nil {
+		return Config{}, err
+	}
+	if cfg.PaymentProviders, err = paymentProviders(os.Getenv("ALLOWANCE_PAYMENT_PROVIDERS"), cfg.Env == "local"); err != nil {
+		return Config{}, err
+	}
+	secs, err := strconv.Atoi(env("ALLOWANCE_ISSUER_CHECK_SECONDS", "300"))
+	if err != nil || secs < 1 || secs > maxIssuerCheckSeconds {
+		return Config{}, fmt.Errorf("config: ALLOWANCE_ISSUER_CHECK_SECONDS must be 1-%d", maxIssuerCheckSeconds)
+	}
+	cfg.IssuerCheckInterval = time.Duration(secs) * time.Second
 	return cfg, nil
+}
+
+// baseURL checks the base URL in the variable name: an https URL (http too in a local environment) with a host and no
+// credentials, query or fragment. The value is never echoed, because a mistaken one may hold a password.
+func baseURL(name, raw string, local bool) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	u, err := url.Parse(raw)
+	httpOK := u != nil && (u.Scheme == "https" || (local && u.Scheme == "http"))
+	if err != nil || !httpOK || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.Contains(raw, "#") {
+		return "", fmt.Errorf("config: %s must be an https URL (http only when ALLOWANCE_ENV is local) with no credentials, query or fragment", name)
+	}
+	return strings.TrimRight(raw, "/"), nil
+}
+
+// paymentProviders parses ALLOWANCE_PAYMENT_PROVIDERS: name=url pairs, a name being a shop's provider name. Unset means
+// none, so no card is sent anywhere.
+func paymentProviders(raw string, local bool) (map[string]string, error) {
+	const name = "ALLOWANCE_PAYMENT_PROVIDERS"
+	out := map[string]string{}
+	if raw == "" {
+		return out, nil
+	}
+	for item := range strings.SplitSeq(raw, ",") {
+		provider, rawURL, _ := strings.Cut(item, "=")
+		if !providerName.MatchString(provider) {
+			return nil, fmt.Errorf("config: %s must be a comma list of name=url, each name 1 to 32 of a-z, 0-9 and -", name)
+		}
+		if _, dup := out[provider]; dup {
+			return nil, fmt.Errorf("config: %s names the provider %s twice", name, provider)
+		}
+		u, err := baseURL(name, rawURL, local)
+		if err != nil {
+			return nil, err
+		}
+		if u == "" {
+			return nil, fmt.Errorf("config: %s gives the provider %s no URL", name, provider)
+		}
+		out[provider] = u
+	}
+	return out, nil
 }
 
 // String redacts the database URL so formatting a Config never leaks the password.

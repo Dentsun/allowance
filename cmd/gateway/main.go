@@ -23,13 +23,20 @@ import (
 	"github.com/Dentsun/allowance/internal/budget"
 	"github.com/Dentsun/allowance/internal/clock"
 	"github.com/Dentsun/allowance/internal/config"
+	"github.com/Dentsun/allowance/internal/connections"
 	"github.com/Dentsun/allowance/internal/db"
+	"github.com/Dentsun/allowance/internal/issuer"
+	"github.com/Dentsun/allowance/internal/issuer/drizzle"
+	"github.com/Dentsun/allowance/internal/links"
 	"github.com/Dentsun/allowance/internal/mcp"
 	"github.com/Dentsun/allowance/internal/owners"
 	"github.com/Dentsun/allowance/internal/purchases"
 	"github.com/Dentsun/allowance/internal/wallet"
 	"github.com/Dentsun/allowance/internal/web"
 )
+
+// linkSyncInterval is how often the links of agents whose issuer lags behind are brought up to date.
+const linkSyncInterval = 30 * time.Second
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
@@ -60,6 +67,14 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	issuerSecrets, err := wallet.NewKeystore(cfg.MasterKey, "issuer secrets")
+	if err != nil {
+		return err
+	}
+	issuerCards, err := wallet.NewKeystore(cfg.MasterKey, "issuer cards")
+	if err != nil {
+		return err
+	}
 	owners.WarmUp()
 	pool, err := pgxpool.New(context.Background(), cfg.DatabaseURL)
 	if err != nil {
@@ -85,10 +100,24 @@ func run() error {
 		return db.New(pool).GetWalletKey(ctx, ref)
 	})
 	chain := wallet.NewChain(eth, cfg.ChainID, cfg.TokenAddress, clock.System{}, signer)
+
+	// Without ALLOWANCE_ISSUER_DRIZZLE_URL no issuer is offered: linking and the agent issuer routes answer 404, no check
+	// runs and no agent has a card to pay with. A connection saved earlier stays readable and removable.
+	var issuers map[string]api.IssuerTarget
+	verifiers := map[string]issuer.Verifier{}
+	cardIssuers := map[string]issuer.Issuer{}
+	if cfg.IssuerDrizzleURL != "" {
+		client := drizzle.New(clock.System{})
+		issuers = map[string]api.IssuerTarget{issuer.Drizzle: {Verifier: client, BaseURL: cfg.IssuerDrizzleURL}}
+		verifiers[issuer.Drizzle] = client
+		cardIssuers[issuer.Drizzle] = client
+	}
+	agentLinks := links.New(pool, clock.System{}, cardIssuers, issuerSecrets, issuerCards)
 	pay := purchases.NewService(pool, clock.System{}, budget.NewService(pool, clock.System{}, chain), chain, signedPayments,
-		purchases.Settings{ChainID: cfg.ChainID, Token: cfg.TokenAddress, HTTPHosts: cfg.SellerHTTPHosts})
+		purchases.Settings{ChainID: cfg.ChainID, Token: cfg.TokenAddress, HTTPHosts: cfg.SellerHTTPHosts, PaymentProviders: cfg.PaymentProviders, Cards: agentLinks})
 
 	router := api.NewRouter(api.Deps{Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: api.DeriveFingerprintKey(cfg.JWTKey), Replies: replies, Wallets: wallets,
+		Issuers: issuers, IssuerSecrets: issuerSecrets, Links: agentLinks,
 		MCP: mcp.NewHandler(mcp.Deps{Pool: pool, Pay: pay, Balances: chain})})
 	srv := &http.Server{
 		Addr:              net.JoinHostPort(cfg.HTTPHost, strconv.Itoa(cfg.HTTPPort)),
@@ -103,6 +132,10 @@ func run() error {
 	var jobs sync.WaitGroup
 	jobs.Go(func() { purchases.NewReconciler(pay).Run(jobsCtx) })
 	jobs.Go(func() { api.RunIdempotencySweep(jobsCtx, pool, clock.System{}, time.Hour) })
+	jobs.Go(func() {
+		connections.NewChecker(pool, issuerSecrets, verifiers, clock.System{}, cfg.IssuerCheckInterval).Run(jobsCtx)
+	})
+	jobs.Go(func() { agentLinks.Run(jobsCtx, linkSyncInterval) })
 	defer func() {
 		stopJobs()
 		jobs.Wait()
