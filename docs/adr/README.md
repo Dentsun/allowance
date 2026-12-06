@@ -26,6 +26,7 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 ## Runtime behaviour
 
 - 0008 The issuer connection is checked every five minutes
+- 0034 Issuer connections: the issuer URL comes from configuration, and the route is scoped by name
 - 0032 The gateway reads a seller's descriptor before the first call, and plain-http sellers work only in a local environment
 
 ## Card payments and the issuer
