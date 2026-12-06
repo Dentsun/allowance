@@ -51,7 +51,7 @@ func Run(t *testing.T, newEnv func(t *testing.T) Env) {
 		name string
 		run  func(t *testing.T, e Env)
 	}{
-		{"Verify_ReturnsTheOwnersAccount", verifyReturnsAccount},
+		{"Verify_ReturnsTheOwnersAccount_B10", verifyReturnsAccount},
 		{"Verify_WrongSecret_IsBroken", verifyWrongSecret},
 		{"Verify_MissingScope", verifyMissingScope},
 		{"Onboard_Idempotent_NoSecondAgentOrAllocation", onboardIdempotent},
@@ -63,11 +63,11 @@ func Run(t *testing.T, newEnv func(t *testing.T) Env) {
 		{"Allocate_SameKeyMovesNothingTwice", allocateIdempotent},
 		{"Allocate_SubCent_IsInvalid", allocateSubCent},
 		{"Return_MovesBack_AndRefusesMoreThanAvailable", returnMoney},
-		{"SyncRules_Accepted", syncRules},
-		{"Freeze_ThenUnfreeze", freeze},
-		{"Offboard_ReturnsTheRest_AndRefusesFurtherCalls", offboard},
+		{"SyncRules_Accepted_B13", syncRules},
+		{"Freeze_ThenUnfreeze_B13", freeze},
+		{"Offboard_ReturnsTheRest_AndRefusesFurtherCalls_B17", offboard},
 		{"UnknownAgent_IsNotFound", unknownAgent},
-		{"Revoked_EveryCallIsBroken", revoked},
+		{"Revoked_EveryCallIsBroken_B21", revoked},
 		{"ErrorsMapToReasons", errorsMapToReasons},
 	}
 	for _, tc := range cases {
@@ -155,7 +155,7 @@ func onboardIdempotent(t *testing.T, e Env) {
 	}
 	if first.Card == nil || !cardNumber.MatchString(first.Card.Number) || !cardExpiry.MatchString(first.Card.Expiry) ||
 		first.Card.Last4 != first.Card.Number[12:] {
-		t.Fatalf("first Onboard card = %v, want a 16-digit number, YYMM expiry and the last four", first.Card)
+		t.Fatalf("first Onboard card (last four %q): want a 16-digit number, YYMM expiry and the last four", first.Card.Last4)
 	}
 
 	again := onboard(t, e, a)
@@ -242,7 +242,7 @@ func replaceCard(t *testing.T, e Env) {
 	card, err := e.Issuer.ReplaceCard(t.Context(), e.Conn, got.ID)
 	noErr(t, err)
 	if !cardNumber.MatchString(card.Number) || !cardExpiry.MatchString(card.Expiry) || card.Last4 != card.Number[12:] {
-		t.Errorf("ReplaceCard = %v, want a 16-digit number, YYMM expiry and the last four", card)
+		t.Errorf("ReplaceCard (last four %q): want a 16-digit number, YYMM expiry and the last four", card.Last4)
 	}
 }
 

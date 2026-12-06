@@ -1,6 +1,7 @@
-// Package fake is an in-memory issuer for tests. It models what
-// Drizzle does (see issuertest) and hands each agent one of Shop3's seeded test cards, so Shop3's mock
-// acquirer decides a card payment by the card's number. It is safe for concurrent use.
+// Package fake is an in-memory issuer for tests. It models what Drizzle does
+// (see issuertest) and hands each agent one of Shop3's seeded test cards, so
+// Shop3's mock acquirer decides a card payment by the card's number. It is safe
+// for concurrent use.
 package fake
 
 import (
