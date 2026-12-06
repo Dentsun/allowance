@@ -57,7 +57,7 @@ func (r *rig) synced(t *testing.T, agent uuid.UUID) {
 // ADR 0035: until the issuer holds the agent's current rules, a card payment is refused with ErrCardUnsynced. It is no
 // decline: nothing is stored, nothing is counted, and the same request ID is accepted once the sync has landed. A
 // wallet payment is unaffected. The pay flow (A4.4) must map the error to processor_unavailable and test that end to end.
-func TestSync_Unsynced_RefusesCardAsProcessorUnavailable(t *testing.T) {
+func TestSync_Unsynced_RefusesCardWithErrCardUnsynced(t *testing.T) {
 	r := newRig(t, dbtest.New(t))
 	a := r.agent(t, agentOpts{})
 	r.linked(t, a)

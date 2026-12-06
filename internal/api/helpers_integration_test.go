@@ -43,13 +43,15 @@ type env struct {
 
 // spyIssuer counts the calls the gateway makes to the issuer. loseOnboardReply makes the next Onboard reach the issuer
 // and then fail with ErrUnavailable, as a timeout after the issuer acted does. failNextSyncRules makes the next
-// SyncRules fail before it reaches the issuer. onFreeze runs before each Freeze.
+// SyncRules fail before it reaches the issuer. loseMoveReply does the same for the next Allocate or Return. onFreeze runs
+// before each Freeze.
 type spyIssuer struct {
 	issuer.Issuer
 	mu                sync.Mutex
 	calls             map[string]int
 	loseOnboardReply  bool
 	failNextSyncRules bool
+	loseMoveReply     bool
 	onFreeze          func(frozen bool)
 }
 
@@ -81,12 +83,23 @@ func (s *spyIssuer) Onboard(ctx context.Context, c issuer.Connection, a issuer.A
 
 func (s *spyIssuer) Allocate(ctx context.Context, c issuer.Connection, id string, micros int64, key string) error {
 	s.saw("Allocate")
-	return s.Issuer.Allocate(ctx, c, id, micros, key)
+	return s.loseReply(s.Issuer.Allocate(ctx, c, id, micros, key))
 }
 
 func (s *spyIssuer) Return(ctx context.Context, c issuer.Connection, id string, micros int64, key string) error {
 	s.saw("Return")
-	return s.Issuer.Return(ctx, c, id, micros, key)
+	return s.loseReply(s.Issuer.Return(ctx, c, id, micros, key))
+}
+
+// loseReply turns the success of a move into ErrUnavailable once when loseMoveReply is set.
+func (s *spyIssuer) loseReply(err error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err == nil && s.loseMoveReply {
+		s.loseMoveReply = false
+		return issuer.ErrUnavailable
+	}
+	return err
 }
 
 func (s *spyIssuer) SyncRules(ctx context.Context, c issuer.Connection, id string, r issuer.Rules) error {

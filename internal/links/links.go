@@ -197,12 +197,12 @@ func Synced(link db.AgentIssuerLink, agent db.Agent, rules db.Rule) bool {
 // syncLink sends what the issuer lacks: the rules when their version moved, then the freeze state when it differs. Each
 // step is recorded when it succeeds, so a failure at the second leaves the first done.
 func syncLink(ctx context.Context, q *db.Queries, sess Session, link db.AgentIssuerLink, agent db.Agent, rules db.Rule) error {
-	callCtx, cancel := context.WithTimeout(ctx, callTimeout)
-	defer cancel()
 	if link.RulesSyncedVersion != rules.Version {
+		callCtx, cancel := context.WithTimeout(ctx, callTimeout)
 		err := sess.Issuer.SyncRules(callCtx, sess.Conn, link.IssuerAgentID, issuer.Rules{
 			PerPurchaseCapMicros: rules.PerPurchaseMicro, DailyLimitMicros: rules.DailyMicro, ExpiresAt: agent.ExpiresAt,
 		})
+		cancel()
 		if err != nil {
 			return err
 		}
@@ -212,6 +212,8 @@ func syncLink(ctx context.Context, q *db.Queries, sess Session, link db.AgentIss
 	}
 	frozen := agent.Status == agents.StatusFrozen
 	if link.IssuerFrozen != frozen {
+		callCtx, cancel := context.WithTimeout(ctx, callTimeout)
+		defer cancel()
 		if err := sess.Issuer.Freeze(callCtx, sess.Conn, link.IssuerAgentID, frozen); err != nil {
 			return err
 		}

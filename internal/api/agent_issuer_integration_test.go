@@ -479,6 +479,36 @@ func TestMoney_Duplicate(t *testing.T) {
 	}
 }
 
+// The issuer moved the money and its reply was lost, so the gateway stored nothing. A repeat with the same key reaches
+// the issuer with the same key, and the issuer moves nothing more.
+func TestMoney_LostReply_RepeatMovesOnce(t *testing.T) {
+	for _, route := range []struct{ path, method string }{{"/allocations", "Allocate"}, {"/returns", "Return"}} {
+		t.Run(route.method, func(t *testing.T) {
+			e := newEnv(t)
+			token, conn := e.connectedOwner("a@example.com", 100)
+			agent := e.onboarded(token, "20.00")
+			before := e.mainBalance(conn)
+			want := before - 5*usd
+			if route.method == "Return" {
+				want = before + 5*usd
+			}
+			e.spy.loseMoveReply = true
+			if rec := e.call(http.MethodPost, issuerPath(agent, route.path), token, "k1", `{"amount":"5.00"}`); rec.Code != http.StatusBadGateway || reasonOf(t, rec) != "issuer_unavailable" {
+				t.Fatalf("the lost reply: %d %s", rec.Code, rec.Body)
+			}
+			if got := e.mainBalance(conn); got != want {
+				t.Fatalf("balance %d after the lost reply, want the issuer to have moved the money (%d)", got, want)
+			}
+			if rec := e.call(http.MethodPost, issuerPath(agent, route.path), token, "k1", `{"amount":"5.00"}`); rec.Code != http.StatusOK {
+				t.Fatalf("the repeat: %d %s", rec.Code, rec.Body)
+			}
+			if n, got := e.spy.n(route.method), e.mainBalance(conn); n != 2 || got != want {
+				t.Errorf("%d issuer calls, balance %d, want 2 and %d (moved once)", n, got, want)
+			}
+		})
+	}
+}
+
 func TestMoney_Concurrent(t *testing.T) {
 	for _, route := range []struct{ path, method string }{{"/allocations", "Allocate"}, {"/returns", "Return"}} {
 		t.Run(route.method, func(t *testing.T) {
