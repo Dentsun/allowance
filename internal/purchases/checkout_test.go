@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/Dentsun/allowance/internal/db"
 	"github.com/Dentsun/allowance/internal/reasons"
 )
@@ -155,5 +157,89 @@ func TestClassifyComplete_ShopStringsAreChecked(t *testing.T) {
 	o := classifyComplete(sellerReply{status: 200, header: http.Header{}, body: []byte(body)}, nil, true)
 	if o.kind != completeApproved || o.orderID != "" || o.card.LifecycleID != "" {
 		t.Fatalf("got %+v; want approved with neither string kept", o)
+	}
+}
+
+// ADR 0036: a provider that does not answer, or fails, sent nothing to the card network, so the attempt may be made
+// again; any other refusal, or a token reply that does not match the request, is the provider's error.
+func TestPaymentToken_FailuresMapToReasons(t *testing.T) {
+	at := time.Date(2026, 12, 6, 10, 4, 30, 0, time.UTC)
+	req, err := tokenRequestFor("4000000000000002", "3012", "shop3", "cs_1", 2_500_000, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	good := `{"token":"pt_test_token","expires_at":"2026-12-06T10:04:30Z"}`
+	table := []struct {
+		name   string
+		status int
+		body   string
+		token  string
+		reason reasons.Reason
+	}{
+		{"minted", http.StatusCreated, good, "pt_test_token", ""},
+		{"503", http.StatusServiceUnavailable, `{}`, "", reasons.ProcessorUnavailable},
+		{"500", http.StatusInternalServerError, ``, "", reasons.ProcessorUnavailable},
+		{"400", http.StatusBadRequest, `{}`, "", reasons.SellerError},
+		{"409", http.StatusConflict, `{}`, "", reasons.SellerError},
+		{"422 invalid card", http.StatusUnprocessableEntity, `{"code":"invalid_card"}`, "", reasons.SellerError},
+		{"200 is not 201", http.StatusOK, good, "", reasons.SellerError},
+		{"empty token", http.StatusCreated, `{"token":"","expires_at":"2026-12-06T10:04:30Z"}`, "", reasons.SellerError},
+		{"token with a space", http.StatusCreated, `{"token":"pt 1","expires_at":"2026-12-06T10:04:30Z"}`, "", reasons.SellerError},
+		{"other expiry", http.StatusCreated, `{"token":"pt_1","expires_at":"2026-12-06T10:09:00Z"}`, "", reasons.SellerError},
+		{"not JSON", http.StatusCreated, `<html>`, "", reasons.SellerError},
+	}
+	for _, tc := range table {
+		var key, path string
+		provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			key, path = r.Header.Get("Idempotency-Key"), r.URL.Path
+			w.WriteHeader(tc.status)
+			_, _ = w.Write([]byte(tc.body))
+		}))
+		id := uuid.New()
+		token, reason := newTestService().paymentToken(context.Background(), provider.URL+"/acq", id, req)
+		provider.Close()
+		if token != tc.token || reason != tc.reason {
+			t.Errorf("%s: token %q reason %q, want %q %q", tc.name, token, reason, tc.token, tc.reason)
+		}
+		if key != id.String() || path != "/acq/v1/acquirer/payment_tokens" {
+			t.Errorf("%s: key %q path %q", tc.name, key, path)
+		}
+	}
+	dead := httptest.NewServer(http.NotFoundHandler())
+	dead.Close()
+	if _, reason := newTestService().paymentToken(context.Background(), dead.URL, uuid.New(), req); reason != reasons.ProcessorUnavailable {
+		t.Errorf("no answer: %q, want processor_unavailable", reason)
+	}
+}
+
+// A session the card cannot pay is refused before anything is recorded.
+func TestParseSession_Table(t *testing.T) {
+	session := func(status, currency, totals, handlers string) []byte {
+		return []byte(`{"status":"` + status + `","currency":"` + currency + `","totals":` + totals + `,"capabilities":{"payment":{"handlers":` + handlers + `}}}`)
+	}
+	handler := `[{"id":"card_tokenized","psp":"mock","config":{"merchant_id":"shop3","psp":"mock"}}]`
+	total := func(n string) string { return `[{"type":"subtotal","amount":1},{"type":"total","amount":` + n + `}]` }
+	if got, ok := parseSession(session("ready_for_payment", "USD", total("3500"), handler)); !ok ||
+		got != (shopSession{handlerID: "card_tokenized", merchantID: "shop3", provider: "mock", totalCents: 3500}) {
+		t.Fatalf("a good session: %+v %v", got, ok)
+	}
+	bad := map[string][]byte{
+		"not ready":          session("completed", "usd", total("3500"), handler),
+		"another currency":   session("ready_for_payment", "eur", total("3500"), handler),
+		"no total":           session("ready_for_payment", "usd", `[{"type":"subtotal","amount":3500}]`, handler),
+		"a zero total":       session("ready_for_payment", "usd", total("0"), handler),
+		"a negative total":   session("ready_for_payment", "usd", total("-1"), handler),
+		"a total too large":  session("ready_for_payment", "usd", total("1000000000000"), handler),
+		"no handler":         session("ready_for_payment", "usd", total("3500"), `[]`),
+		"no provider":        session("ready_for_payment", "usd", total("3500"), `[{"id":"card_tokenized","psp":"","config":{"merchant_id":"shop3"}}]`),
+		"no merchant":        session("ready_for_payment", "usd", total("3500"), `[{"id":"card_tokenized","psp":"mock","config":{"merchant_id":""}}]`),
+		"no handler ID":      session("ready_for_payment", "usd", total("3500"), `[{"id":"","psp":"mock","config":{"merchant_id":"shop3"}}]`),
+		"a control in an ID": session("ready_for_payment", "usd", total("3500"), `[{"id":"card\u0000","psp":"mock","config":{"merchant_id":"shop3"}}]`),
+		"not JSON":           []byte(`<html>`),
+	}
+	for name, body := range bad {
+		if got, ok := parseSession(body); ok {
+			t.Errorf("%s: accepted %+v", name, got)
+		}
 	}
 }

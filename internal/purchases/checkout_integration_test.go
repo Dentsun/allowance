@@ -34,7 +34,6 @@ const (
 	sessionMicros = sessionCents * 10_000
 	// pastTokenLife moves the clock past a token's 4 m 30 s life and the reconciler's minute of slack.
 	pastTokenLife = 4*time.Minute + 30*time.Second + time.Minute + time.Second
-	cutOffEvery   = 1_000
 )
 
 // countingCards counts how often a card number is opened.
@@ -382,6 +381,27 @@ func TestPayCheckout_ConnectionResetOnComplete_RetriedNotReleased(t *testing.T) 
 	}
 }
 
+// ADR 0036: a provider that does not answer the token request sent nothing to the card network, so the purchase is
+// released as retryable, no complete is sent, and the next call for the session makes attempt 2.
+func TestPayCheckout_TokenUnavailable_ReleasedRetryable(t *testing.T) {
+	c := newCheckoutRig(t)
+	c.shop.set(func(s *testShop) { s.tokenStatus = http.StatusServiceUnavailable })
+	a := c.cardAgent(agentOpts{})
+	session := c.shop.newSession(sessionCents)
+	wantDeclined(t, c.checkout(a, session), reasons.ProcessorUnavailable, true)
+	if p := c.attempt(a, session, 1); p.ReservationStatus != "released" || len(p.Signed) != 0 {
+		t.Fatalf("purchase %+v", p)
+	}
+	wantCounts(t, c.shop, 1, 0, 0)
+	c.shop.set(func(s *testShop) { s.tokenStatus = 0 })
+	if res := c.checkout(a, session); res.Status != "approved" || res.PurchaseID != c.attempt(a, session, 2).ID {
+		t.Fatalf("attempt 2 = %+v", res)
+	}
+	if keys := c.shop.seenTokenKeys(); len(keys) != 2 || keys[0] == keys[1] {
+		t.Errorf("token keys %v, want two different", keys)
+	}
+}
+
 // A 409 on the first complete comes before the shop records any payment, so the purchase is released and no order is
 // the agent's, even though another buyer's order exists.
 func TestPayCheckout_FirstComplete409_ReleasedNothingCharged(t *testing.T) {
@@ -598,10 +618,11 @@ func TestPayCheckout_Concurrent(t *testing.T) {
 func TestPayCheckout_CrashAfterTokenBeforeComplete_SettlesOnce(t *testing.T) {
 	t.Run("complete never processed", func(t *testing.T) {
 		c := newCheckoutRig(t)
-		c.shop.set(func(s *testShop) { s.drop = cutOffEvery })
+		c.shop.set(func(s *testShop) { s.drop = 2 })
 		a := c.cardAgent(agentOpts{})
 		session := c.shop.newSession(sessionCents)
-		if res := c.checkout(a, session); res.Status != purchases.StatusPending {
+		res := c.checkout(a, session)
+		if res.Status != purchases.StatusPending {
 			t.Fatalf("result = %+v", res)
 		}
 		p := c.attempt(a, session, 1)
@@ -609,7 +630,9 @@ func TestPayCheckout_CrashAfterTokenBeforeComplete_SettlesOnce(t *testing.T) {
 			t.Fatalf("purchase %+v", p)
 		}
 		wantCounts(t, c.shop, 1, 0, 0)
-		c.shop.set(func(s *testShop) { s.drop = 0 })
+		if id := res.PurchaseID.String(); !reflect.DeepEqual(c.shop.seenDroppedKeys(), []string{id, id}) {
+			t.Fatalf("dropped %v: want the first call and its one retry, both under the purchase ID", c.shop.seenDroppedKeys())
+		}
 		rec := purchases.NewReconciler(c.co)
 		c.clk.Advance(pastTokenLife)
 		c.once(rec)
@@ -687,13 +710,16 @@ func TestReconciler_Checkout_ReplayFindsCompletion(t *testing.T) {
 // order, and the purchase expires, released.
 func TestReconciler_Checkout_409WithoutOrder_Released(t *testing.T) {
 	c := newCheckoutRig(t)
-	c.shop.set(func(s *testShop) { s.drop = cutOffEvery })
+	c.shop.set(func(s *testShop) { s.drop = 2 })
 	a := c.cardAgent(agentOpts{})
 	session := c.shop.newSession(sessionCents)
-	if res := c.checkout(a, session); res.Status != purchases.StatusPending {
+	res := c.checkout(a, session)
+	if res.Status != purchases.StatusPending {
 		t.Fatalf("result = %+v", res)
 	}
-	c.shop.set(func(s *testShop) { s.drop = 0 })
+	if id := res.PurchaseID.String(); !reflect.DeepEqual(c.shop.seenDroppedKeys(), []string{id, id}) {
+		t.Fatalf("dropped %v", c.shop.seenDroppedKeys())
+	}
 	c.shop.cancelSession(session)
 	c.clk.Advance(pastTokenLife)
 	c.once(purchases.NewReconciler(c.co))

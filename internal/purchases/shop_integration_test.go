@@ -53,13 +53,14 @@ type testShop struct {
 	sessionReads int
 	seq          int
 
-	priceBump bool                // the total rises by 100 cents after the first read of a session
-	psp       string              // the provider the sessions name; empty means mock
-	code      string              // a response code that overrides the card's own
-	timeouts  int                 // completes left that authorize, keep the payment pending and answer 503
-	drop      int                 // completes left that are cut off; net/http resends some on a new connection, so cutting off every call takes a large count
-	onToken   func(*http.Request) // runs before a 201 token reply is written
-	onPaid    func(*http.Request) // runs after a complete is processed and before its reply is written
+	priceBump   bool                // the total rises by 100 cents after the first read of a session
+	psp         string              // the provider the sessions name; empty means mock
+	code        string              // a response code that overrides the card's own
+	timeouts    int                 // completes left that authorize, keep the payment pending and answer 503
+	drop        int                 // completes left that are cut off mid-reply, unprocessed
+	tokenStatus int                 // a status the token call answers instead of minting; 0 means mint
+	onToken     func(*http.Request) // runs before a 201 token reply is written
+	onPaid      func(*http.Request) // runs after a complete is processed and before its reply is written
 }
 
 type shopSessionState struct {
@@ -327,6 +328,11 @@ func (s *testShop) paymentToken(w http.ResponseWriter, r *http.Request) {
 	}
 	a := req.Allowance
 	s.tokenBodies = append(s.tokenBodies, tokenBody{a.MerchantID, a.CheckoutSessionID, a.MaxAmountMinor, a.Currency, a.ExpiresAt})
+	if status := s.tokenStatus; status != 0 {
+		s.mu.Unlock()
+		acpError(w, status, "acquirer_unavailable")
+		return
+	}
 	now := s.clk.Now()
 	if !a.ExpiresAt.After(now) || a.ExpiresAt.Sub(now) > 5*time.Minute || a.Currency != "USD" || a.MaxAmountMinor < 1 {
 		s.mu.Unlock()
@@ -377,8 +383,11 @@ func (s *testShop) complete(w http.ResponseWriter, r *http.Request, id string) {
 		s.drop--
 		s.droppedKeys = append(s.droppedKeys, r.Header.Get("Idempotency-Key"))
 		s.mu.Unlock()
-		conn, _, err := http.NewResponseController(w).Hijack()
+		// Headers first, so the client has a reply and cannot resend the request; then the body is cut short.
+		conn, buf, err := http.NewResponseController(w).Hijack()
 		if err == nil {
+			_, _ = buf.WriteString("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 64\r\n\r\n{")
+			_ = buf.Flush()
 			_ = conn.Close()
 		}
 		return
