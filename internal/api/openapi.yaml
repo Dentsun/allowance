@@ -1,0 +1,339 @@
+openapi: 3.0.3
+info:
+  title: Allowance gateway API
+  version: 0.1.0
+  description: >
+    The owner-facing REST API. Routes marked "Not built yet." are reserved: they exist so the contract
+    does not change shape later, and they answer 501 with reason not_implemented.
+security:
+  - bearerAuth: []
+paths:
+  /v1/owners:
+    post:
+      operationId: createOwner
+      summary: Sign up
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Credentials'
+      responses:
+        '201':
+          description: The owner was created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Owner'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '409':
+          description: The email is taken (reason email_taken) or the key was used for a different request (reason idempotency_conflict).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          $ref: '#/components/responses/RequestTooLarge'
+  /v1/sessions:
+    post:
+      operationId: createSession
+      summary: Log in
+      description: Changes nothing, so an Idempotency-Key is accepted and ignored.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyOptional'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Credentials'
+      responses:
+        '200':
+          description: The credentials are right.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          description: The email or password is wrong (reason invalid_credentials).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          $ref: '#/components/responses/RequestTooLarge'
+  /v1/owners/me:
+    get:
+      operationId: getOwner
+      summary: Read the signed-in owner
+      responses:
+        '200':
+          description: The owner.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Owner'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    patch:
+      operationId: updateOwner
+      summary: Change the signed-in owner
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OwnerUpdate'
+      responses:
+        '200':
+          description: The owner after the change.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Owner'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/IdempotencyConflict'
+        '413':
+          $ref: '#/components/responses/RequestTooLarge'
+  /v1/agents:
+    post:
+      operationId: createAgent
+      summary: Create an agent
+      description: Not built yet.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
+    get:
+      operationId: listAgents
+      summary: List the owner's agents
+      description: Not built yet.
+      responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
+  /v1/agents/{id}:
+    get:
+      operationId: getAgent
+      summary: Read one agent
+      description: Not built yet.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
+    patch:
+      operationId: updateAgent
+      summary: Change one agent
+      description: Not built yet.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
+    delete:
+      operationId: closeAgent
+      summary: Close one agent
+      description: Not built yet.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
+  /v1/agents/{id}/key:
+    post:
+      operationId: rotateAgentKey
+      summary: Rotate one agent's key
+      description: Not built yet.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
+  /v1/agents/{id}/purchases:
+    get:
+      operationId: listAgentPurchases
+      summary: List one agent's purchases
+      description: Not built yet.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
+  /v1/purchases/{id}:
+    get:
+      operationId: getPurchase
+      summary: Read one purchase
+      description: Not built yet.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: 1 to 255 visible ASCII characters (0x21 to 0x7E, no spaces). Sign-up keys share one namespace, so send a random key such as a UUID. The same key with the same request replays the first reply.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 255
+    IdempotencyKeyOptional:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: Accepted and ignored.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 255
+  schemas:
+    Credentials:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+        password:
+          type: string
+    Owner:
+      type: object
+      required: [id, email, delivery_address, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+        delivery_address:
+          type: string
+          description: Empty, or 0x plus 40 hex digits. Empty means NFTs go to the agent's own wallet.
+        created_at:
+          type: string
+          format: date-time
+    OwnerUpdate:
+      type: object
+      required: [delivery_address]
+      properties:
+        delivery_address:
+          type: string
+    Session:
+      type: object
+      required: [token, expires_at]
+      properties:
+        token:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+    Error:
+      type: object
+      required: [reason, message]
+      properties:
+        reason:
+          type: string
+          description: >
+            One of invalid_request, unauthorized, invalid_credentials, not_found, method_not_allowed,
+            email_taken, idempotency_conflict, request_too_large, not_implemented, internal_error.
+        message:
+          type: string
+  responses:
+    InvalidRequest:
+      description: The request is malformed or fails validation (reason invalid_request).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthorized:
+      description: The bearer token is missing or not valid (reason unauthorized).
+      headers:
+        WWW-Authenticate:
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: No such resource for this owner (reason not_found). Unknown, malformed and another owner's IDs look the same.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    IdempotencyConflict:
+      description: The Idempotency-Key was used for a different request (reason idempotency_conflict).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    RequestTooLarge:
+      description: The body is over 1 MiB (reason request_too_large).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotImplemented:
+      description: Not built yet (reason not_implemented).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'

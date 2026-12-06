@@ -1,0 +1,129 @@
+//go:build integration
+
+package api_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Dentsun/allowance/internal/api"
+	"github.com/Dentsun/allowance/internal/clock"
+	"github.com/Dentsun/allowance/internal/dbtest"
+	"github.com/Dentsun/allowance/internal/owners"
+)
+
+const fakePassword = "correct horse battery" //nolint:gosec // test value
+
+type env struct {
+	t    *testing.T
+	pool *pgxpool.Pool
+	h    http.Handler
+	clk  *clock.Fake
+}
+
+func newEnv(t *testing.T) *env { return newEnvOn(t, dbtest.New(t)) }
+
+// newLimitedEnv uses a two-connection pool: a handler that takes a second connection inside the
+// idempotency transaction then deadlocks and the test fails instead of passing by luck.
+func newLimitedEnv(t *testing.T) *env { return newEnvOn(t, dbtest.NewLimited(t, 2)) }
+
+func newEnvOn(t *testing.T, pool *pgxpool.Pool) *env {
+	t.Helper()
+	clk := clock.NewFake(t0)
+	tokens, err := owners.NewTokens(testKey, clk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := api.NewRouter(api.Deps{Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: api.DeriveFingerprintKey(testKey)})
+	return &env{t: t, pool: pool, h: h, clk: clk}
+}
+
+// call sends one request; token and key are left off when empty.
+func (e *env) call(method, path, token, key, body string) *httptest.ResponseRecorder {
+	return e.callCtx(context.Background(), method, path, token, key, body)
+}
+
+func (e *env) callCtx(ctx context.Context, method, path, token, key, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequestWithContext(ctx, method, path, strings.NewReader(body))
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if key != "" {
+		req.Header.Set("Idempotency-Key", key)
+	}
+	rec := httptest.NewRecorder()
+	e.h.ServeHTTP(rec, req)
+	return rec
+}
+
+func (e *env) count(query string, args ...any) int {
+	e.t.Helper()
+	var n int
+	if err := e.pool.QueryRow(context.Background(), query, args...).Scan(&n); err != nil {
+		e.t.Fatal(err)
+	}
+	return n
+}
+
+func jsonBody(email, password string) string {
+	b, _ := json.Marshal(map[string]string{"email": email, "password": password})
+	return string(b)
+}
+
+// signUp creates an owner and returns its ID and a token.
+func (e *env) signUp(email string) (uuid.UUID, string) {
+	e.t.Helper()
+	rec := e.call(http.MethodPost, "/v1/owners", "", uuid.NewString(), jsonBody(email, fakePassword))
+	if rec.Code != http.StatusCreated {
+		e.t.Fatalf("sign-up: %d %s", rec.Code, rec.Body)
+	}
+	var o api.Owner
+	decode(e.t, rec, &o)
+	rec = e.call(http.MethodPost, "/v1/sessions", "", "", jsonBody(email, fakePassword))
+	if rec.Code != http.StatusOK {
+		e.t.Fatalf("login: %d %s", rec.Code, rec.Body)
+	}
+	var s api.Session
+	decode(e.t, rec, &s)
+	return o.Id, s.Token
+}
+
+func decode(t *testing.T, rec *httptest.ResponseRecorder, v any) {
+	t.Helper()
+	if err := json.Unmarshal(rec.Body.Bytes(), v); err != nil {
+		t.Fatalf("decode %q: %v", rec.Body, err)
+	}
+}
+
+// burst runs n calls released together and returns their replies.
+func burst(t *testing.T, n int, call func(i int, ctx context.Context) *httptest.ResponseRecorder) []*httptest.ResponseRecorder {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	out := make([]*httptest.ResponseRecorder, n)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			out[i] = call(i, ctx)
+		}()
+	}
+	close(start)
+	wg.Wait()
+	if ctx.Err() != nil {
+		t.Fatal("the burst did not finish within 30 seconds")
+	}
+	return out
+}

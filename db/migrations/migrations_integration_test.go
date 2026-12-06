@@ -1,0 +1,167 @@
+//go:build integration
+
+package migrations_test
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Dentsun/allowance/db/migrations"
+	"github.com/Dentsun/allowance/internal/dbtest"
+)
+
+func versionRows(t *testing.T, pool *pgxpool.Pool) int {
+	t.Helper()
+	var n int
+	if err := pool.QueryRow(context.Background(), `select count(*) from goose_db_version where version_id = 1`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func TestUp_Integration_SecondRunIsANoOp(t *testing.T) {
+	pool := dbtest.New(t)
+	if err := migrations.Up(context.Background(), pool); err != nil {
+		t.Fatalf("second Up: %v", err)
+	}
+	if got := versionRows(t, pool); got != 1 {
+		t.Errorf("version 1 recorded %d times, want 1", got)
+	}
+}
+
+func TestUp_Integration_ConcurrentStartsApplyEachMigrationOnce(t *testing.T) {
+	ctx := context.Background()
+	url := dbtest.URL(t)
+	admin, err := pgxpool.New(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	if _, err := admin.Exec(ctx, `drop schema public cascade; create schema public;`); err != nil {
+		t.Fatal(err)
+	}
+
+	const starts = 12
+	pools := make([]*pgxpool.Pool, starts)
+	for i := range pools {
+		if pools[i], err = pgxpool.New(ctx, url); err != nil {
+			t.Fatal(err)
+		}
+		defer pools[i].Close()
+	}
+	var wg sync.WaitGroup
+	errs := make([]error, starts)
+	release := make(chan struct{})
+	for i := range pools {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-release
+			errs[i] = migrations.Up(ctx, pools[i])
+		}()
+	}
+	close(release)
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("start %d: %v", i, err)
+		}
+	}
+	if got := versionRows(t, admin); got != 1 {
+		t.Errorf("version 1 recorded %d times, want 1", got)
+	}
+}
+
+func TestSchema_Integration_HasEveryTable(t *testing.T) {
+	pool := dbtest.New(t)
+	want := []string{
+		"activity", "agent_issuer_links", "agents", "allowed_sellers", "idempotency", "issuer_connections",
+		"limit_usage", "owners", "purchases", "reservations", "rules", "seller_descriptors", "tasks",
+		"wallet_keys", "withdrawals",
+	}
+	rows, err := pool.Query(context.Background(),
+		`select table_name from information_schema.tables where table_schema = 'public' and table_name <> 'goose_db_version' order by 1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var got []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, name)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(want) {
+		t.Fatalf("tables = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("tables = %v, want %v", got, want)
+		}
+	}
+}
+
+func sqlState(err error) string {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return pgErr.Code
+	}
+	return ""
+}
+
+func TestSchema_Integration_SafetyConstraints(t *testing.T) {
+	ctx := context.Background()
+	pool := dbtest.New(t)
+
+	var ownerID, agentID, purchaseID string
+	if err := pool.QueryRow(ctx, `insert into owners (email, password_hash) values ('a@b.co', 'x') returning id`).Scan(&ownerID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `insert into agents (owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref)
+		values ($1, 'bot', '\x01', 'alw_', '0x01', 'ref') returning id`, ownerID).Scan(&agentID); err != nil {
+		t.Fatal(err)
+	}
+	insertPurchase := `insert into purchases (agent_id, seller_host, rail, source, dedupe_key, amount_micro, currency, status)
+		values ($1, 'shop.test', 'x402', 'wallet', 'k1', 1, 'USD', 'reserved') returning id`
+	if err := pool.QueryRow(ctx, insertPurchase, agentID).Scan(&purchaseID); err != nil {
+		t.Fatal(err)
+	}
+
+	checks := []struct {
+		name string
+		sql  string
+		args []any
+		code string
+	}{
+		{"second purchase with one dedupe key", insertPurchase, []any{agentID}, "23505"},
+		{"second reservation for one purchase", `insert into reservations (agent_id, purchase_id, source, amount_micro, usage_date)
+			values ($1, $2, 'wallet', 1, current_date)`, []any{agentID, purchaseID}, ""},
+		{"negative usage", `insert into limit_usage (agent_id, usage_date, used_micro) values ($1, current_date, -1)`, []any{agentID}, "23514"},
+		{"duplicate owner email", `insert into owners (email, password_hash) values ('a@b.co', 'x')`, nil, "23505"},
+		{"uppercase owner email", `insert into owners (email, password_hash) values ('C@B.CO', 'x')`, nil, "23514"},
+	}
+	// The first reservation must succeed; the second is the 23505 case.
+	for _, c := range checks {
+		_, err := pool.Exec(ctx, c.sql, c.args...)
+		if c.code == "" {
+			if err != nil {
+				t.Fatalf("%s: first insert failed: %v", c.name, err)
+			}
+			_, err = pool.Exec(ctx, c.sql, c.args...)
+			c.code = "23505"
+		}
+		if got := sqlState(err); got != c.code {
+			t.Errorf("%s: SQLSTATE %q (%v), want %s", c.name, got, err, c.code)
+		}
+	}
+}

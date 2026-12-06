@@ -42,7 +42,7 @@ func TestReadyzAgainstPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	router := api.NewRouter(pool)
+	router := api.NewRouter(api.Deps{Ready: pool})
 
 	readyz := func() int {
 		rec := httptest.NewRecorder()

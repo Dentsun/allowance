@@ -28,7 +28,8 @@ tools:
 	bash scripts/install-golangci-lint.sh $(GOLANGCI_LINT_VERSION) "$(BIN)"
 
 gen:
-	@echo "gen: nothing to generate yet"
+	sqlc generate
+	oapi-codegen -config internal/api/oapi-codegen.yaml internal/api/openapi.yaml
 
 # Meant for a clean tree (CI runs it on a fresh checkout): any uncommitted change counts as drift.
 check-gen: gen

@@ -2,7 +2,7 @@
 
 A spending gateway for AI agents. An owner creates an agent, the agent gets its own USDC wallet, and the owner can connect a card issuer to give it a card as well. The agent pays through the gateway's MCP tools. The gateway enforces the owner's rules and keeps every key and card number away from the model.
 
-> Status: early. The design is written, the gateway runs with health checks and the local chain has a mock USDC token; payments are not built yet. Testnet only, no real cards or money.
+> Status: early. The design is written, the gateway migrates its own database, owners can sign up, log in and read or change their profile over a REST API, and the local chain has a mock USDC token. Agents and payments are not built yet. Testnet only, no real cards or money.
 
 ## What it will do
 
@@ -36,7 +36,21 @@ Checks, all run locally before a pull request:
 - `make test-int` (runs `make test-contracts`, then starts Postgres in a container)
 - `make test-e2e` (runs `make up` first; run `make down` afterwards)
 
-[`env.example`](env.example) lists the variables that override the ports, the gateway's bind address and the database URL.
+[`env.example`](env.example) lists the variables that override the ports, the gateway's bind address and the database URL, and the one required secret.
+
+## The gateway
+
+At start the gateway applies its database migrations and exits if it cannot reach or migrate the database. `ALLOWANCE_JWT_KEY` is required (at least 32 bytes, no default in code; `make up` uses a local-only value). The REST contract is [`internal/api/openapi.yaml`](internal/api/openapi.yaml); `make gen` regenerates the server code from it.
+
+| Route | What it does |
+| --- | --- |
+| `POST /v1/owners` | Sign up with an email and a password. Public |
+| `POST /v1/sessions` | Log in and get a token that works for 15 minutes. Public |
+| `GET /v1/owners/me` | Read the signed-in owner |
+| `PATCH /v1/owners/me` | Set or clear the delivery address |
+| agent and purchase routes | Reserved in the contract; they answer `501 not_implemented` until they are built |
+
+Every route except sign-up and login needs `Authorization: Bearer <token>`. Every POST, PATCH and DELETE needs an `Idempotency-Key` header (1 to 255 visible ASCII characters, 0x21 to 0x7E, no spaces), except login. Sign-up keys share one namespace, so send a random key such as a UUID. Repeating a request with the same key and the same body returns the first reply, and the same key with a different body is `409 idempotency_conflict`. Errors look like `{"reason": "...", "message": "..."}`. One owner never sees another owner's agents or purchases: those IDs answer `404 not_found`.
 
 ## Part of a three-repo project
 
