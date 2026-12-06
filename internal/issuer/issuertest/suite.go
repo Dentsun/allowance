@@ -25,12 +25,14 @@ type Env struct {
 	NoScope issuer.Connection
 	// Fund adds micros to Conn's main balance.
 	Fund func(micros int64)
-	// Revoke makes the issuer reject Conn's key pair from now on.
+	// Revoke makes the issuer reject Conn's key pair from now on, tokens already issued included.
 	Revoke func()
 	// Outage makes every call fail the way a 5xx or a timeout does, from now on.
 	Outage func()
 	// Limits reads back what the issuer stored for an agent: the per-purchase cap and the daily limit in cents, and the expiry.
 	Limits func(t *testing.T, issuerAgentID string) (perTxnCents, dailyCents int64, expiresAt *time.Time)
+	// CloseWithin is how long an offboarded agent may take to reach closed. Zero means 10 seconds.
+	CloseWithin time.Duration
 }
 
 const (
@@ -304,8 +306,9 @@ func syncRules(t *testing.T, e Env) {
 	}))
 	checkLimits(t, e, id, 123, 1, &expiry)
 
+	// The expiry is sent once and never removed (ADR 0035): a later sync without one leaves it as it is.
 	noErr(t, e.Issuer.SyncRules(t.Context(), e.Conn, id, issuer.Rules{PerPurchaseCapMicros: money, DailyLimitMicros: money}))
-	checkLimits(t, e, id, money/cent, money/cent, nil)
+	checkLimits(t, e, id, money/cent, money/cent, &expiry)
 }
 
 func checkLimits(t *testing.T, e Env, id string, perTxn, daily int64, expiresAt *time.Time) {
@@ -338,7 +341,11 @@ func offboard(t *testing.T, e Env) {
 	noErr(t, e.Issuer.Offboard(t.Context(), e.Conn, id))
 	noErr(t, e.Issuer.Offboard(t.Context(), e.Conn, id)) // repeating changes nothing
 
-	deadline := time.Now().Add(10 * time.Second)
+	within := e.CloseWithin
+	if within == 0 {
+		within = 10 * time.Second
+	}
+	deadline := time.Now().Add(within)
 	for first := true; ; first = false {
 		b := agentBalance(t, e, id)
 		if b.Status == issuer.StatusClosed {
@@ -348,9 +355,9 @@ func offboard(t *testing.T, e Env) {
 			t.Fatalf("status right after Offboard = %q, want closing or closed", b.Status)
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("agent still %q after 10s", b.Status)
+			t.Fatalf("agent still %q after %s", b.Status, within)
 		}
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(min(within/100, time.Second))
 	}
 	if got := mainBalance(t, e); got != 5*money {
 		t.Errorf("main balance after close = %d, want %d: the rest comes back", got, 5*money)

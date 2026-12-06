@@ -37,7 +37,8 @@ type Issuer interface {
 	Allocate(ctx context.Context, c Connection, issuerAgentID string, micros int64, key string) error
 	// Return moves unspent money from the agent back to the main balance. A repeat of key moves nothing.
 	Return(ctx context.Context, c Connection, issuerAgentID string, micros int64, key string) error
-	// SyncRules sends the per-purchase cap, the daily limit and the expiry.
+	// SyncRules sends the per-purchase cap, the daily limit and the expiry. A nil ExpiresAt leaves the issuer's expiry
+	// as it is: an issuer can move an expiry but not remove one, and the gateway sends it once (ADR 0035).
 	SyncRules(ctx context.Context, c Connection, issuerAgentID string, r Rules) error
 	// Freeze freezes or unfreezes the agent's card.
 	Freeze(ctx context.Context, c Connection, issuerAgentID string, frozen bool) error

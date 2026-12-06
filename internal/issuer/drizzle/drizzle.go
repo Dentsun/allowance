@@ -1,9 +1,10 @@
-// Package drizzle is the gateway's client for Drizzle and Pour's accounts API. It holds what linking an owner
-// needs: the client-credentials token (cached until a minute before it expires) and the connection check. The
-// agent calls (onboard, allocate, rules, card) are added with the rest of the adapter.
+// Package drizzle is the gateway's issuer adapter for Drizzle and Pour's accounts API: the client-credentials token
+// (cached until a minute before it expires), the connection check, and the agent calls of issuer.Issuer (agents.go).
+// Every error is one of the issuer package's sentinels with a fixed sentence; nothing from a reply is copied into one.
 package drizzle
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -29,6 +30,8 @@ const (
 	maxReply      = 1 << 20
 	microsPerCent = 10_000
 )
+
+var _ issuer.Issuer = (*Client)(nil)
 
 // Client talks to Drizzle for any number of owners. It is safe for concurrent use.
 type Client struct {
@@ -68,7 +71,8 @@ func New(clk clock.Clock) *Client {
 }
 
 // Verify exchanges the pair for a new token, never a cached one, checks that the token's scope has agents, and
-// returns the account behind it. A client whose customer has no account, or more than one, is refused.
+// returns the account behind it with its available balance, read with that same token. A client whose customer has
+// no account, or more than one, is refused. conn.AccountID is not used: linking verifies a pair before it is known.
 func (c *Client) Verify(ctx context.Context, conn issuer.Connection) (issuer.IssuerAccount, error) {
 	tok, err := c.fetchToken(ctx, conn)
 	if err != nil {
@@ -77,13 +81,13 @@ func (c *Client) Verify(ctx context.Context, conn issuer.Connection) (issuer.Iss
 	var me struct {
 		AccountIDs []string `json:"account_ids"`
 	}
-	if err := c.get(ctx, conn, tok.value, "/v1/me", &me); err != nil {
+	if _, err := c.send(ctx, conn, tok.value, http.MethodGet, "/v1/me", "", nil, &me, http.StatusOK); err != nil {
 		return issuer.IssuerAccount{}, err
 	}
 	if len(me.AccountIDs) != 1 || me.AccountIDs[0] == "" {
 		return issuer.IssuerAccount{}, issuer.ErrNoSingleAccount
 	}
-	return issuer.IssuerAccount{ID: me.AccountIDs[0]}, nil
+	return c.account(ctx, conn, tok.value, me.AccountIDs[0])
 }
 
 // Account reads the owner's account and its available balance, with a cached token.
@@ -92,14 +96,15 @@ func (c *Client) Account(ctx context.Context, conn issuer.Connection) (issuer.Is
 	if err != nil {
 		return issuer.IssuerAccount{}, err
 	}
+	return c.account(ctx, conn, tok.value, conn.AccountID)
+}
+
+func (c *Client) account(ctx context.Context, conn issuer.Connection, bearer, id string) (issuer.IssuerAccount, error) {
 	var acct struct {
 		ID             string `json:"id"`
 		AvailableMinor int64  `json:"available_minor"`
 	}
-	if err := c.get(ctx, conn, tok.value, "/v1/accounts/"+url.PathEscape(conn.AccountID), &acct); err != nil {
-		if errors.Is(err, issuer.ErrBroken) {
-			c.forget(conn)
-		}
+	if _, err := c.send(ctx, conn, bearer, http.MethodGet, "/v1/accounts/"+url.PathEscape(id), "", nil, &acct, http.StatusOK); err != nil {
 		return issuer.IssuerAccount{}, err
 	}
 	return issuer.IssuerAccount{ID: acct.ID, AvailableMicros: acct.AvailableMinor * microsPerCent}, nil
@@ -141,7 +146,7 @@ func (c *Client) fetchToken(ctx context.Context, conn issuer.Connection) (token,
 		ExpiresIn   int64  `json:"expires_in"`
 		Scope       string `json:"scope"`
 	}
-	if err := c.do(req, &reply); err != nil {
+	if _, err := c.do(req, &reply, http.StatusOK); err != nil {
 		return token{}, err
 	}
 	if !slices.Contains(strings.Fields(reply.Scope), agentsScope) {
@@ -163,35 +168,92 @@ func (c *Client) fetchToken(ctx context.Context, conn issuer.Connection) (token,
 	return t, nil
 }
 
-func (c *Client) get(ctx context.Context, conn issuer.Connection, bearer, path string, out any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, conn.BaseURL+path, http.NoBody)
+// call sends one request with conn's cached token. See send.
+func (c *Client) call(ctx context.Context, conn issuer.Connection, method, path, key string, in, out any, ok ...int) (int, error) {
+	tok, err := c.cachedToken(ctx, conn)
 	if err != nil {
-		return fmt.Errorf("%w: the request could not be built", issuer.ErrUnavailable)
+		return 0, err
 	}
-	req.Header.Set("Authorization", "Bearer "+bearer)
-	return c.do(req, out)
+	return c.send(ctx, conn, tok.value, method, path, key, in, out, ok...)
 }
 
-// do sends req and decodes a 200 reply into out. The errors are the package's sentinels with a fixed sentence: a
-// reply body or a header is never copied into one.
-func (c *Client) do(req *http.Request, out any) error {
+// send sends a JSON request with the bearer token and, when key is set, an Idempotency-Key. A 401 drops conn's cached
+// token, so the next call asks for a new one. It returns the status when it was one of ok.
+func (c *Client) send(ctx context.Context, conn issuer.Connection, bearer, method, path, key string, in, out any, ok ...int) (int, error) {
+	body := io.Reader(http.NoBody)
+	if in != nil {
+		b, err := json.Marshal(in)
+		if err != nil {
+			return 0, fmt.Errorf("%w: %s %s could not be built", issuer.ErrUnavailable, method, path)
+		}
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, conn.BaseURL+path, body)
+	if err != nil {
+		return 0, fmt.Errorf("%w: %s %s could not be built", issuer.ErrUnavailable, method, path)
+	}
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if key != "" {
+		req.Header.Set("Idempotency-Key", key)
+	}
+	status, err := c.do(req, out, ok...)
+	if errors.Is(err, issuer.ErrBroken) {
+		c.forget(conn)
+	}
+	return status, err
+}
+
+// do sends req and, when the status is one of ok, decodes the JSON reply into out (or only checks it is JSON when out
+// is nil). Any other answer is a refusal. The errors are the package's sentinels with a fixed sentence: a reply body
+// or a header is never copied into one. There is no retry.
+func (c *Client) do(req *http.Request, out any, ok ...int) (int, error) {
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("%w: %s %s did not answer", issuer.ErrUnavailable, req.Method, req.URL.Path)
+		return 0, fmt.Errorf("%w: %s %s did not answer", issuer.ErrUnavailable, req.Method, req.URL.Path)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	switch resp.StatusCode {
-	case http.StatusOK:
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxReply))
+	if !slices.Contains(ok, resp.StatusCode) {
+		return 0, refusal(req, resp.StatusCode, body)
+	}
+	if out == nil {
+		out = new(json.RawMessage)
+	}
+	if readErr != nil || json.Unmarshal(body, out) != nil {
+		return 0, fmt.Errorf("%w: %s %s sent a reply that is not valid", issuer.ErrUnavailable, req.Method, req.URL.Path)
+	}
+	return resp.StatusCode, nil
+}
+
+// refusal maps a status and the reply's reason to a sentinel. The reason is compared, never printed.
+func refusal(req *http.Request, status int, body []byte) error {
+	var reply struct {
+		Reason string `json:"reason"`
+	}
+	_ = json.Unmarshal(body, &reply)
+	sentinel := issuer.ErrUnavailable
+	switch status {
+	case http.StatusBadRequest:
+		sentinel = issuer.ErrInvalidRequest
 	case http.StatusUnauthorized:
-		return issuer.ErrBroken
+		sentinel = issuer.ErrBroken
 	case http.StatusForbidden:
-		return issuer.ErrMissingScope
-	default:
-		return fmt.Errorf("%w: %s %s answered %d", issuer.ErrUnavailable, req.Method, req.URL.Path, resp.StatusCode)
+		sentinel = issuer.ErrMissingScope
+	case http.StatusNotFound:
+		sentinel = issuer.ErrNotFound
+	case http.StatusConflict:
+		sentinel = issuer.ErrInvalidState
+		if reply.Reason == "idempotency_conflict" {
+			sentinel = issuer.ErrConflict
+		}
+	case http.StatusUnprocessableEntity:
+		sentinel = issuer.ErrInvalidRequest
+		if reply.Reason == "insufficient_funds" {
+			sentinel = issuer.ErrInsufficientFunds
+		}
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxReply))
-	if err != nil || json.Unmarshal(body, out) != nil {
-		return fmt.Errorf("%w: %s %s sent a reply that is not valid", issuer.ErrUnavailable, req.Method, req.URL.Path)
-	}
-	return nil
+	return fmt.Errorf("%w: %s %s answered %d", sentinel, req.Method, req.URL.Path, status)
 }

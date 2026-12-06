@@ -101,20 +101,20 @@ func run() error {
 	})
 	chain := wallet.NewChain(eth, cfg.ChainID, cfg.TokenAddress, clock.System{}, signer)
 
-	// The Drizzle client only verifies a connection until its agent calls arrive (task A4.5), so no issuer is offered for
-	// connecting agents yet: those routes answer 404, the loop has nothing to do, and no agent has a card to pay with.
-	agentLinks := links.New(pool, clock.System{}, map[string]issuer.Issuer{}, issuerSecrets, issuerCards)
-	pay := purchases.NewService(pool, clock.System{}, budget.NewService(pool, clock.System{}, chain), chain, signedPayments,
-		purchases.Settings{ChainID: cfg.ChainID, Token: cfg.TokenAddress, HTTPHosts: cfg.SellerHTTPHosts, PaymentProviders: cfg.PaymentProviders, Cards: agentLinks})
-
-	// Without ALLOWANCE_ISSUER_DRIZZLE_URL linking answers 404 and no check runs; a connection saved earlier stays readable and removable.
+	// Without ALLOWANCE_ISSUER_DRIZZLE_URL no issuer is offered: linking and the agent issuer routes answer 404, no check
+	// runs and no agent has a card to pay with. A connection saved earlier stays readable and removable.
 	var issuers map[string]api.IssuerTarget
 	verifiers := map[string]issuer.Verifier{}
+	cardIssuers := map[string]issuer.Issuer{}
 	if cfg.IssuerDrizzleURL != "" {
 		client := drizzle.New(clock.System{})
 		issuers = map[string]api.IssuerTarget{issuer.Drizzle: {Verifier: client, BaseURL: cfg.IssuerDrizzleURL}}
 		verifiers[issuer.Drizzle] = client
+		cardIssuers[issuer.Drizzle] = client
 	}
+	agentLinks := links.New(pool, clock.System{}, cardIssuers, issuerSecrets, issuerCards)
+	pay := purchases.NewService(pool, clock.System{}, budget.NewService(pool, clock.System{}, chain), chain, signedPayments,
+		purchases.Settings{ChainID: cfg.ChainID, Token: cfg.TokenAddress, HTTPHosts: cfg.SellerHTTPHosts, PaymentProviders: cfg.PaymentProviders, Cards: agentLinks})
 
 	router := api.NewRouter(api.Deps{Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: api.DeriveFingerprintKey(cfg.JWTKey), Replies: replies, Wallets: wallets,
 		Issuers: issuers, IssuerSecrets: issuerSecrets, Links: agentLinks,
