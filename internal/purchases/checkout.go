@@ -461,7 +461,7 @@ type completeKind int
 const (
 	completeUnclear       completeKind = iota // the card may or may not have been charged: the purchase stays paying
 	completeApproved                          // the session completed: the money moved
-	completeDeclined                          // the card network declined with a response code
+	completeDeclined                          // the card network declined; a code that is missing or of another shape is unknown
 	completeTokenRejected                     // the token did not fit the payment, or had expired
 	completeRefused                           // the shop refused the call before any payment was recorded
 	completeEnded                             // the session can no longer be paid and no order is ours
@@ -519,7 +519,7 @@ func completedOutcome(o completeOutcome, c completeReply) completeOutcome {
 		if c.Order != nil {
 			o.orderID = checkedOrderID(c.Order.ID)
 		}
-	case c.PaymentResult != nil && !c.PaymentResult.Approved && o.card.ResponseCode != "":
+	case c.PaymentResult != nil && !c.PaymentResult.Approved: // a code that fails the check was dropped above and maps to unknown
 		o.kind = completeDeclined
 	}
 	return o

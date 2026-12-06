@@ -44,7 +44,10 @@ func (r *Reconciler) Run(ctx context.Context) {
 // and the rest go on.
 func (r *Reconciler) Once(ctx context.Context) error {
 	s := r.s
-	rows, err := db.New(s.pool).ListDuePurchases(ctx, s.clock.Now().Add(-reconcileAfter))
+	now := s.clock.Now()
+	rows, err := db.New(s.pool).ListDuePurchases(ctx, db.ListDuePurchasesParams{
+		UpdatedBefore: now.Add(-reconcileAfter), TokenExpiredBefore: now.Add(-checkoutSettleSlack),
+	})
 	if err != nil {
 		return err
 	}
@@ -81,17 +84,15 @@ func (r *Reconciler) settleOne(ctx context.Context, p db.GetPurchaseRow) error {
 	return err
 }
 
-// settleCheckout replays complete for a paying card checkout once its token has been expired for a minute, and settles
-// by the answer as after the caller's retry (ADR 0036). Several purchases may target one session, and a session read
-// carries no order, so only the shop's answer to this purchase's own key decides.
+// settleCheckout replays complete for a paying card checkout, which ListDuePurchases returns once its token has been
+// expired for a minute, and settles by the answer as after the caller's retry (ADR 0036). Several purchases may target
+// one session, and a session read carries no order, so only the shop's answer to this purchase's own key decides. A
+// replay that stays unclear moves the purchase to the back of the queue, so it never holds up the others.
 func (r *Reconciler) settleCheckout(ctx context.Context, p db.GetPurchaseRow) error {
 	s := r.s
 	rec := parseRaw(p.Raw).Checkout
 	if rec == nil {
 		return errors.New("a paying checkout purchase has no readable checkout record") // Once logs it with the purchase ID
-	}
-	if s.clock.Now().Before(rec.TokenExpiresAt.Add(checkoutSettleSlack)) {
-		return nil
 	}
 	sealed, err := db.New(s.pool).GetPurchaseSignedPayment(ctx, p.ID)
 	if err != nil {
@@ -105,7 +106,11 @@ func (r *Reconciler) settleCheckout(ctx context.Context, p db.GetPurchaseRow) er
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	o := classifyComplete(reply, callErr, false)
+	if o.kind == completeUnclear {
+		return db.New(s.pool).TouchPayingPurchase(ctx, db.TouchPayingPurchaseParams{ID: p.ID, UpdatedAt: s.clock.Now()})
+	}
 	// A code 14 this late is never a card still opening: the token came after onboarding and has been dead a minute.
-	_, err = s.settleCheckout(ctx, p.ID, *rec, classifyComplete(reply, callErr, false), nil, "reconciler")
+	_, err = s.settleCheckout(ctx, p.ID, *rec, o, nil, "reconciler")
 	return err
 }

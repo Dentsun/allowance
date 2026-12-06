@@ -270,6 +270,27 @@ func TestPayCheckout_Declined51_ReleasedNotRetryable(t *testing.T) {
 	}
 }
 
+// A decline whose response code is not two digits still settles: Shop3 replays its stored 200, so leaving it paying
+// would hold the session for good. The code never reaches the agent, and the purchase is unknown, released.
+func TestPayCheckout_DeclinedWithOddCode_UnknownReleased(t *testing.T) {
+	c := newCheckoutRig(t)
+	c.shop.set(func(s *testShop) { s.code = "5x" })
+	a := c.cardAgent(agentOpts{})
+	session := c.shop.newSession(sessionCents)
+	res := c.checkout(a, session)
+	wantDeclined(t, res, reasons.Unknown, false)
+	if strings.Contains(res.Message, "5x") {
+		t.Errorf("message %q carries the shop's code", res.Message)
+	}
+	if p := c.attempt(a, session, 1); p.ReservationStatus != "released" || c.used(a) != 0 {
+		t.Errorf("reservation %s, counter %d; want released and 0", p.ReservationStatus, c.used(a))
+	}
+	if again := c.checkout(a, session); !reflect.DeepEqual(again, res) {
+		t.Fatalf("replay = %+v, want %+v", again, res)
+	}
+	wantCounts(t, c.shop, 1, 1, 0)
+}
+
 // B13: rules set at the issuer decline a payment the gateway's own rules allow.
 func TestPayCheckout_IssuerRules_B13(t *testing.T) {
 	c := newCheckoutRig(t)
@@ -727,6 +748,57 @@ func TestReconciler_Checkout_409WithoutOrder_Released(t *testing.T) {
 		t.Fatalf("purchase %+v", p)
 	}
 	wantCounts(t, c.shop, 1, 1, 0)
+}
+
+// A paying checkout is not listed until its token has been expired a minute, so rows not yet due never fill the
+// reconciler's batch and hold up x402 purchases or expiries; a replay that stays unclear moves it to the back.
+func TestReconciler_Checkout_DueAfterTokenExpiry_UnclearReplayRequeued(t *testing.T) {
+	c := newCheckoutRig(t)
+	c.shop.set(func(s *testShop) { s.timeouts = 3 })
+	a := c.cardAgent(agentOpts{})
+	session := c.shop.newSession(sessionCents)
+	if res := c.checkout(a, session); res.Status != purchases.StatusPending {
+		t.Fatalf("result = %+v", res)
+	}
+	id := c.attempt(a, session, 1).ID
+	listed := func() bool {
+		t.Helper()
+		now := c.clk.Now()
+		rows, err := c.q.ListDuePurchases(context.Background(), db.ListDuePurchasesParams{
+			UpdatedBefore: now.Add(-10 * time.Second), TokenExpiredBefore: now.Add(-time.Minute),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range rows {
+			if r.ID == id {
+				return true
+			}
+		}
+		return false
+	}
+	c.clk.Advance(11 * time.Second)
+	if listed() {
+		t.Fatal("listed before its token expired")
+	}
+	c.clk.Advance(pastTokenLife)
+	if !listed() {
+		t.Fatal("not listed a minute after its token expired")
+	}
+	rec := purchases.NewReconciler(c.co)
+	c.once(rec)
+	if p := c.attempt(a, session, 1); p.Status != "paying" {
+		t.Fatalf("a 503 replay settled the purchase: %+v", p)
+	}
+	if listed() {
+		t.Fatal("the unclear replay left the purchase at the front of the queue")
+	}
+	c.clk.Advance(11 * time.Second)
+	c.once(rec)
+	if p := c.attempt(a, session, 1); p.Status != "approved" || p.ReservationStatus != "committed" {
+		t.Fatalf("purchase %+v", p)
+	}
+	wantCounts(t, c.shop, 1, 4, 1)
 }
 
 // P4: neither the card number nor the payment token appears in a log line, a result, the raw detail or the stored

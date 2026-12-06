@@ -9,9 +9,12 @@ from purchases where id = $1;
 select id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, raw, created_at, updated_at
 from purchases where agent_id = $1 and dedupe_key = $2;
 
+-- A paying checkout is due only once its token has expired, so rows not yet due never fill the batch.
 -- name: ListDuePurchases :many
 select id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, raw, created_at, updated_at
-from purchases where status in ('reserved', 'paying') and updated_at < $1
+from purchases where status in ('reserved', 'paying') and updated_at < sqlc.arg(updated_before)
+  and (rail = 'x402' or status = 'reserved'
+    or (raw->'checkout'->>'token_expires_at')::timestamptz < sqlc.arg(token_expired_before)::timestamptz)
 order by updated_at, id limit 100;
 
 -- name: ListPurchasesForAgent :many
@@ -33,6 +36,10 @@ where id = sqlc.arg(id) and status = 'reserved';
 update purchases set status = sqlc.arg(new_status), reason = sqlc.arg(reason), payment_ref = sqlc.arg(payment_ref),
   order_id = sqlc.arg(order_id), raw = raw || sqlc.arg(raw)::jsonb, updated_at = sqlc.arg(updated_at)
 where id = sqlc.arg(id) and status = sqlc.arg(old_status);
+
+-- Moves a paying purchase whose replay stayed unclear to the back of the reconciler's queue.
+-- name: TouchPayingPurchase :exec
+update purchases set updated_at = sqlc.arg(updated_at) where id = sqlc.arg(id) and status = 'paying';
 
 -- name: GetPurchaseSignedPayment :one
 select signed_payment from purchases where id = $1;

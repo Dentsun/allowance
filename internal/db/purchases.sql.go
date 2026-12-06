@@ -251,8 +251,15 @@ func (q *Queries) GetWalletKey(ctx context.Context, ref string) ([]byte, error) 
 const listDuePurchases = `-- name: ListDuePurchases :many
 select id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, raw, created_at, updated_at
 from purchases where status in ('reserved', 'paying') and updated_at < $1
+  and (rail = 'x402' or status = 'reserved'
+    or (raw->'checkout'->>'token_expires_at')::timestamptz < $2::timestamptz)
 order by updated_at, id limit 100
 `
+
+type ListDuePurchasesParams struct {
+	UpdatedBefore      time.Time
+	TokenExpiredBefore time.Time
+}
 
 type ListDuePurchasesRow struct {
 	ID          uuid.UUID
@@ -274,8 +281,9 @@ type ListDuePurchasesRow struct {
 	UpdatedAt   time.Time
 }
 
-func (q *Queries) ListDuePurchases(ctx context.Context, updatedAt time.Time) ([]ListDuePurchasesRow, error) {
-	rows, err := q.db.Query(ctx, listDuePurchases, updatedAt)
+// A paying checkout is due only once its token has expired, so rows not yet due never fill the batch.
+func (q *Queries) ListDuePurchases(ctx context.Context, arg ListDuePurchasesParams) ([]ListDuePurchasesRow, error) {
+	rows, err := q.db.Query(ctx, listDuePurchases, arg.UpdatedBefore, arg.TokenExpiredBefore)
 	if err != nil {
 		return nil, err
 	}
@@ -406,4 +414,19 @@ func (q *Queries) MarkPurchasePaying(ctx context.Context, arg MarkPurchasePaying
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const touchPayingPurchase = `-- name: TouchPayingPurchase :exec
+update purchases set updated_at = $1 where id = $2 and status = 'paying'
+`
+
+type TouchPayingPurchaseParams struct {
+	UpdatedAt time.Time
+	ID        uuid.UUID
+}
+
+// Moves a paying purchase whose replay stayed unclear to the back of the reconciler's queue.
+func (q *Queries) TouchPayingPurchase(ctx context.Context, arg TouchPayingPurchaseParams) error {
+	_, err := q.db.Exec(ctx, touchPayingPurchase, arg.UpdatedAt, arg.ID)
+	return err
 }
