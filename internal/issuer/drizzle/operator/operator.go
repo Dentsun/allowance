@@ -153,10 +153,8 @@ func (o *Operator) Fund(ctx context.Context, accountID string, cents int64, key 
 	amount := fmt.Sprintf("%d.%02d", cents/100, cents%100)
 	//nolint:gosec // the binary is the operator's own setting (DRIZZLECTL), and every argument is built here
 	cmd := exec.CommandContext(ctx, o.drizzlectl, "fund", "--account", accountID, "--amount", amount, "--key", key)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("drizzlectl fund %s: %w: %s", amount, err, strings.TrimSpace(stderr.String()))
+		return fmt.Errorf("drizzlectl fund %s: %w", amount, err)
 	}
 	return nil
 }

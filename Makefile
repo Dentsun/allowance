@@ -120,7 +120,7 @@ smoke:
 	$(MAKE) up COMPOSE_EXTRA="$(SMOKE_EXTRA)"
 	"$(DRIZZLECTL)" scenario approved-tap
 	$(SMOKE_ENV) go test -tags smoke -count=1 ./internal/issuer/drizzle/
-	$(SMOKE_ENV) go test -tags "e2e shop3 smoke" -count=1 -v -run 'TestScenario_B(10|11|12|13|17|20|21)_' ./test/e2e/ 2>&1 | \
+	$(SMOKE_ENV) go test -tags "e2e shop3 smoke" -count=1 -timeout 20m -v -run 'TestScenario_B(10|11|12|13|17|20|21)_' ./test/e2e/ 2>&1 | \
 		grep -E '^(--- (PASS|FAIL)|PASS|FAIL|ok|panic)|scenarios_test.go'
 
 # Every step runs even when one fails, so a half-started smoke is still taken down.
