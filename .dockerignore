@@ -1,0 +1,8 @@
+.git
+bin
+docs
+.claude
+.env*
+CLAUDE.md
+scripts/hooks
+lefthook.yml

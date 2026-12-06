@@ -9,7 +9,7 @@
 > If a decision here and an ADR disagree, the ADR wins and this file is wrong: fix it. Never change a recorded decision silently: supersede it with a new ADR and mark the old row "Superseded".
 > Agents: do not end a task that touches a decision, a boundary or a flow without updating this file. It is how the owner keeps understanding what the agents built.
 
-Last updated: 2026-12-04. State of the repo when written: governance files only, no code yet.
+Last updated: 2026-12-05. State of the repo when written: governance files plus the build foundation and a gateway that serves health checks.
 
 ## 1. The ecosystem
 
@@ -61,7 +61,7 @@ The bar for the whole ecosystem: not a production app (testnet, no clients), so 
 
 **Issuer rule sync.** Per-purchase cap, daily limit, allowed merchants, blocked categories and expiry are pushed to Drizzle (rounded down to cents). Card payments are refused until the rule version is synced. Drizzle uses cents; Allowance uses micros.
 
-**State.** Built: nothing but governance (README, rules, licence, ADRs 0001 to 0008, `docs/acceptance.md`, an empty `go.mod`). Designed: the full v1 spec (private) with an epic order of core and wallet payments, then tasks and brains, then paying shop3 from the wallet, then the issuer connection and card checkout, then both sources together. Roughly 16 working days of design; agents are expected to compress that heavily. Git: the governance commit on `dev`, plus a pull request adding ADRs 0005 to 0008, the acceptance criteria and this file. No CI, Makefile or Compose yet (deliberate, ADR 0004).
+**State.** Built: governance (README, rules, licence, ADRs 0001 to 0012, `docs/acceptance.md`), and the build foundation. The Makefile (`tools`, `gen`, `check-gen`, `lint`, `test`, `test-int`, `test-e2e`, `up`, `down`), a Compose stack of Postgres, Anvil and the gateway, a CI workflow for release pull requests, and the first binary, `cmd/gateway`. It reads `ALLOWANCE_DATABASE_URL`, `ALLOWANCE_HTTP_HOST` (default `127.0.0.1`; the container image sets `0.0.0.0`) and `ALLOWANCE_HTTP_PORT` (`internal/config`) and serves `/healthz` and `/readyz` (`internal/api`); `/readyz` pings Postgres with a two-second timeout. No tables, REST API, wallet or MCP tools yet. Designed: the full v1 spec (private) with an epic order of core and wallet payments, then tasks and brains, then paying shop3 from the wallet, then the issuer connection and card checkout, then both sources together. Roughly 16 working days of design; agents are expected to compress that heavily. CI exists but runs only on release pull requests (ADR 0006) and has not run on GitHub yet: GitHub offers a manual run only for a workflow already on `main`.
 
 **Dependencies on the other two systems** (these gate the card path):
 - Drizzle: the agent API (create agent, allocate and return funds, card), API clients with scopes and a token endpoint, the acquirer API for one-time payment tokens, merchant fields in authorization, and the `agent` event topic.
@@ -86,12 +86,13 @@ Status: **Accepted** (an ADR exists), **Decided** (settled in the private spec o
 | ADR 0009 | Foundry (`forge`, `anvil`, `cast`) runs from the pinned `ghcr.io/foundry-rs/foundry:v1.10.1` image, as in Drizzle and Pour; `templ` is pinned in `./bin` by `make tools` | Accepted (picked on Denton's delegation, confirmed 2026-12-04) | Install Foundry locally; a `go tool` directive | Nothing installed globally; one Foundry version across the three repos | Low |
 | ADR 0010 | Local ports on 127.0.0.1: Postgres 5433, Anvil 8546, HTTP 8081, each overridable (`ALLOWANCE_PG_PORT`, `ALLOWANCE_ANVIL_PORT`, `ALLOWANCE_HTTP_PORT`); the three repos are developed in parallel | Accepted (picked on Denton's delegation, confirmed 2026-12-04) | One shared Postgres; random host ports | The three stacks run side by side and each still runs alone | Low |
 | ADR 0011 | A by-hand Base Sepolia smoke test (task A3.2, `make smoke-testnet`) with Circle's testnet USDC and faucet-funded test wallets | Accepted (picked on Denton's delegation, confirmed 2026-12-04) | Wait for Drizzle and Pour's demo milestone; run it in CI | Proves early that switching chains is configuration only | Low |
+| ADR 0012 | Go libraries and tools pinned: pgx, sqlc, goose, Chi, oapi-codegen, testcontainers, rapid, golangci-lint, OpenTelemetry; tools installed into `./bin`; images `postgres:18.7-trixie`, `golang:1.25.4-bookworm`, `alpine:3.22.2` | Accepted (picked on Denton's delegation, 2026-12-05) | `database/sql` with `lib/pq`; an ORM; golang-migrate; a full web framework; a second language for the runner | Same versions as Drizzle and Pour where shared, so the repos upgrade together | Low |
 | Brains | Three interchangeable agent brains (LLM, scripted, other) behind one interface | Decided | One fixed brain | Lets tests be deterministic and demos use real LLMs | Low |
 | Wallet and card | Every agent has its own USDC wallet; Drizzle adds a card; the seller decides which one pays; `get_budget` shows both | Decided | Card only; wallet only | Shows both on-chain and card payment paths | High |
 | Accounts | Separate owner accounts, linked to Drizzle by an API key pair; tenancy by owner | Decided | A shared login with Drizzle | A gateway never holds the owner's password | High |
 | Agent key | The `alw_` agent key is the bearer token itself (stored as a SHA-256 hash), no token exchange | Decided 2026-12-04 | A JWT exchange for agents | Fewer moving parts for a demo | Medium |
 | x402 client | x402 v2, exact scheme, client written in this repo | Decided 2026-12-04 | A third-party x402 library | The protocol is small and the SDKs keep changing | Medium |
-| Language | Go everywhere; the LLM runner is provider-neutral | Decided 2026-12-04 | A second language for the runner | One toolchain for agents to debug | Medium |
+| Language | Go everywhere; the LLM runner is provider-neutral | Accepted (ADR 0012) | A second language for the runner | One toolchain for agents to debug | Medium |
 | Delivery address | The gateway hard-codes where an NFT goes: the owner's delivery address, else the agent's wallet | Decided 2026-12-04 | Let the model choose | A prompt injection cannot redirect goods | Low |
 | Card custody | The gateway holds the card and swaps it for a one-time token | Proposed | The agent holds the card | The agent's brain never sees card data | High |
 | Source of truth for price and payee | Amounts and payees come from the seller's record, not from the model | Proposed | Trust the model's numbers | Prompt-injection defence | Medium |
@@ -165,3 +166,4 @@ Settled during the Drizzle and Pour milestone 2 interview on 2026-12-04 (see tha
 | 2026-12-04 | File created from the repo's ADRs and private spec, and the ecosystem review. |
 | 2026-12-04 | Synced with ADRs 0007 and 0008 and `docs/acceptance.md`, which landed after the file was created. |
 | 2026-12-04 | Sprint 1 decisions (pickforme, confirmed): ADRs 0009 to 0011. |
+| 2026-12-05 | Task A1.1: ADR 0012 (Go libraries and tools), the Makefile, Compose stack, CI workflow and the first gateway with health checks; State paragraph updated. |

@@ -1,0 +1,108 @@
+package config_test
+
+import (
+	"bytes"
+	"fmt"
+	"log/slog"
+	"strings"
+	"testing"
+
+	"github.com/Dentsun/allowance/internal/config"
+)
+
+const password = "s3cr3t-pw"
+
+func setEnv(t *testing.T, databaseURL, httpPort string) {
+	t.Helper()
+	t.Setenv("ALLOWANCE_DATABASE_URL", databaseURL)
+	t.Setenv("ALLOWANCE_HTTP_PORT", httpPort)
+}
+
+func TestLoadDefaults(t *testing.T) {
+	setEnv(t, "", "")
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "postgres://allowance:allowance@localhost:5433/allowance?sslmode=disable"; cfg.DatabaseURL != want { //nolint:gosec // the local Compose credentials, not a secret
+		t.Errorf("DatabaseURL = %q, want %q", cfg.DatabaseURL, want)
+	}
+	if cfg.HTTPPort != 8081 {
+		t.Errorf("HTTPPort = %d, want 8081", cfg.HTTPPort)
+	}
+	if cfg.HTTPHost != "127.0.0.1" {
+		t.Errorf("HTTPHost = %q, want 127.0.0.1", cfg.HTTPHost)
+	}
+}
+
+func TestLoadOverrides(t *testing.T) {
+	url := "postgres://u:" + password + "@db.example:6543/other?sslmode=disable"
+	setEnv(t, url, "9090")
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.DatabaseURL != url {
+		t.Errorf("DatabaseURL = %q, want %q", cfg.DatabaseURL, url)
+	}
+	if cfg.HTTPPort != 9090 {
+		t.Errorf("HTTPPort = %d, want 9090", cfg.HTTPPort)
+	}
+}
+
+func TestLoadHTTPHostOverride(t *testing.T) {
+	setEnv(t, "", "")
+	t.Setenv("ALLOWANCE_HTTP_HOST", "0.0.0.0")
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.HTTPHost != "0.0.0.0" {
+		t.Errorf("HTTPHost = %q, want 0.0.0.0", cfg.HTTPHost)
+	}
+}
+
+func TestLoadRejectsBadHTTPPort(t *testing.T) {
+	for _, port := range []string{"abc", "0", "70000", "-1"} {
+		t.Run(port, func(t *testing.T) {
+			setEnv(t, "", port)
+			if _, err := config.Load(); err == nil {
+				t.Fatalf("Load accepted port %q", port)
+			}
+		})
+	}
+}
+
+func TestLoadRejectsBadDatabaseURL(t *testing.T) {
+	setEnv(t, "postgres://allowance:"+password+"@local host:5433/db", "")
+	_, err := config.Load()
+	if err == nil {
+		t.Fatal("Load accepted an unparseable database URL")
+	}
+	if strings.Contains(err.Error(), password) {
+		t.Errorf("error leaks the password: %v", err)
+	}
+}
+
+func TestConfigNeverPrintsDatabasePassword(t *testing.T) {
+	setEnv(t, "postgres://allowance:"+password+"@localhost:5433/allowance?sslmode=disable", "")
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	outputs := map[string]string{}
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s"} {
+		outputs[verb] = fmt.Sprintf(verb, cfg)
+		outputs[verb+" pointer"] = fmt.Sprintf(verb, &cfg)
+	}
+	var buf bytes.Buffer
+	slog.New(slog.NewJSONHandler(&buf, nil)).Info("loaded", "config", cfg)
+	outputs["slog"] = buf.String()
+
+	for name, out := range outputs {
+		if strings.Contains(out, password) {
+			t.Errorf("%s leaks the password: %s", name, out)
+		}
+	}
+}
