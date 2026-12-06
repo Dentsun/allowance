@@ -45,7 +45,7 @@ func TestFake_SyncRulesStoresFlooredCents(t *testing.T) {
 	}
 }
 
-func TestFake_SetOutcomeSwitchesTheCard(t *testing.T) {
+func TestFake_SetOutcomeSwitchesTheCard_B13(t *testing.T) {
 	f := fake.New(clock.NewFake(now))
 	conn := f.Connect(0)
 	ctx := context.Background()
@@ -67,7 +67,7 @@ func TestFake_SetOutcomeSwitchesTheCard(t *testing.T) {
 	}
 }
 
-func TestFake_AnotherOwnersAgentIsNotFound(t *testing.T) {
+func TestFake_AnotherOwnersAgentIsNotFound_P6(t *testing.T) {
 	f := fake.New(clock.NewFake(now))
 	mine, theirs := f.Connect(0), f.Connect(0)
 	a, err := f.Onboard(context.Background(), mine, issuer.AgentSpec{ID: "ref-1", Name: "A"})

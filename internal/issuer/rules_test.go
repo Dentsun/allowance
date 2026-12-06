@@ -1,7 +1,9 @@
 package issuer_test
 
 import (
+	"bytes"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 
@@ -54,7 +56,7 @@ func TestExactCents_RefusesARemainder(t *testing.T) {
 	}
 }
 
-func TestSecrets_NeverPrinted(t *testing.T) {
+func TestSecrets_NeverPrinted_P4(t *testing.T) {
 	c := issuer.Connection{BaseURL: "http://issuer", ClientID: "client-1", Secret: "s3cret-value", AccountID: "acct"}
 	card := issuer.Card{Number: "4000000000000002", Last4: "0002", Expiry: "3012"}
 	for _, v := range []any{c, &c, card, &card} {
@@ -63,6 +65,13 @@ func TestSecrets_NeverPrinted(t *testing.T) {
 				t.Errorf("%T printed a secret: %s", v, out)
 			}
 		}
+	}
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, nil))
+	log.Info("connection", "c", c, "ptr", &c)
+	log.Info("card", "card", card, "ptr", &card)
+	if out := buf.String(); strings.Contains(out, "s3cret-value") || strings.Contains(out, "4000000000000002") || !strings.Contains(out, "client-1") {
+		t.Errorf("slog output = %s, want the secret and number redacted", out)
 	}
 	if out := fmt.Sprint(c); !strings.Contains(out, "client-1") {
 		t.Errorf("Connection prints %q, want the client ID kept", out)
