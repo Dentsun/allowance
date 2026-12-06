@@ -261,10 +261,12 @@ func (s *server) UpdateAgent(w http.ResponseWriter, r *http.Request, id Id, _ Up
 		writeInternal(w, r, "update agent: write", err)
 		return
 	}
+	s.reconcileAfterCommit(r, agent.ID)
 	writeJSON(w, http.StatusOK, agentBody(agent, next, row.Version))
 }
 
 // CloseAgent closes an agent: its key stops working, and the row, rules and wallet key stay. Closing twice changes nothing.
+// A card link goes to closing in the same transaction, and the issuer is asked to close its agent once that is committed.
 func (s *server) CloseAgent(w http.ResponseWriter, r *http.Request, id Id, _ CloseAgentParams) {
 	owner, _ := ownerFrom(r.Context())
 	q := s.q(r)
@@ -274,11 +276,17 @@ func (s *server) CloseAgent(w http.ResponseWriter, r *http.Request, id Id, _ Clo
 	}
 	if agent.Status != agents.StatusClosed {
 		agent, err = q.SetAgentStatus(r.Context(), db.SetAgentStatusParams{ID: agent.ID, Status: agents.StatusClosed})
+		if err == nil {
+			if _, err = q.StartOffboarding(r.Context(), agent.ID); errors.Is(err, pgx.ErrNoRows) {
+				err = nil // no link, or it is closing already
+			}
+		}
 		if err != nil {
 			writeInternal(w, r, "close agent", err)
 			return
 		}
 	}
+	s.reconcileAfterCommit(r, agent.ID)
 	body, err := loadAgent(r, q, agent)
 	if err != nil {
 		writeInternal(w, r, "close agent: read", err)

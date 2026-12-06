@@ -41,8 +41,9 @@ type Issuer interface {
 	SyncRules(ctx context.Context, c Connection, issuerAgentID string, r Rules) error
 	// Freeze freezes or unfreezes the agent's card.
 	Freeze(ctx context.Context, c Connection, issuerAgentID string, frozen bool) error
-	// ReplaceCard closes the agent's open card and returns a new one, number included. It takes no key: a
-	// repeat issues another card, because the number is shown only in the reply that made it.
+	// ReplaceCard closes the agent's open card and returns a new one, number included. It takes no key from the
+	// caller: a repeat of one key returns the same card without its number, so an implementation that needs a key
+	// must mint a fresh one for each call.
 	ReplaceCard(ctx context.Context, c Connection, issuerAgentID string) (Card, error)
 	// Offboard starts closing the agent. The issuer waits for holds to end and returns what is left to the main
 	// balance; Balance reports StatusClosed when it is done. Repeating it changes nothing.

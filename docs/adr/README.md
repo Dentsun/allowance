@@ -49,6 +49,7 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 - 0028 The issuer interface reads the main balance and agent status, and syncs only four rules
 - 0029 A retryable card decline does not hold the checkout session
 - 0030 Checkout follows ACP 2026-04-17, as Shop3 built it
+- 0035 Onboarding sends a body that cannot change, the real rules follow, and the gateway acts before the issuer
 
 ## Adding one
 
