@@ -1,0 +1,21 @@
+# B10: the owner funds an account at the card issuer, links its key pair here, and connects two agents with $50
+# and $20. The issuer's balances are read from the issuer itself (the fake's hooks, or Drizzle's API in make smoke);
+# the gateway's replies do not show them yet.
+name: B10
+description: Link an issuer account, connect two agents, and the main balance is down $70
+issuer: {fund: "100.00"}
+agents:
+  - id: a
+    rules: {per_purchase: "50.00", daily: "100.00", allowed_sellers: [shop]}
+  - id: b
+    rules: {per_purchase: "50.00", daily: "100.00", allowed_sellers: [shop]}
+steps:
+  - check: {connection: active, main_balance: "100.00"}
+  - owner: {connect: a, allocation: "50.00"}
+  - owner: {connect: b, allocation: "20.00"}
+  - check: {main_balance: "30.00"}
+  - {agent: a, check: {available: "50.00"}}
+  - {agent: b, check: {available: "20.00"}}
+  - {agent: a, tool: get_budget, expect: {wallet: {available: "0.00"}}}
+  - {agent: b, tool: get_budget, expect: {wallet: {available: "0.00"}}}
+  - check: {trial_balance: ok, mode: smoke}

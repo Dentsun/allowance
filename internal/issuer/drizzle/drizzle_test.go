@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -25,7 +26,7 @@ const (
 	accountID    = "11111111-1111-1111-1111-111111111111"
 )
 
-// stub stands in for Drizzle's accounts-api: the three routes the connection uses.
+// stub stands in for Drizzle's accounts-api: the three routes the connection uses. Tests add more routes to mux.
 type stub struct {
 	tokens   atomic.Int32
 	scope    string
@@ -36,6 +37,17 @@ type stub struct {
 	// rejectTokens makes the bearer routes answer 401, as for a revoked client whose token is still cached.
 	rejectTokens atomic.Bool
 	srv          *httptest.Server
+	mux          *http.ServeMux
+
+	mu sync.Mutex
+	// bearers is the Authorization header of every call to /v1/me and /v1/accounts/{id}, in order.
+	bearers []string
+}
+
+func (s *stub) sawBearer(r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.bearers = append(s.bearers, r.Header.Get("Authorization"))
 }
 
 func newStub(t *testing.T) *stub {
@@ -58,6 +70,7 @@ func newStub(t *testing.T) *stub {
 		})
 	})
 	mux.HandleFunc("GET /v1/me", func(w http.ResponseWriter, r *http.Request) {
+		s.sawBearer(r)
 		if s.rejectTokens.Load() || !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer token-") {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"reason": "unauthorized"})
 			return
@@ -69,12 +82,14 @@ func newStub(t *testing.T) *stub {
 		writeJSON(w, http.StatusOK, map[string]any{"customer_id": "c", "account_ids": s.accounts, "client_id": clientID, "scopes": []string{"agents"}})
 	})
 	mux.HandleFunc("GET /v1/accounts/{id}", func(w http.ResponseWriter, r *http.Request) {
+		s.sawBearer(r)
 		if s.rejectTokens.Load() || !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer token-") {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"reason": "unauthorized"})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"id": r.PathValue("id"), "available_minor": 12345})
 	})
+	s.mux = mux
 	s.srv = httptest.NewServer(mux)
 	t.Cleanup(s.srv.Close)
 	return s

@@ -364,7 +364,8 @@ func (f *Fake) move(c issuer.Connection, id string, micros int64, key, route str
 	return nil
 }
 
-// SyncRules stores the cap and the daily limit in whole cents, at least 1.
+// SyncRules stores the cap and the daily limit in whole cents, at least 1. A nil expiry keeps the stored one, as
+// Drizzle can move an expiry but never remove it.
 func (f *Fake) SyncRules(_ context.Context, c issuer.Connection, id string, r issuer.Rules) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -372,7 +373,11 @@ func (f *Fake) SyncRules(_ context.Context, c issuer.Connection, id string, r is
 	if err != nil {
 		return err
 	}
+	kept := a.limits.ExpiresAt
 	a.limits = limitsOf(r)
+	if a.limits.ExpiresAt == nil {
+		a.limits.ExpiresAt = kept
+	}
 	return nil
 }
 

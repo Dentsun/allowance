@@ -1,0 +1,25 @@
+# B17: the owner disconnects the issuer from agent B. The link stays closing until the issuer has closed B's agent
+# (Drizzle's closing job runs every minute, and the gateway's loop every 30 seconds), and B's $20 goes back to the
+# main balance. B's card payments then decline; B keeps its wallet.
+name: B17
+description: Disconnecting an agent returns its allocation, and its card no longer pays
+issuer: {fund: "100.00"}
+agents:
+  - id: a
+    rules: {per_purchase: "50.00", daily: "100.00", allowed_sellers: [shop]}
+  - id: b
+    rules: {per_purchase: "50.00", daily: "100.00", allowed_sellers: [shop]}
+    fund: "5.00"
+steps:
+  - owner: {connect: a, allocation: "50.00"}
+  - owner: {connect: b, allocation: "20.00"}
+  - check: {main_balance: "30.00"}
+  - owner: {disconnect: b}
+  - {agent: b, check: {link: closed, within: 150s}}
+  - check: {main_balance: "50.00"}
+  - agent: b
+    tool: pay_checkout
+    session: tee
+    args: {shop_url: "http://shop:8082"}
+    expect: {status: declined, reason: no_funding_source, retryable: false}
+  - {agent: b, tool: get_budget, expect: {wallet: {available: "5.00"}}}

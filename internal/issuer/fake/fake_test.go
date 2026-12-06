@@ -48,6 +48,13 @@ func TestFake_SyncRulesStoresFlooredCents(t *testing.T) {
 	if got.PerTxnMinor != 123 || got.DailyMinor != 1 || got.ExpiresAt == nil || !got.ExpiresAt.Equal(expiry) {
 		t.Errorf("Limits = %+v, want 123 cents, 1 cent and the expiry", got)
 	}
+	if err := f.SyncRules(context.Background(), conn, a.ID, issuer.Rules{PerPurchaseCapMicros: 20_000, DailyLimitMicros: 30_000}); err != nil {
+		t.Fatal(err)
+	}
+	got = f.Limits(a.ID)
+	if got.PerTxnMinor != 2 || got.DailyMinor != 3 || got.ExpiresAt == nil || !got.ExpiresAt.Equal(expiry) {
+		t.Errorf("Limits after a sync without expiry = %+v, want 2 cents, 3 cents and the earlier expiry kept", got)
+	}
 }
 
 func TestFake_SetOutcomeSwitchesTheCard_B13(t *testing.T) {

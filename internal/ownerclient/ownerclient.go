@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/google/uuid"
@@ -127,4 +128,34 @@ func (c *Client) GetAgent(ctx context.Context, id uuid.UUID) (api.Agent, error) 
 func (c *Client) PatchAgent(ctx context.Context, id uuid.UUID, in api.AgentUpdate) (api.Agent, error) {
 	var out api.Agent
 	return out, c.do(ctx, http.MethodPatch, "/v1/agents/"+id.String(), in, &out)
+}
+
+// PutIssuerConnection links the owner's account at the issuer with a key pair, or replaces the pair of a link.
+func (c *Client) PutIssuerConnection(ctx context.Context, issuerName string, in api.IssuerConnectionPut) (api.IssuerConnection, error) {
+	var out api.IssuerConnection
+	return out, c.do(ctx, http.MethodPut, "/v1/issuer-connections/"+url.PathEscape(issuerName), in, &out)
+}
+
+// GetIssuerConnection reads the owner's connection to the issuer.
+func (c *Client) GetIssuerConnection(ctx context.Context, issuerName string) (api.IssuerConnection, error) {
+	var out api.IssuerConnection
+	return out, c.do(ctx, http.MethodGet, "/v1/issuer-connections/"+url.PathEscape(issuerName), nil, &out)
+}
+
+// ConnectAgentIssuer connects the agent to the owner's issuer card with an opening allocation.
+func (c *Client) ConnectAgentIssuer(ctx context.Context, id uuid.UUID, in api.AgentIssuerCreate) (api.AgentIssuer, error) {
+	var out api.AgentIssuer
+	return out, c.do(ctx, http.MethodPost, "/v1/agents/"+id.String()+"/issuer", in, &out)
+}
+
+// DisconnectAgentIssuer disconnects the agent from the issuer. Repeating it changes nothing and returns the link.
+func (c *Client) DisconnectAgentIssuer(ctx context.Context, id uuid.UUID) (api.AgentIssuer, error) {
+	var out api.AgentIssuer
+	return out, c.do(ctx, http.MethodDelete, "/v1/agents/"+id.String()+"/issuer", nil, &out)
+}
+
+// ReplaceAgentIssuerCard asks the issuer for a new card, which the gateway keeps sealed.
+func (c *Client) ReplaceAgentIssuerCard(ctx context.Context, id uuid.UUID) (api.AgentIssuer, error) {
+	var out api.AgentIssuer
+	return out, c.do(ctx, http.MethodPost, "/v1/agents/"+id.String()+"/issuer/card", nil, &out)
 }

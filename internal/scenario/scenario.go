@@ -11,17 +11,33 @@ import (
 	"time"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/Dentsun/allowance/internal/money"
 )
 
 // Tools a step may call.
-var tools = []string{"get_budget", "pay_x402", "list_purchases"}
+var tools = []string{"get_budget", "pay_x402", "pay_checkout", "list_purchases"}
+
+// The issuer-side rules an issuer step can set, and the fake issuer's card outcomes an agent can start with.
+var (
+	issuerRules  = []string{"merchant_not_allowed", "over_cap", "frozen"}
+	fakeOutcomes = []string{"approved", "insufficient_funds", "over_limit", "not_permitted", "restricted", "timeout"}
+)
 
 // Scenario is one scenario file.
 type Scenario struct {
-	Name        string  `yaml:"name"`
-	Description string  `yaml:"description"`
-	Agents      []Agent `yaml:"agents"`
-	Steps       []Step  `yaml:"steps"`
+	Name        string `yaml:"name"`
+	Description string `yaml:"description"`
+	// Issuer gives the owner an account at the card issuer, funded and linked, before the agents are made. Nil means
+	// the owner has no issuer.
+	Issuer *IssuerSetup `yaml:"issuer"`
+	Agents []Agent      `yaml:"agents"`
+	Steps  []Step       `yaml:"steps"`
+}
+
+// IssuerSetup is the owner's account at the issuer. Fund is its main balance in USD.
+type IssuerSetup struct {
+	Fund string `yaml:"fund"`
 }
 
 // Agent is an agent the harness creates before the first step. Amounts are strings, which the YAML library keeps
@@ -34,6 +50,14 @@ type Agent struct {
 	Frozen bool   `yaml:"frozen"`
 	// ExpiresIn sets the agent's expiry that long after it is created (a Go duration such as 3s).
 	ExpiresIn string `yaml:"expires_in"`
+	// Card is applied once the agent is connected to the issuer.
+	Card *AgentCard `yaml:"card"`
+}
+
+// AgentCard picks the fake issuer's card for the agent, which decides how Shop3's mock acquirer answers it. The real
+// issuer ignores it: there the balance and rules decide.
+type AgentCard struct {
+	FakeOutcome string `yaml:"fake_outcome"`
 }
 
 // Rules are the owner's rules for an agent.
@@ -44,9 +68,9 @@ type Rules struct {
 	AllowedSellers []string `yaml:"allowed_sellers"`
 }
 
-// Step is one thing the harness does. Exactly one of Tool, Fault and Wait is set.
+// Step is one thing the harness does. Exactly one of Tool, Fault, Wait, Owner, Issuer and Check is set.
 type Step struct {
-	// Agent names who makes the call; it defaults to the first agent.
+	// Agent names who makes the call, or whom an issuer step or a check is about; a call defaults to the first agent.
 	Agent string         `yaml:"agent"`
 	Tool  string         `yaml:"tool"`
 	Args  map[string]any `yaml:"args"`
@@ -57,6 +81,49 @@ type Step struct {
 	Expect   map[string]any `yaml:"expect"`
 	Fault    *Fault         `yaml:"fault"`
 	Wait     string         `yaml:"wait"`
+	// Session names a Shop3 checkout session for a pay_checkout step. The first step with a name creates the session
+	// and later ones reuse it; its ID goes into the call as checkout_session_id.
+	Session string        `yaml:"session"`
+	Owner   *OwnerAction  `yaml:"owner"`
+	Issuer  *IssuerAction `yaml:"issuer"`
+	Check   *IssuerCheck  `yaml:"check"`
+}
+
+// OwnerAction is one owner call about the issuer. Exactly one field is set (Allocation goes with Connect).
+type OwnerAction struct {
+	// Connect connects the agent to the issuer with Allocation (USD) moved to its card.
+	Connect    string `yaml:"connect"`
+	Allocation string `yaml:"allocation"`
+	Disconnect string `yaml:"disconnect"`
+	// NewPair gets a new key pair for the same issuer account and links it again.
+	NewPair bool `yaml:"new_pair"`
+}
+
+// IssuerAction is done at the issuer, out of the gateway's sight. Rule applies to the step's agent.
+type IssuerAction struct {
+	// Rule is one of merchant_not_allowed, over_cap and frozen.
+	Rule string `yaml:"rule"`
+	// Revoke revokes the owner's current key pair.
+	Revoke bool `yaml:"revoke"`
+}
+
+// IssuerCheck reads what the gateway's replies do not show. Every fact set must hold, and the check polls until they
+// do or Within (default 30s) passes. Available, Held and Link are about the step's agent.
+type IssuerCheck struct {
+	// MainBalance, Available and Held are USD amounts at the issuer.
+	MainBalance string `yaml:"main_balance"`
+	Available   string `yaml:"available"`
+	Held        string `yaml:"held"`
+	// Link is the agent's link status in the gateway; only closed is checked.
+	Link string `yaml:"link"`
+	// Connection is the owner's issuer connection status in the gateway: active or broken.
+	Connection string `yaml:"connection"`
+	// TrialBalance ok means the issuer's books balance.
+	TrialBalance string `yaml:"trial_balance"`
+	// Mode smoke marks a check only the real issuer can answer (held money, the trial balance). Against the fake it is
+	// logged and not run (ADR 0007).
+	Mode   string `yaml:"mode"`
+	Within string `yaml:"within"`
 }
 
 // Fault pauses or resumes a Compose service, which stands in for an outage.
@@ -88,28 +155,44 @@ func Parse(data []byte) (*Scenario, error) {
 			}
 		}
 	}
+	if sc.Issuer != nil {
+		if _, err := money.Parse(sc.Issuer.Fund); err != nil {
+			return nil, fmt.Errorf("scenario: issuer fund: %w", err)
+		}
+	}
+	for _, a := range sc.Agents {
+		if a.Card != nil && !slices.Contains(fakeOutcomes, a.Card.FakeOutcome) {
+			return nil, fmt.Errorf("scenario: agent %s: unknown fake_outcome %q", a.ID, a.Card.FakeOutcome)
+		}
+	}
 	for i, s := range sc.Steps {
-		if err := s.check(ids); err != nil {
+		if err := s.check(ids, sc.Issuer != nil); err != nil {
 			return nil, fmt.Errorf("scenario: step %d: %w", i+1, err)
 		}
 	}
 	return &sc, nil
 }
 
-func (s Step) check(ids map[string]bool) error {
-	set := 0
-	for _, b := range []bool{s.Tool != "", s.Fault != nil, s.Wait != ""} {
-		if b {
-			set++
-		}
-	}
-	if set != 1 {
-		return errors.New("set exactly one of tool, fault and wait")
+func (s Step) check(ids map[string]bool, hasIssuer bool) error {
+	if count(s.Tool != "", s.Fault != nil, s.Wait != "", s.Owner != nil, s.Issuer != nil, s.Check != nil) != 1 {
+		return errors.New("set exactly one of tool, fault, wait, owner, issuer and check")
 	}
 	if s.Agent != "" && !ids[s.Agent] {
 		return fmt.Errorf("agent %q is not declared", s.Agent)
 	}
+	if (s.Owner != nil || s.Issuer != nil || s.Check != nil) && !hasIssuer {
+		return errors.New("owner, issuer and check steps need the scenario's issuer setup")
+	}
+	if s.Session != "" && s.Tool != "pay_checkout" {
+		return errors.New("session goes only with pay_checkout")
+	}
 	switch {
+	case s.Owner != nil:
+		return s.Owner.check(ids)
+	case s.Issuer != nil:
+		return s.Issuer.check(s.Agent)
+	case s.Check != nil:
+		return s.Check.check(s.Agent)
 	case s.Wait != "":
 		if _, err := time.ParseDuration(s.Wait); err != nil {
 			return fmt.Errorf("wait: %w", err)
@@ -126,6 +209,82 @@ func (s Step) check(ids map[string]bool) error {
 	}
 	// A float anywhere would carry a rounded amount into a payment or an expectation.
 	return noFloats(s.Args, s.Expect)
+}
+
+func count(conds ...bool) int {
+	n := 0
+	for _, c := range conds {
+		if c {
+			n++
+		}
+	}
+	return n
+}
+
+func (o OwnerAction) check(ids map[string]bool) error {
+	if count(o.Connect != "", o.Disconnect != "", o.NewPair) != 1 {
+		return errors.New("owner needs exactly one of connect, disconnect and new_pair")
+	}
+	if o.Allocation != "" && o.Connect == "" {
+		return errors.New("allocation goes only with connect")
+	}
+	for _, id := range []string{o.Connect, o.Disconnect} {
+		if id != "" && !ids[id] {
+			return fmt.Errorf("agent %q is not declared", id)
+		}
+	}
+	if o.Allocation != "" {
+		if _, err := money.Parse(o.Allocation); err != nil {
+			return fmt.Errorf("allocation: %w", err)
+		}
+	}
+	return nil
+}
+
+func (a IssuerAction) check(agent string) error {
+	switch {
+	case (a.Rule == "") == !a.Revoke:
+		return errors.New("issuer needs exactly one of rule and revoke")
+	case a.Rule != "" && !slices.Contains(issuerRules, a.Rule):
+		return fmt.Errorf("unknown issuer rule %q", a.Rule)
+	case a.Rule != "" && agent == "":
+		return errors.New("an issuer rule needs the step's agent")
+	}
+	return nil
+}
+
+func (c IssuerCheck) check(agent string) error {
+	if count(c.MainBalance != "", c.Available != "", c.Held != "", c.Link != "", c.Connection != "", c.TrialBalance != "") == 0 {
+		return errors.New("check needs at least one fact")
+	}
+	for _, amount := range []string{c.MainBalance, c.Available, c.Held} {
+		if amount == "" {
+			continue
+		}
+		if _, err := money.Parse(amount); err != nil {
+			return fmt.Errorf("check: %w", err)
+		}
+	}
+	switch {
+	case (c.Available != "" || c.Held != "" || c.Link != "") && agent == "":
+		return errors.New("available, held and link checks need the step's agent")
+	case c.Link != "" && c.Link != "closed":
+		return errors.New("link can only be checked for closed")
+	case c.Connection != "" && c.Connection != "active" && c.Connection != "broken":
+		return errors.New("connection is active or broken")
+	case c.TrialBalance != "" && c.TrialBalance != "ok":
+		return errors.New("trial_balance can only be ok")
+	case c.Mode != "" && c.Mode != "smoke":
+		return errors.New("mode can only be smoke")
+	case (c.Held != "" || c.TrialBalance != "") && c.Mode != "smoke":
+		return errors.New("held and trial_balance are seen only by the real issuer: mark the check mode: smoke")
+	}
+	if c.Within != "" {
+		if _, err := time.ParseDuration(c.Within); err != nil {
+			return fmt.Errorf("within: %w", err)
+		}
+	}
+	return nil
 }
 
 func noFloats(values ...any) error {
