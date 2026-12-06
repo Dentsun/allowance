@@ -28,6 +28,16 @@ type createForm struct {
 	AnySeller                         bool
 }
 
+// connectionsPage is the issuer connections with the link form. The secret is never a field here: a failed submit
+// shows the client ID the owner typed and asks for the secret again.
+type connectionsPage struct {
+	Idem        string
+	Connections []api.IssuerConnection
+	ClientID    string
+	Error       string
+	Notice      string
+}
+
 templ layout(title string, signedIn bool) {
 	<!DOCTYPE html>
 	<html lang="en">
@@ -44,6 +54,7 @@ templ layout(title string, signedIn bool) {
 				<a class="brand" href="/">Allowance</a>
 				if signedIn {
 					<a href="/agents">Agents</a>
+					<a href="/connections">Connections</a>
 					<form method="post" action="/logout"><button type="submit">Log out</button></form>
 				} else {
 					<a href="/login">Log in</a>
@@ -141,6 +152,69 @@ templ agentsView(p agentsPage) {
 			<button class="primary" type="submit">Create agent</button>
 		</form>
 	}
+}
+
+templ connectionsView(p connectionsPage) {
+	@layout("Connections", true) {
+		<h1>Connections</h1>
+		if p.Notice != "" {
+			<p class="notice" role="status">{ p.Notice }</p>
+		}
+		if len(p.Connections) == 0 {
+			<p>No issuer is linked yet.</p>
+		} else {
+			<table>
+				<thead>
+					<tr><th>Issuer</th><th>Account</th><th>Client ID</th><th>Status</th><th>Last checked</th><th></th></tr>
+				</thead>
+				<tbody>
+					for _, c := range p.Connections {
+						<tr>
+							<td>{ c.Issuer }</td>
+							<td><code>{ c.AccountId }</code></td>
+							<td><code>{ c.ClientId }</code></td>
+							<td>{ connectionStatus(c) }</td>
+							<td>{ checkedAt(c) }</td>
+							<td>
+								<form method="post" action="/connections/delete">
+									<input type="hidden" name="idem" value={ p.Idem }/>
+									<input type="hidden" name="issuer" value={ c.Issuer }/>
+									<button type="submit">Disconnect</button>
+								</form>
+							</td>
+						</tr>
+					}
+				</tbody>
+			</table>
+		}
+		<h2>Link Drizzle</h2>
+		<form class="card" method="post" action="/connections">
+			if p.Error != "" {
+				<p class="error" role="alert">{ p.Error }</p>
+			}
+			<input type="hidden" name="idem" value={ p.Idem }/>
+			<label for="client_id">Client ID</label>
+			<input id="client_id" type="text" name="client_id" value={ p.ClientID } maxlength="255" autocomplete="off" required/>
+			<label for="client_secret">Client secret</label>
+			<input id="client_secret" type="password" name="client_secret" maxlength="512" autocomplete="off" required/>
+			<p class="hint">Create an API client with the agents scope in Drizzle and paste its ID and secret here. Linking again replaces the pair and restores a broken connection.</p>
+			<button class="primary" type="submit">Link</button>
+		</form>
+	}
+}
+
+func connectionStatus(c api.IssuerConnection) string {
+	if c.Status == api.IssuerConnectionStatus("broken") {
+		return "broken: the issuer rejected the key pair, so card payments are declined. Link a new pair to restore it."
+	}
+	return string(c.Status)
+}
+
+func checkedAt(c api.IssuerConnection) string {
+	if c.CheckedAt == nil {
+		return "not yet"
+	}
+	return c.CheckedAt.UTC().Format(time.RFC3339)
 }
 
 func rulesSummary(a api.Agent) string {

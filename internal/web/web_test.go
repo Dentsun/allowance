@@ -30,6 +30,7 @@ type fakeAPI struct {
 	keys   []string // Idempotency-Key of each mutating call
 	bearer string   // Authorization of the last agents read
 	origin string   // RemoteAddr and Host of the last agents read
+	linked string   // status of the one connection the fake holds, "" for none
 }
 
 func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -75,6 +76,44 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(`{"id":"0190a000-0000-7000-8000-000000000002","name":"new one","status":"active","wallet_address":"0x70997970C51812dc3A010C7d01b50e0d17dc79C8","key":"` + agentKey + `","key_prefix":"alw_ABCD","rules":{"per_purchase":"1.50","daily":"10.00","any_seller":false,"allowed_sellers":[],"blocked_categories":[],"version":1},"created_at":"2026-12-05T00:00:00Z"}`))
+	case "GET /v1/issuer-connections":
+		if _, err := f.tokens.Verify(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")); err != nil {
+			fail(http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		f.mu.Lock()
+		status := f.linked
+		f.mu.Unlock()
+		if status == "" {
+			_, _ = w.Write([]byte(`[]`))
+			return
+		}
+		_, _ = w.Write([]byte(`[{"issuer":"drizzle","base_url":"http://drizzle.test","client_id":"client-<b>1","account_id":"acct-1","status":"` + status + `","checked_at":null,"created_at":"2026-12-05T00:00:00Z"}]`))
+	case "PUT /v1/issuer-connections/drizzle":
+		switch in["client_secret"] {
+		case "wrong-secret":
+			fail(http.StatusUnprocessableEntity, "connection_rejected")
+		case "scopeless-secret":
+			fail(http.StatusUnprocessableEntity, "missing_scope")
+		case "outage-secret":
+			fail(http.StatusBadGateway, "issuer_unavailable")
+		case "":
+			fail(http.StatusBadRequest, "invalid_request")
+		default:
+			f.mu.Lock()
+			f.linked = "active"
+			f.mu.Unlock()
+			_, _ = w.Write([]byte(`{}`))
+		}
+	case "DELETE /v1/issuer-connections/drizzle":
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.linked == "" {
+			fail(http.StatusNotFound, "not_found")
+			return
+		}
+		f.linked = ""
+		_, _ = w.Write([]byte(`{}`))
 	default:
 		fail(http.StatusNotFound, "not_found")
 	}
@@ -272,9 +311,11 @@ func TestPosts_RefuseACrossSiteOrigin(t *testing.T) {
 	c := g.login(t)
 	before := len(g.api.keys)
 	for path, form := range map[string]url.Values{
-		"/agents": {"name": {"x"}, "per_purchase": {"1"}, "daily": {"1"}},
-		"/logout": nil,
-		"/login":  {"email": {"o@example.com"}, "password": {password}},
+		"/agents":             {"name": {"x"}, "per_purchase": {"1"}, "daily": {"1"}},
+		"/connections":        {"client_id": {"c"}, "client_secret": {"s"}},
+		"/connections/delete": {"issuer": {"drizzle"}},
+		"/logout":             nil,
+		"/login":              {"email": {"o@example.com"}, "password": {password}},
 	} {
 		rec := g.do(http.MethodPost, path, form, c, "Origin", "https://evil.example", "Sec-Fetch-Site", "cross-site")
 		if rec.Code != http.StatusForbidden {
@@ -331,5 +372,91 @@ func TestAgents_TheAPISeesTheBrowsersAddressAndHost(t *testing.T) {
 	g.h.ServeHTTP(httptest.NewRecorder(), req)
 	if g.api.origin != "203.0.113.7:5555 gateway.test" {
 		t.Errorf("the API saw %q", g.api.origin)
+	}
+}
+
+func TestConnections_NeedAnOwnerSession(t *testing.T) {
+	g := newRig(t)
+	for method, path := range map[string]string{http.MethodGet: "/connections", http.MethodPost: "/connections"} {
+		rec := g.do(method, path, url.Values{"client_id": {"c"}, "client_secret": {"s"}}, nil)
+		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/login" {
+			t.Errorf("%s %s: %d %q, want a redirect to /login", method, path, rec.Code, rec.Header().Get("Location"))
+		}
+	}
+	if rec := g.do(http.MethodPost, "/connections/delete", url.Values{"issuer": {"drizzle"}}, nil); rec.Code != http.StatusSeeOther {
+		t.Errorf("delete without a session: %d", rec.Code)
+	}
+}
+
+func TestConnections_LinkShowsTheRowAndNeverTheSecret(t *testing.T) {
+	g := newRig(t)
+	c := g.login(t)
+	rec := g.do(http.MethodGet, "/connections", nil, c)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "No issuer is linked yet") || !strings.Contains(rec.Body.String(), `type="password" name="client_secret"`) {
+		t.Fatalf("%d: %s", rec.Code, rec.Body)
+	}
+	rec = g.do(http.MethodPost, "/connections", url.Values{"client_id": {"client-<b>1"}, "client_secret": {"good-secret"}, "idem": {"link-key"}}, c)
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.Contains(body, "Drizzle is linked.") || !strings.Contains(body, "acct-1") {
+		t.Fatalf("%d: %s", rec.Code, body)
+	}
+	if strings.Contains(body, "client-<b>1") || !strings.Contains(body, "client-&lt;b&gt;1") {
+		t.Error("the client ID must come out escaped")
+	}
+	if strings.Contains(body, "good-secret") {
+		t.Error("the secret came back in the page")
+	}
+	if got := g.api.keys[len(g.api.keys)-1]; got != "link-key" {
+		t.Errorf("the API got Idempotency-Key %q, want the form's hidden key", got)
+	}
+}
+
+// P4: a refused link keeps the client ID the owner typed and asks for the secret again.
+func TestConnections_RefusedLinkKeepsTheClientIDNotTheSecret(t *testing.T) {
+	g := newRig(t)
+	c := g.login(t)
+	for secret, want := range map[string]string{
+		"wrong-secret":     "did not accept",
+		"scopeless-secret": "agents scope",
+		"outage-secret":    "could not be reached",
+	} {
+		rec := g.do(http.MethodPost, "/connections", url.Values{"client_id": {"client-9"}, "client_secret": {secret}, "idem": {"k"}}, c)
+		body := rec.Body.String()
+		if rec.Code != http.StatusOK || !strings.Contains(body, want) {
+			t.Errorf("%s: %d, want %q in the page: %s", secret, rec.Code, want, body)
+		}
+		if strings.Contains(body, secret) {
+			t.Errorf("%s came back in the page", secret)
+		}
+		if !strings.Contains(body, `value="client-9"`) {
+			t.Errorf("%s: the client ID should still be in the form", secret)
+		}
+		if strings.Contains(body, "Drizzle is linked.") {
+			t.Errorf("%s: a refused link was announced as linked", secret)
+		}
+	}
+	if rec := g.do(http.MethodPost, "/connections", url.Values{"client_id": {"c"}, "client_secret": {""}}, c); !strings.Contains(rec.Body.String(), "exactly as Drizzle showed") {
+		t.Errorf("an empty secret: %s", rec.Body)
+	}
+}
+
+func TestConnections_BrokenIsSaidPlainlyAndDisconnectWorks(t *testing.T) {
+	g := newRig(t)
+	c := g.login(t)
+	g.api.linked = "broken"
+	rec := g.do(http.MethodGet, "/connections", nil, c)
+	if !strings.Contains(rec.Body.String(), "card payments are declined") {
+		t.Errorf("a broken connection should say what it costs: %s", rec.Body)
+	}
+	rec = g.do(http.MethodPost, "/connections/delete", url.Values{"issuer": {"drizzle"}, "idem": {"del-key"}}, c)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Disconnected.") || !strings.Contains(rec.Body.String(), "No issuer is linked yet") {
+		t.Fatalf("%d: %s", rec.Code, rec.Body)
+	}
+	if got := g.api.keys[len(g.api.keys)-1]; got != "del-key" {
+		t.Errorf("the API got Idempotency-Key %q, want the form's hidden key", got)
+	}
+	rec = g.do(http.MethodPost, "/connections/delete", url.Values{"issuer": {"drizzle"}}, c)
+	if !strings.Contains(rec.Body.String(), "was not found") {
+		t.Errorf("a second disconnect: %s", rec.Body)
 	}
 }
