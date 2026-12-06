@@ -841,3 +841,63 @@ func TestCommit_Concurrent(t *testing.T) {
 		t.Errorf("counter = %d, want %d", got, 3*unit)
 	}
 }
+
+// The settle steps run on the caller's transaction, so they commit and roll back with the caller's own writes.
+
+func TestReleaseIn_RollsBackWithTheCallersTx(t *testing.T) {
+	r := newRig(t, dbtest.New(t))
+	a := r.agent(t, agentOpts{})
+	out := r.approved(t, req(a, "wallet", 3*unit))
+	ctx := context.Background()
+
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err := budget.ReleaseIn(ctx, db.New(tx), out.Purchase.ID)
+	if err != nil || status != "released" {
+		t.Fatalf("ReleaseIn = %q, %v", status, err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.reservationStatus(t, out.Purchase.ID); got != "reserved" || r.used(t, a, today()) != 3*unit {
+		t.Fatalf("after rollback: reservation %s, counter %d; want reserved and 3000000", got, r.used(t, a, today()))
+	}
+
+	tx, err = r.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := budget.ReleaseIn(ctx, db.New(tx), out.Purchase.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.reservationStatus(t, out.Purchase.ID); got != "released" || r.used(t, a, today()) != 0 {
+		t.Fatalf("after commit: reservation %s, counter %d; want released and 0", got, r.used(t, a, today()))
+	}
+}
+
+func TestCommitIn_CommitsOnTheCallersTx(t *testing.T) {
+	r := newRig(t, dbtest.New(t))
+	a := r.agent(t, agentOpts{})
+	out := r.approved(t, req(a, "wallet", 3*unit))
+	ctx := context.Background()
+
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err := budget.CommitIn(ctx, db.New(tx), out.Purchase.ID)
+	if err != nil || status != "committed" {
+		t.Fatalf("CommitIn = %q, %v", status, err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.reservationStatus(t, out.Purchase.ID); got != "reserved" {
+		t.Fatalf("after rollback the reservation is %s, want reserved", got)
+	}
+}

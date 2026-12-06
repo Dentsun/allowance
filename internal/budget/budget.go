@@ -317,7 +317,11 @@ func replay(ctx context.Context, q *db.Queries, p db.Purchase) (Outcome, error) 
 // Commit marks the purchase's reservation committed, the money having moved. The daily counter keeps the amount.
 // It returns the reservation's status after the call, so a second call, or one after a release, changes nothing.
 func (s *Service) Commit(ctx context.Context, purchaseID uuid.UUID) (string, error) {
-	q := db.New(s.pool)
+	return CommitIn(ctx, db.New(s.pool), purchaseID)
+}
+
+// CommitIn is Commit on the caller's queries, so the commit can share a transaction with the caller's own writes.
+func CommitIn(ctx context.Context, q *db.Queries, purchaseID uuid.UUID) (string, error) {
 	n, err := q.CommitReservation(ctx, purchaseID)
 	if err != nil {
 		return "", err
@@ -336,8 +340,18 @@ func (s *Service) Release(ctx context.Context, purchaseID uuid.UUID) (string, er
 		return "", err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	q := db.New(tx)
+	status, err := ReleaseIn(ctx, db.New(tx), purchaseID)
+	if err != nil {
+		return "", err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return "", err
+	}
+	return status, nil
+}
 
+// ReleaseIn is Release on the caller's queries: the reservation and the counter change in the caller's transaction.
+func ReleaseIn(ctx context.Context, q *db.Queries, purchaseID uuid.UUID) (string, error) {
 	r, err := q.ReleaseReservation(ctx, purchaseID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return currentStatus(ctx, q, purchaseID)
@@ -346,9 +360,6 @@ func (s *Service) Release(ctx context.Context, purchaseID uuid.UUID) (string, er
 		return "", err
 	}
 	if err := q.LowerUsage(ctx, db.LowerUsageParams{AgentID: r.AgentID, UsageDate: r.UsageDate, AmountMicro: r.AmountMicro}); err != nil {
-		return "", err
-	}
-	if err := tx.Commit(ctx); err != nil {
 		return "", err
 	}
 	return r.Status, nil

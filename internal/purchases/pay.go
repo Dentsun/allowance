@@ -1,0 +1,357 @@
+// Package purchases runs the x402 payment flow for an agent and settles the purchases it leaves behind: Pay
+// asks the seller, reserves, signs and pays, and the Reconciler finishes any purchase a crash or a timeout left
+// open. Every outside effect is written down before it happens, and every status change is a compare-and-set,
+// so one request ID pays at most once.
+package purchases
+
+import (
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Dentsun/allowance/internal/agents"
+	"github.com/Dentsun/allowance/internal/budget"
+	"github.com/Dentsun/allowance/internal/clock"
+	"github.com/Dentsun/allowance/internal/db"
+	"github.com/Dentsun/allowance/internal/reasons"
+	"github.com/Dentsun/allowance/internal/wallet"
+	"github.com/Dentsun/allowance/internal/x402"
+)
+
+// ErrInvalidInput means the request was refused before anything was sent or written.
+var ErrInvalidInput = errors.New("purchases: invalid input")
+
+const (
+	maxURLBytes      = 2048
+	maxBodyBytes     = 64 << 10
+	dbTimeout        = 5 * time.Second // every write after the payment is signed, and each chain read
+	secondCallSlack  = 5 * time.Second // the second request may run this long past the signed window
+	settleSlack      = 10 * time.Second
+	defaultPollEvery = time.Second
+	defaultAwaitFor  = 75 * time.Second
+)
+
+// Chain is the part of wallet.Chain the flow uses; tests wrap the real one to inject faults.
+type Chain interface {
+	Domain(ctx context.Context) (wallet.Domain, error)
+	SignX402(ctx context.Context, ref, from string, req x402.Requirements, id uuid.UUID) (x402.ExactEVMPayload, error)
+	AuthorizationUsed(ctx context.Context, from string, nonce [32]byte) (bool, error)
+	Invalidate(address string)
+}
+
+// Settings are the gateway-wide choices the flow needs: the one chain and token it pays on, and the seller
+// hosts that may be called over plain http.
+type Settings struct {
+	ChainID   int64
+	Token     common.Address
+	HTTPHosts []string
+}
+
+// Service runs pay requests.
+type Service struct {
+	pool      *pgxpool.Pool
+	clock     clock.Clock
+	budget    *budget.Service
+	chain     Chain
+	sealer    wallet.Keystore
+	network   string
+	asset     string
+	httpHosts []string
+	client    *http.Client
+
+	// PollEvery is how often a waiting call looks again: for the chain to answer, or for another call's purchase.
+	PollEvery time.Duration
+	// AwaitFor is how long a duplicate call waits for the purchase it found before it answers pending.
+	AwaitFor time.Duration
+}
+
+// NewService returns a Service. sealer seals each signed payment before it is stored.
+func NewService(pool *pgxpool.Pool, clk clock.Clock, b *budget.Service, chain Chain, sealer wallet.Keystore, cfg Settings) *Service {
+	return &Service{
+		pool: pool, clock: clk, budget: b, chain: chain, sealer: sealer,
+		network: x402.Network(cfg.ChainID), asset: cfg.Token.Hex(), httpHosts: cfg.HTTPHosts, client: newSellerClient(),
+		PollEvery: defaultPollEvery, AwaitFor: defaultAwaitFor,
+	}
+}
+
+// Input is a pay request. It holds no amount, payee or address: those come from the seller's 402 and the owner's record.
+type Input struct {
+	URL       string
+	RequestID string
+	Method    string // empty means GET
+	Body      string
+}
+
+// request is an Input that passed validation.
+type request struct {
+	id, url, host, method, body string
+}
+
+func (s *Service) validate(in Input) (request, error) {
+	r := request{id: in.RequestID, url: in.URL, method: in.Method, body: in.Body}
+	if r.method == "" {
+		r.method = http.MethodGet
+	}
+	u, err := url.Parse(in.URL)
+	if err != nil || len(in.URL) > maxURLBytes || u.User != nil {
+		return request{}, ErrInvalidInput
+	}
+	host, err := agents.NormalizeHost(u.Hostname())
+	plainHTTPOK := u.Scheme == "http" && slices.Contains(s.httpHosts, host)
+	if err != nil || (u.Scheme != "https" && !plainHTTPOK) {
+		return request{}, ErrInvalidInput
+	}
+	r.host = host
+	if !slices.Contains([]string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete}, r.method) ||
+		len(in.Body) > maxBodyBytes || !validRequestID(in.RequestID) {
+		return request{}, ErrInvalidInput
+	}
+	return r, nil
+}
+
+// validRequestID accepts 1 to 255 printable ASCII characters, with no space.
+func validRequestID(id string) bool {
+	if id == "" || len(id) > 255 {
+		return false
+	}
+	for i := range len(id) {
+		if id[i] < 0x21 || id[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+// Pay runs the x402 flow for an authenticated agent. It returns an error only for ErrInvalidInput and for
+// internal faults; a decline, a seller that did not ask for payment and a payment still settling are Results.
+// A call that arrives while another with the same request ID is in flight waits for it and returns its result.
+func (s *Service) Pay(ctx context.Context, agent db.Agent, in Input) (Result, error) {
+	r, err := s.validate(in)
+	if err != nil {
+		return Result{}, err
+	}
+	switch p, err := db.New(s.pool).GetPurchaseByRequest(ctx, db.GetPurchaseByRequestParams{AgentID: agent.ID, DedupeKey: r.id}); {
+	case err == nil:
+		return s.await(ctx, p.ID)
+	case !errors.Is(err, pgx.ErrNoRows):
+		return Result{}, err
+	}
+
+	reply, err := s.call(ctx, r, "", firstCallTimeout)
+	if err != nil {
+		if ctx.Err() != nil {
+			return Result{}, ctx.Err()
+		}
+		return unrecorded(reasons.FromTransport(err)), nil
+	}
+	if reply.status != http.StatusPaymentRequired {
+		resp := reply.response()
+		return Result{Status: StatusFree, SellerResponse: &resp, Message: "The seller did not ask for payment, so nothing was paid."}, nil
+	}
+	required, err := x402.ParsePaymentRequired(reply.header.Get(x402.HeaderRequired))
+	if err != nil {
+		return unrecorded(reasons.SellerError), nil
+	}
+	option, ok := required.Select(s.network, s.asset)
+	if !ok {
+		return unrecorded(reasons.SellerError), nil
+	}
+	amount, err := option.AmountMicro()
+	if err != nil {
+		return unrecorded(reasons.SellerError), nil
+	}
+	// The domain read warms the chain client, so an outage shows here, before anything is stored.
+	if _, err := s.chain.Domain(ctx); err != nil {
+		return s.chainDown(ctx, "domain", err)
+	}
+
+	out, err := s.budget.Reserve(ctx, budget.Request{
+		AgentID: agent.ID, DedupeKey: r.id, Rail: "x402", Source: "wallet", SellerHost: r.host, Currency: "USDC", AmountMicro: amount,
+	})
+	switch {
+	case errors.Is(err, budget.ErrBalanceUnavailable):
+		return s.chainDown(ctx, "balance", err)
+	case err != nil:
+		return Result{}, err
+	case out.Decline != nil || out.Replayed:
+		return s.await(ctx, out.Purchase.ID)
+	}
+	id := out.Purchase.ID
+
+	if out.Reservation.AmountMicro != amount {
+		slog.ErrorContext(ctx, "pay: reservation differs from the quoted amount", "purchase_id", id)
+		return s.abandon(ctx, id, budget.Decline{Reason: reasons.Unknown})
+	}
+	payee, err := db.New(s.pool).GetAllowedSellerPayee(ctx, db.GetAllowedSellerPayeeParams{AgentID: agent.ID, Host: r.host})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return s.abandonOnFault(ctx, id, err)
+	}
+	if payee != "" && !strings.EqualFold(payee, option.PayTo) {
+		return s.abandon(ctx, id, budget.Decline{Reason: reasons.PaymentMismatch, Rule: RulePayee, Values: map[string]int64{"amount_micro": amount}})
+	}
+
+	signed, err := s.chain.SignX402(ctx, agent.WalletKeyRef, agent.WalletAddress, option, id)
+	if err != nil {
+		if errors.Is(err, wallet.ErrUnsupportedRequirements) {
+			return s.abandon(ctx, id, budget.Decline{Reason: reasons.SellerError})
+		}
+		return s.abandonOnFault(ctx, id, err)
+	}
+	paying, header, err := s.storePayment(ctx, id, required.Resource, option, signed)
+	if err != nil {
+		return s.abandonOnFault(ctx, id, err)
+	}
+	if paying == nil {
+		return s.await(ctx, id) // the reconciler took the purchase: nothing is sent
+	}
+
+	wait := time.Unix(paying.ValidBefore, 0).Add(secondCallSlack).Sub(s.clock.Now())
+	paid, callErr := s.call(ctx, r, header, wait)
+	if ctx.Err() != nil {
+		return s.result(ctx, id) // the caller left: the reconciler settles it
+	}
+	return s.settle(ctx, id, *paying, newPaidReply(paid, callErr), true)
+}
+
+// chainDown answers a read of the chain that failed before anything was stored. A caller that left is not the
+// chain's fault.
+func (s *Service) chainDown(ctx context.Context, what string, err error) (Result, error) {
+	if ctx.Err() != nil {
+		return Result{}, ctx.Err()
+	}
+	slog.WarnContext(ctx, "pay: chain read failed", "read", what, "error", err)
+	return unrecorded(reasons.ProcessorUnavailable), nil
+}
+
+// storePayment seals the signed payment and, in one transaction, stores it and moves the purchase to paying. The
+// second request is built only after this commits, so a crash after it leaves a purchase the reconciler can
+// settle. It returns nil when the purchase was no longer reserved.
+func (s *Service) storePayment(ctx context.Context, id uuid.UUID, res x402.ResourceInfo, option x402.Requirements, signed x402.ExactEVMPayload) (*payment, string, error) {
+	pp := x402.PaymentPayload{X402Version: x402.Version, Resource: &res, Accepted: option, Payload: signed}
+	header, err := x402.EncodePayment(pp)
+	if err != nil {
+		return nil, "", err
+	}
+	plain, err := json.Marshal(pp)
+	if err != nil {
+		return nil, "", err
+	}
+	sealed, err := s.sealer.Seal(plain, []byte("purchases:"+id.String()))
+	if err != nil {
+		return nil, "", err
+	}
+	validBefore, err := strconv.ParseInt(signed.Authorization.ValidBefore, 10, 64)
+	if err != nil {
+		return nil, "", err
+	}
+	rec := payment{From: signed.Authorization.From, To: signed.Authorization.To, Nonce: signed.Authorization.Nonce, ValidBefore: validBefore}
+	raw, err := json.Marshal(map[string]payment{"payment": rec})
+	if err != nil {
+		return nil, "", err
+	}
+
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dbTimeout)
+	defer cancel()
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	n, err := db.New(tx).MarkPurchasePaying(ctx, db.MarkPurchasePayingParams{ID: id, SignedPayment: sealed, Raw: raw, UpdatedAt: s.clock.Now()})
+	if err != nil {
+		return nil, "", err
+	}
+	if n == 0 {
+		return nil, "", nil
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, "", err
+	}
+	return &rec, header, nil
+}
+
+// abandon declines a purchase that was reserved but cannot be paid, releasing its reservation in the same
+// transaction, and answers from the stored row.
+func (s *Service) abandon(ctx context.Context, id uuid.UUID, d budget.Decline) (Result, error) {
+	raw, err := json.Marshal(map[string]budget.Decline{"decline": d})
+	if err == nil {
+		err = s.transition(ctx, id, transition{from: "reserved", to: "declined", reason: string(d.Reason), raw: raw})
+	}
+	if err != nil {
+		return Result{}, err
+	}
+	return s.result(ctx, id)
+}
+
+// abandonOnFault logs an internal fault, releases the purchase as unknown and returns the fault only if even that
+// failed. A caller that left is not a fault: the purchase stays reserved, the answer is pending, and the reconciler
+// expires it, so the same request ID is not stuck on a permanent unknown.
+func (s *Service) abandonOnFault(ctx context.Context, id uuid.UUID, fault error) (Result, error) {
+	if ctx.Err() != nil {
+		return s.result(ctx, id)
+	}
+	slog.ErrorContext(ctx, "pay: internal fault before the payment was stored", "purchase_id", id, "error", fault)
+	res, err := s.abandon(ctx, id, budget.Decline{Reason: reasons.Unknown})
+	if err != nil {
+		return Result{}, errors.Join(fault, err)
+	}
+	return res, nil
+}
+
+// await returns the result of a purchase another call owns: it polls until the purchase is settled, the caller
+// leaves or AwaitFor passes, and then answers from whatever the row says (pending while it is open).
+func (s *Service) await(ctx context.Context, id uuid.UUID) (Result, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.AwaitFor)
+	defer cancel()
+	for {
+		p, err := db.New(s.pool).GetPurchase(ctx, id)
+		if ctx.Err() != nil {
+			return s.result(ctx, id)
+		}
+		if err != nil {
+			return Result{}, err
+		}
+		if p.Status != "reserved" && p.Status != "paying" {
+			return resultFor(p), nil
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(s.PollEvery):
+		}
+	}
+}
+
+// result loads the purchase and builds its answer. It ignores the caller's cancellation: a caller that left
+// still gets the row as it stands.
+func (s *Service) result(ctx context.Context, id uuid.UUID) (Result, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dbTimeout)
+	defer cancel()
+	p, err := db.New(s.pool).GetPurchase(ctx, id)
+	if err != nil {
+		return Result{}, err
+	}
+	return resultFor(p), nil
+}
+
+// txHash is the form of a transaction hash in a PAYMENT-RESPONSE: 0x and 64 hex digits.
+func txHash(s string) bool {
+	h, ok := strings.CutPrefix(s, "0x")
+	if !ok || len(h) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(h)
+	return err == nil
+}

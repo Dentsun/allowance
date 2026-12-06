@@ -16,7 +16,6 @@ const (
 	reasonAgentClosed         = "agent_closed"
 	reasonIdempotencyConflict = "idempotency_conflict"
 	reasonRequestTooLarge     = "request_too_large"
-	reasonNotImplemented      = "not_implemented"
 	reasonInternalError       = "internal_error"
 )
 
@@ -30,7 +29,6 @@ var messages = map[string]string{ //nolint:gosec // fixed sentences, not credent
 	reasonAgentClosed:         "This agent is closed.",
 	reasonIdempotencyConflict: "This Idempotency-Key was already used for a different request.",
 	reasonRequestTooLarge:     "The request body is too large.",
-	reasonNotImplemented:      "Not built yet.",
 	reasonInternalError:       "Something went wrong on the server.",
 }
 

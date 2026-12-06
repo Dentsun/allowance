@@ -2,7 +2,7 @@
 
 A spending gateway for AI agents. An owner creates an agent, the agent gets its own USDC wallet, and the owner can connect a card issuer to give it a card as well. The agent pays through the gateway's MCP tools. The gateway enforces the owner's rules and keeps every key and card number away from the model.
 
-> Status: early. The design is written, the gateway migrates its own database, owners can sign up, log in and read or change their profile over a REST API, owners can create, change, freeze, rotate the key of and close agents (each with its own wallet key, stored encrypted), the rules and the check-and-reserve step that decides whether an agent may spend (not wired to any route yet), a wallet that reads its token balance and signs x402 payments (nothing calls it yet), a sample x402 seller, and a mock USDC token on the local chain. The pay tools are not built yet. Testnet only, no real cards or money.
+> Status: early. The design is written, the gateway migrates its own database, owners can sign up, log in and read or change their profile over a REST API, owners can create, change, freeze, rotate the key of and close agents (each with its own wallet key, stored encrypted), the rules and the check-and-reserve step that decides whether an agent may spend (the pay flow uses it), a wallet that reads its token balance and signs x402 payments, the pay flow (a payment is made at most once per request ID and a 30-second reconciler settles stuck ones; the MCP tool that exposes it is not built yet), the purchase read routes, a sample x402 seller, and a mock USDC token on the local chain. Testnet only, no real cards or money.
 
 ## What it will do
 
@@ -41,7 +41,7 @@ Checks, all run locally before a pull request:
 
 ## The gateway
 
-At start the gateway applies its database migrations and exits if it cannot reach or migrate the database. `ALLOWANCE_JWT_KEY` and `ALLOWANCE_MASTER_KEY` are required (at least 32 bytes each, no default in code; `make up` uses local-only values). `ALLOWANCE_TOKEN_ADDRESS` (the one token it pays in) is required too, and `ALLOWANCE_CHAIN_RPC_URL` and `ALLOWANCE_CHAIN_ID` default to the local Anvil; the RPC URL may hold a provider key and is never logged. The master key seals wallet private keys and stored request replies; lose it and the wallet keys are unreadable. The REST contract is [`internal/api/openapi.yaml`](internal/api/openapi.yaml); `make gen` regenerates the server code from it.
+At start the gateway applies its database migrations and exits if it cannot reach or migrate the database. `ALLOWANCE_JWT_KEY` and `ALLOWANCE_MASTER_KEY` are required (at least 32 bytes each, no default in code; `make up` uses local-only values). `ALLOWANCE_TOKEN_ADDRESS` (the one token it pays in) is required too, and `ALLOWANCE_CHAIN_RPC_URL` and `ALLOWANCE_CHAIN_ID` default to the local Anvil; the RPC URL may hold a provider key and is never logged. `ALLOWANCE_SELLER_HTTP_HOSTS` (default empty) lists the seller host names that may be called over plain `http`; every other seller needs `https`, and there is no implicit localhost (`make up` sets it to the sample seller, `seller`). The master key seals wallet private keys and stored request replies; lose it and the wallet keys are unreadable. The REST contract is [`internal/api/openapi.yaml`](internal/api/openapi.yaml); `make gen` regenerates the server code from it.
 
 | Route | What it does |
 | --- | --- |
@@ -54,7 +54,8 @@ At start the gateway applies its database migrations and exits if it cannot reac
 | `PATCH /v1/agents/{id}` | Merge rule changes, replace the allowed sellers, freeze or unfreeze |
 | `POST /v1/agents/{id}/key` | Rotate the key: the old one stops working at once, the new one is shown once |
 | `DELETE /v1/agents/{id}` | Close the agent: its key stops working, its rows and wallet key stay |
-| purchase routes | Reserved in the contract; they answer `501 not_implemented` until they are built |
+| `GET /v1/agents/{id}/purchases` | List an agent's purchases, newest first (`limit` 1 to 100, default 50) |
+| `GET /v1/purchases/{id}` | Read one purchase with its status, reason, the rule and numbers that declined it, and the stored detail (never the signed payment) |
 
 Every route except sign-up and login needs `Authorization: Bearer <token>`. Every POST, PATCH and DELETE needs an `Idempotency-Key` header (1 to 255 visible ASCII characters, 0x21 to 0x7E, no spaces), except login. Sign-up keys share one namespace, so send a random key such as a UUID. Repeating a request with the same key and the same body returns the first reply, and the same key with a different body is `409 idempotency_conflict`. Errors look like `{"reason": "...", "message": "..."}`. One owner never sees another owner's agents or purchases: those IDs answer `404 not_found`.
 

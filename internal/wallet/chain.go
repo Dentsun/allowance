@@ -31,6 +31,7 @@ const abiJSON = `[
  {"type":"function","name":"name","stateMutability":"view","inputs":[],"outputs":[{"type":"string"}]},
  {"type":"function","name":"version","stateMutability":"view","inputs":[],"outputs":[{"type":"string"}]},
  {"type":"function","name":"balanceOf","stateMutability":"view","inputs":[{"name":"owner","type":"address"}],"outputs":[{"type":"uint256"}]},
+ {"type":"function","name":"authorizationState","stateMutability":"view","inputs":[{"name":"authorizer","type":"address"},{"name":"nonce","type":"bytes32"}],"outputs":[{"type":"bool"}]},
  {"type":"function","name":"transferWithAuthorization","stateMutability":"nonpayable","inputs":[
   {"name":"from","type":"address"},{"name":"to","type":"address"},{"name":"value","type":"uint256"},
   {"name":"validAfter","type":"uint256"},{"name":"validBefore","type":"uint256"},{"name":"nonce","type":"bytes32"},
@@ -170,6 +171,23 @@ func (c *Chain) Balance(ctx context.Context, address string) (int64, error) {
 	}
 	c.mu.Unlock()
 	return bal.Int64(), nil
+}
+
+// AuthorizationUsed asks the token whether the wallet's authorization with this nonce has been spent. It is
+// never cached: it is the answer that settles a payment whose outcome is unknown.
+func (c *Chain) AuthorizationUsed(ctx context.Context, from string, nonce [32]byte) (bool, error) {
+	if !common.IsHexAddress(from) {
+		return false, errors.New("wallet: not a hex address")
+	}
+	out, err := c.call(ctx, "authorizationState", common.HexToAddress(from), nonce)
+	if err != nil {
+		return false, err
+	}
+	var used bool
+	if err := parsedABI.UnpackIntoInterface(&used, "authorizationState", out); err != nil {
+		return false, errors.New("wallet: unreadable authorizationState reply")
+	}
+	return used, nil
 }
 
 // Invalidate drops the cached balance of a wallet. Call it when money has moved, so a reservation that was just

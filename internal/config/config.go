@@ -8,9 +8,12 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Dentsun/allowance/internal/agents"
 )
 
 const (
@@ -33,12 +36,15 @@ type Config struct {
 	ChainID     int64
 	// TokenAddress is the one token the gateway pays in.
 	TokenAddress common.Address
+	// SellerHTTPHosts are the seller host names that may be called over plain http. Every other seller needs https.
+	SellerHTTPHosts []string
 }
 
 // Load reads ALLOWANCE_DATABASE_URL, ALLOWANCE_HTTP_HOST and ALLOWANCE_HTTP_PORT; empty or unset means the default.
 // ALLOWANCE_JWT_KEY and ALLOWANCE_MASTER_KEY have no default and must hold at least 32 bytes.
 // ALLOWANCE_CHAIN_RPC_URL (default the local Anvil) and ALLOWANCE_CHAIN_ID (default 31337) name the one chain,
 // and ALLOWANCE_TOKEN_ADDRESS, which has no default, the one token the gateway pays on.
+// ALLOWANCE_SELLER_HTTP_HOSTS (default empty) is a comma list of seller host names that may use plain http.
 func Load() (Config, error) {
 	cfg := Config{
 		DatabaseURL: env("ALLOWANCE_DATABASE_URL", "postgres://allowance:allowance@localhost:5433/allowance?sslmode=disable"),
@@ -76,6 +82,15 @@ func Load() (Config, error) {
 		return Config{}, errors.New("config: ALLOWANCE_TOKEN_ADDRESS is required and must be a hex address")
 	}
 	cfg.TokenAddress = common.HexToAddress(token)
+	if hosts := os.Getenv("ALLOWANCE_SELLER_HTTP_HOSTS"); hosts != "" {
+		for _, h := range strings.Split(hosts, ",") {
+			host, err := agents.NormalizeHost(h)
+			if err != nil {
+				return Config{}, errors.New("config: ALLOWANCE_SELLER_HTTP_HOSTS must be a comma list of host names")
+			}
+			cfg.SellerHTTPHosts = append(cfg.SellerHTTPHosts, host)
+		}
+	}
 	return cfg, nil
 }
 
