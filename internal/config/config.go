@@ -36,6 +36,8 @@ type Config struct {
 	ChainID     int64
 	// TokenAddress is the one token the gateway pays in.
 	TokenAddress common.Address
+	// Env is "local" or "production" (the default). Plain-http seller hosts are honoured only in "local" (ADR 0032).
+	Env string
 	// SellerHTTPHosts are the seller host names that may be called over plain http. Every other seller needs https.
 	SellerHTTPHosts []string
 }
@@ -44,7 +46,8 @@ type Config struct {
 // ALLOWANCE_JWT_KEY and ALLOWANCE_MASTER_KEY have no default and must hold at least 32 bytes.
 // ALLOWANCE_CHAIN_RPC_URL (default the local Anvil) and ALLOWANCE_CHAIN_ID (default 31337) name the one chain,
 // and ALLOWANCE_TOKEN_ADDRESS, which has no default, the one token the gateway pays on.
-// ALLOWANCE_SELLER_HTTP_HOSTS (default empty) is a comma list of seller host names that may use plain http.
+// ALLOWANCE_ENV is "local" or "production" (default). ALLOWANCE_SELLER_HTTP_HOSTS (default empty) is a comma list of
+// seller host names that may use plain http, and Load refuses to start with it set unless ALLOWANCE_ENV is "local".
 func Load() (Config, error) {
 	cfg := Config{
 		DatabaseURL: env("ALLOWANCE_DATABASE_URL", "postgres://allowance:allowance@localhost:5433/allowance?sslmode=disable"),
@@ -90,6 +93,12 @@ func Load() (Config, error) {
 			}
 			cfg.SellerHTTPHosts = append(cfg.SellerHTTPHosts, host)
 		}
+	}
+	if cfg.Env = env("ALLOWANCE_ENV", "production"); cfg.Env != "local" && cfg.Env != "production" {
+		return Config{}, errors.New("config: ALLOWANCE_ENV must be local or production")
+	}
+	if len(cfg.SellerHTTPHosts) > 0 && cfg.Env != "local" {
+		return Config{}, errors.New("config: ALLOWANCE_SELLER_HTTP_HOSTS is honoured only when ALLOWANCE_ENV is local")
 	}
 	return cfg, nil
 }
