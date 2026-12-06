@@ -23,7 +23,10 @@ import (
 	"github.com/Dentsun/allowance/internal/budget"
 	"github.com/Dentsun/allowance/internal/clock"
 	"github.com/Dentsun/allowance/internal/config"
+	"github.com/Dentsun/allowance/internal/connections"
 	"github.com/Dentsun/allowance/internal/db"
+	"github.com/Dentsun/allowance/internal/issuer"
+	"github.com/Dentsun/allowance/internal/issuer/drizzle"
 	"github.com/Dentsun/allowance/internal/mcp"
 	"github.com/Dentsun/allowance/internal/owners"
 	"github.com/Dentsun/allowance/internal/purchases"
@@ -60,6 +63,10 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	issuerSecrets, err := wallet.NewKeystore(cfg.MasterKey, "issuer secrets")
+	if err != nil {
+		return err
+	}
 	owners.WarmUp()
 	pool, err := pgxpool.New(context.Background(), cfg.DatabaseURL)
 	if err != nil {
@@ -88,7 +95,17 @@ func run() error {
 	pay := purchases.NewService(pool, clock.System{}, budget.NewService(pool, clock.System{}, chain), chain, signedPayments,
 		purchases.Settings{ChainID: cfg.ChainID, Token: cfg.TokenAddress, HTTPHosts: cfg.SellerHTTPHosts})
 
+	// Without ALLOWANCE_ISSUER_DRIZZLE_URL linking answers 404 and no check runs; a connection saved earlier stays readable and removable.
+	var issuers map[string]api.IssuerTarget
+	verifiers := map[string]issuer.Verifier{}
+	if cfg.IssuerDrizzleURL != "" {
+		client := drizzle.New(clock.System{})
+		issuers = map[string]api.IssuerTarget{issuer.Drizzle: {Verifier: client, BaseURL: cfg.IssuerDrizzleURL}}
+		verifiers[issuer.Drizzle] = client
+	}
+
 	router := api.NewRouter(api.Deps{Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: api.DeriveFingerprintKey(cfg.JWTKey), Replies: replies, Wallets: wallets,
+		Issuers: issuers, IssuerSecrets: issuerSecrets,
 		MCP: mcp.NewHandler(mcp.Deps{Pool: pool, Pay: pay, Balances: chain})})
 	srv := &http.Server{
 		Addr:              net.JoinHostPort(cfg.HTTPHost, strconv.Itoa(cfg.HTTPPort)),
@@ -103,6 +120,9 @@ func run() error {
 	var jobs sync.WaitGroup
 	jobs.Go(func() { purchases.NewReconciler(pay).Run(jobsCtx) })
 	jobs.Go(func() { api.RunIdempotencySweep(jobsCtx, pool, clock.System{}, time.Hour) })
+	jobs.Go(func() {
+		connections.NewChecker(pool, issuerSecrets, verifiers, clock.System{}, cfg.IssuerCheckInterval).Run(jobsCtx)
+	})
 	defer func() {
 		stopJobs()
 		jobs.Wait()

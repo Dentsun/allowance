@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,6 +19,8 @@ import (
 	"github.com/Dentsun/allowance/internal/api"
 	"github.com/Dentsun/allowance/internal/clock"
 	"github.com/Dentsun/allowance/internal/dbtest"
+	"github.com/Dentsun/allowance/internal/issuer"
+	"github.com/Dentsun/allowance/internal/issuer/fake"
 	"github.com/Dentsun/allowance/internal/owners"
 	"github.com/Dentsun/allowance/internal/wallet"
 )
@@ -29,6 +32,24 @@ type env struct {
 	pool *pgxpool.Pool
 	h    http.Handler
 	clk  *clock.Fake
+	// issuer is the fake the "drizzle" issuer talks to; verifier counts and can fail the checks the API makes.
+	issuer   *fake.Fake
+	verifier *countingVerifier
+}
+
+// countingVerifier counts the outside calls a link makes. failWith, when set, replaces the issuer's answer.
+type countingVerifier struct {
+	issuer.Verifier
+	calls    atomic.Int32
+	failWith error
+}
+
+func (c *countingVerifier) Verify(ctx context.Context, conn issuer.Connection) (issuer.IssuerAccount, error) {
+	c.calls.Add(1)
+	if c.failWith != nil {
+		return issuer.IssuerAccount{}, c.failWith
+	}
+	return c.Verifier.Verify(ctx, conn)
 }
 
 func newEnv(t *testing.T) *env { return newEnvOn(t, dbtest.New(t)) }
@@ -49,11 +70,15 @@ func newEnvOn(t *testing.T, pool *pgxpool.Pool) *env {
 		t.Fatal(err)
 	}
 	wallets := newWalletKeystore(t)
+	f := fake.New(clk)
+	v := &countingVerifier{Verifier: f}
 	h := api.NewRouter(api.Deps{
 		Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: api.DeriveFingerprintKey(testKey),
 		Replies: replies, Wallets: wallets, Clock: clk,
+		Issuers:       map[string]api.IssuerTarget{issuer.Drizzle: {Verifier: v, BaseURL: "http://drizzle.test"}},
+		IssuerSecrets: newIssuerKeystore(t),
 	})
-	return &env{t: t, pool: pool, h: h, clk: clk}
+	return &env{t: t, pool: pool, h: h, clk: clk, issuer: f, verifier: v}
 }
 
 // call sends one request; token and key are left off when empty.
@@ -141,6 +166,16 @@ func burst(t *testing.T, n int, call func(i int, ctx context.Context) *httptest.
 func newWalletKeystore(t *testing.T) wallet.Keystore {
 	t.Helper()
 	ks, err := wallet.NewKeystore(testKey, "wallet keys")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ks
+}
+
+// newIssuerKeystore is the keystore the gateway uses for issuer secrets, so tests can open what it stored.
+func newIssuerKeystore(t *testing.T) wallet.Keystore {
+	t.Helper()
+	ks, err := wallet.NewKeystore(testKey, "issuer secrets")
 	if err != nil {
 		t.Fatal(err)
 	}

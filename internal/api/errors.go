@@ -16,6 +16,11 @@ const (
 	reasonAgentClosed         = "agent_closed"
 	reasonIdempotencyConflict = "idempotency_conflict"
 	reasonRequestTooLarge     = "request_too_large"
+	reasonConnectionRejected  = "connection_rejected"
+	reasonMissingScope        = "missing_scope"
+	reasonAccountNotSingle    = "account_not_single"
+	reasonConnectionInUse     = "connection_in_use"
+	reasonIssuerUnavailable   = "issuer_unavailable"
 	reasonInternalError       = "internal_error"
 )
 
@@ -29,6 +34,11 @@ var messages = map[string]string{ //nolint:gosec // fixed sentences, not credent
 	reasonAgentClosed:         "This agent is closed.",
 	reasonIdempotencyConflict: "This Idempotency-Key was already used for a different request.",
 	reasonRequestTooLarge:     "The request body is too large.",
+	reasonConnectionRejected:  "The issuer did not accept this client ID and secret.",
+	reasonMissingScope:        "The issuer's client does not have the agents scope.",
+	reasonAccountNotSingle:    "The client's customer must have exactly one account at the issuer.",
+	reasonConnectionInUse:     "Agents are still connected through this issuer connection.",
+	reasonIssuerUnavailable:   "The issuer could not be reached or answered with an error. Try again.",
 	reasonInternalError:       "Something went wrong on the server.",
 }
 

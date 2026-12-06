@@ -24,6 +24,10 @@ type Deps struct {
 	Replies wallet.Keystore
 	Wallets wallet.Keystore
 	Clock   clock.Clock
+	// Issuers maps an issuer name to its client and base URL; a name not in it answers 404. IssuerSecrets seals the
+	// client secrets of issuer connections.
+	Issuers       map[string]IssuerTarget
+	IssuerSecrets wallet.Keystore
 	// MCP serves the agent tools at /mcp with its own agent-key auth, outside the owner API. Nil leaves the path unrouted.
 	MCP http.Handler
 }
@@ -44,7 +48,7 @@ func NewRouter(d Deps) http.Handler {
 	if d.MCP != nil {
 		r.With(noStore, limitBody).Handle("/mcp", d.MCP)
 	}
-	srv := &server{pool: d.Pool, tokens: d.Tokens, wallets: d.Wallets, clock: d.Clock}
+	srv := &server{pool: d.Pool, tokens: d.Tokens, wallets: d.Wallets, clock: d.Clock, issuers: d.Issuers, issuerSecrets: d.IssuerSecrets}
 	// A group, not ChiServerOptions.Middlewares: the generated wrapper binds parameters before those run,
 	// so a missing header would answer 400 where an unauthenticated caller must get 401.
 	r.Group(func(v1 chi.Router) {

@@ -56,6 +56,27 @@ func (e AgentWithKeyStatus) Valid() bool {
 	}
 }
 
+// Defines values for IssuerConnectionStatus.
+const (
+	IssuerConnectionStatusActive  IssuerConnectionStatus = "active"
+	IssuerConnectionStatusBroken  IssuerConnectionStatus = "broken"
+	IssuerConnectionStatusRemoved IssuerConnectionStatus = "removed"
+)
+
+// Valid indicates whether the value is a known member of the IssuerConnectionStatus enum.
+func (e IssuerConnectionStatus) Valid() bool {
+	switch e {
+	case IssuerConnectionStatusActive:
+		return true
+	case IssuerConnectionStatusBroken:
+		return true
+	case IssuerConnectionStatusRemoved:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for PurchaseRail.
 const (
 	Checkout PurchaseRail = "checkout"
@@ -192,8 +213,40 @@ type Credentials struct {
 type Error struct {
 	Message string `json:"message"`
 
-	// Reason One of invalid_request, unauthorized, invalid_credentials, not_found, method_not_allowed, email_taken, agent_closed, idempotency_conflict, request_too_large, internal_error.
+	// Reason One of invalid_request, unauthorized, invalid_credentials, not_found, method_not_allowed, email_taken, agent_closed, idempotency_conflict, request_too_large, connection_rejected, missing_scope, account_not_single, connection_in_use, issuer_unavailable, internal_error.
 	Reason string `json:"reason"`
+}
+
+// IssuerConnection defines model for IssuerConnection.
+type IssuerConnection struct {
+	// AccountId The owner's account at the issuer.
+	AccountId string `json:"account_id"`
+
+	// BaseUrl The issuer URL the gateway was configured with when the pair was linked.
+	BaseUrl string `json:"base_url"`
+
+	// CheckedAt When the pair last passed or failed a check.
+	CheckedAt *time.Time `json:"checked_at"`
+	ClientId  string     `json:"client_id"`
+	CreatedAt time.Time  `json:"created_at"`
+
+	// Issuer Example: drizzle
+	Issuer string `json:"issuer"`
+
+	// Status Broken means the issuer rejected the pair or the client lost its scope; link a new pair to restore it.
+	Status IssuerConnectionStatus `json:"status"`
+}
+
+// IssuerConnectionStatus Broken means the issuer rejected the pair or the client lost its scope; link a new pair to restore it.
+type IssuerConnectionStatus string
+
+// IssuerConnectionPut defines model for IssuerConnectionPut.
+type IssuerConnectionPut struct {
+	// ClientId 1 to 255 visible ASCII characters.
+	ClientId string `json:"client_id"`
+
+	// ClientSecret 1 to 512 visible ASCII characters. Shown by the issuer once; the gateway never returns it.
+	ClientSecret string `json:"client_secret"`
 }
 
 // Owner defines model for Owner.
@@ -304,6 +357,9 @@ type IdempotencyKey = string
 // IdempotencyKeyOptional defines model for IdempotencyKeyOptional.
 type IdempotencyKeyOptional = string
 
+// Issuer defines model for Issuer.
+type Issuer = string
+
 // ConflictAgentOrKey defines model for ConflictAgentOrKey.
 type ConflictAgentOrKey = Error
 
@@ -352,6 +408,18 @@ type ListAgentPurchasesParams struct {
 	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
+// DeleteIssuerConnectionParams defines parameters for DeleteIssuerConnection.
+type DeleteIssuerConnectionParams struct {
+	// IdempotencyKey 1 to 255 visible ASCII characters (0x21 to 0x7E, no spaces). Sign-up keys share one namespace, so send a random key such as a UUID. The same key with the same request replays the first reply.
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
+// PutIssuerConnectionParams defines parameters for PutIssuerConnection.
+type PutIssuerConnectionParams struct {
+	// IdempotencyKey 1 to 255 visible ASCII characters (0x21 to 0x7E, no spaces). Sign-up keys share one namespace, so send a random key such as a UUID. The same key with the same request replays the first reply.
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
 // CreateOwnerParams defines parameters for CreateOwner.
 type CreateOwnerParams struct {
 	// IdempotencyKey 1 to 255 visible ASCII characters (0x21 to 0x7E, no spaces). Sign-up keys share one namespace, so send a random key such as a UUID. The same key with the same request replays the first reply.
@@ -375,6 +443,9 @@ type CreateAgentJSONRequestBody = AgentCreate
 
 // UpdateAgentJSONRequestBody defines body for UpdateAgent for application/json ContentType.
 type UpdateAgentJSONRequestBody = AgentUpdate
+
+// PutIssuerConnectionJSONRequestBody defines body for PutIssuerConnection for application/json ContentType.
+type PutIssuerConnectionJSONRequestBody = IssuerConnectionPut
 
 // CreateOwnerJSONRequestBody defines body for CreateOwner for application/json ContentType.
 type CreateOwnerJSONRequestBody = Credentials
@@ -408,6 +479,18 @@ type ServerInterface interface {
 	// ListAgentPurchases List one agent's purchases
 	// (GET /v1/agents/{id}/purchases)
 	ListAgentPurchases(w http.ResponseWriter, r *http.Request, id Id, params ListAgentPurchasesParams)
+	// ListIssuerConnections List the owner's issuer connections
+	// (GET /v1/issuer-connections)
+	ListIssuerConnections(w http.ResponseWriter, r *http.Request)
+	// DeleteIssuerConnection Remove an issuer connection
+	// (DELETE /v1/issuer-connections/{issuer})
+	DeleteIssuerConnection(w http.ResponseWriter, r *http.Request, issuer Issuer, params DeleteIssuerConnectionParams)
+	// GetIssuerConnection Read one issuer connection
+	// (GET /v1/issuer-connections/{issuer})
+	GetIssuerConnection(w http.ResponseWriter, r *http.Request, issuer Issuer)
+	// PutIssuerConnection Link an issuer account, or replace the pair of an existing link
+	// (PUT /v1/issuer-connections/{issuer})
+	PutIssuerConnection(w http.ResponseWriter, r *http.Request, issuer Issuer, params PutIssuerConnectionParams)
 	// CreateOwner Sign up
 	// (POST /v1/owners)
 	CreateOwner(w http.ResponseWriter, r *http.Request, params CreateOwnerParams)
@@ -467,6 +550,30 @@ func (_ Unimplemented) RotateAgentKey(w http.ResponseWriter, r *http.Request, id
 // ListAgentPurchases List one agent's purchases
 // (GET /v1/agents/{id}/purchases)
 func (_ Unimplemented) ListAgentPurchases(w http.ResponseWriter, r *http.Request, id Id, params ListAgentPurchasesParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ListIssuerConnections List the owner's issuer connections
+// (GET /v1/issuer-connections)
+func (_ Unimplemented) ListIssuerConnections(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// DeleteIssuerConnection Remove an issuer connection
+// (DELETE /v1/issuer-connections/{issuer})
+func (_ Unimplemented) DeleteIssuerConnection(w http.ResponseWriter, r *http.Request, issuer Issuer, params DeleteIssuerConnectionParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetIssuerConnection Read one issuer connection
+// (GET /v1/issuer-connections/{issuer})
+func (_ Unimplemented) GetIssuerConnection(w http.ResponseWriter, r *http.Request, issuer Issuer) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// PutIssuerConnection Link an issuer account, or replace the pair of an existing link
+// (PUT /v1/issuer-connections/{issuer})
+func (_ Unimplemented) PutIssuerConnection(w http.ResponseWriter, r *http.Request, issuer Issuer, params PutIssuerConnectionParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -798,6 +905,154 @@ func (siw *ServerInterfaceWrapper) ListAgentPurchases(w http.ResponseWriter, r *
 	handler.ServeHTTP(w, r)
 }
 
+// ListIssuerConnections operation middleware
+func (siw *ServerInterfaceWrapper) ListIssuerConnections(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListIssuerConnections(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DeleteIssuerConnection operation middleware
+func (siw *ServerInterfaceWrapper) DeleteIssuerConnection(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "issuer" -------------
+	var issuer Issuer
+
+	err = runtime.BindStyledParameterWithOptions("simple", "issuer", chi.URLParam(r, "issuer"), &issuer, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "issuer", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params DeleteIssuerConnectionParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = IdempotencyKey
+
+	} else {
+		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DeleteIssuerConnection(w, r, issuer, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetIssuerConnection operation middleware
+func (siw *ServerInterfaceWrapper) GetIssuerConnection(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "issuer" -------------
+	var issuer Issuer
+
+	err = runtime.BindStyledParameterWithOptions("simple", "issuer", chi.URLParam(r, "issuer"), &issuer, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "issuer", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetIssuerConnection(w, r, issuer)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PutIssuerConnection operation middleware
+func (siw *ServerInterfaceWrapper) PutIssuerConnection(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "issuer" -------------
+	var issuer Issuer
+
+	err = runtime.BindStyledParameterWithOptions("simple", "issuer", chi.URLParam(r, "issuer"), &issuer, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "issuer", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params PutIssuerConnectionParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = IdempotencyKey
+
+	} else {
+		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutIssuerConnection(w, r, issuer, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // CreateOwner operation middleware
 func (siw *ServerInterfaceWrapper) CreateOwner(w http.ResponseWriter, r *http.Request) {
 
@@ -1118,6 +1373,18 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/v1/purchases/{id}", wrapper.GetPurchase)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/v1/issuer-connections", wrapper.ListIssuerConnections)
+	})
+	r.Group(func(r chi.Router) {
+		r.Delete(options.BaseURL+"/v1/issuer-connections/{issuer}", wrapper.DeleteIssuerConnection)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/v1/issuer-connections/{issuer}", wrapper.GetIssuerConnection)
+	})
+	r.Group(func(r chi.Router) {
+		r.Put(options.BaseURL+"/v1/issuer-connections/{issuer}", wrapper.PutIssuerConnection)
 	})
 
 	return r

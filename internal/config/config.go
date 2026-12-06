@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -19,6 +20,8 @@ import (
 const (
 	minJWTKeyLen    = 32
 	minMasterKeyLen = 32
+
+	maxIssuerCheckSeconds = 24 * 60 * 60
 )
 
 // Config holds what the gateway needs to start. Defaults match deploy/compose/compose.yml.
@@ -40,6 +43,11 @@ type Config struct {
 	Env string
 	// SellerHTTPHosts are the seller host names that may be called over plain http. Every other seller needs https.
 	SellerHTTPHosts []string
+	// IssuerDrizzleURL is the base URL of Drizzle and Pour's accounts API, without a trailing slash. Empty means the
+	// drizzle issuer is not offered. Owners never choose it, so a client secret goes only where the operator pointed.
+	IssuerDrizzleURL string
+	// IssuerCheckInterval is how often every active issuer connection is checked with a fresh token.
+	IssuerCheckInterval time.Duration
 }
 
 // Load reads ALLOWANCE_DATABASE_URL, ALLOWANCE_HTTP_HOST and ALLOWANCE_HTTP_PORT; empty or unset means the default.
@@ -48,6 +56,8 @@ type Config struct {
 // and ALLOWANCE_TOKEN_ADDRESS, which has no default, the one token the gateway pays on.
 // ALLOWANCE_ENV is "local" or "production" (default). ALLOWANCE_SELLER_HTTP_HOSTS (default empty) is a comma list of
 // seller host names that may use plain http, and Load refuses to start with it set unless ALLOWANCE_ENV is "local".
+// ALLOWANCE_ISSUER_DRIZZLE_URL (default none) is Drizzle's base URL and ALLOWANCE_ISSUER_CHECK_SECONDS (default 300)
+// the pause between checks of the issuer connections.
 func Load() (Config, error) {
 	cfg := Config{
 		DatabaseURL: env("ALLOWANCE_DATABASE_URL", "postgres://allowance:allowance@localhost:5433/allowance?sslmode=disable"),
@@ -100,7 +110,29 @@ func Load() (Config, error) {
 	if len(cfg.SellerHTTPHosts) > 0 && cfg.Env != "local" {
 		return Config{}, errors.New("config: ALLOWANCE_SELLER_HTTP_HOSTS is honoured only when ALLOWANCE_ENV is local")
 	}
+	if cfg.IssuerDrizzleURL, err = issuerURL(os.Getenv("ALLOWANCE_ISSUER_DRIZZLE_URL"), cfg.Env == "local"); err != nil {
+		return Config{}, err
+	}
+	secs, err := strconv.Atoi(env("ALLOWANCE_ISSUER_CHECK_SECONDS", "300"))
+	if err != nil || secs < 1 || secs > maxIssuerCheckSeconds {
+		return Config{}, fmt.Errorf("config: ALLOWANCE_ISSUER_CHECK_SECONDS must be 1-%d", maxIssuerCheckSeconds)
+	}
+	cfg.IssuerCheckInterval = time.Duration(secs) * time.Second
 	return cfg, nil
+}
+
+// issuerURL checks ALLOWANCE_ISSUER_DRIZZLE_URL: an https URL (http too in a local environment) with a host and no
+// credentials, query or fragment. The value is never echoed, because a mistaken one may hold a password.
+func issuerURL(raw string, local bool) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	u, err := url.Parse(raw)
+	httpOK := u != nil && (u.Scheme == "https" || (local && u.Scheme == "http"))
+	if err != nil || !httpOK || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.Contains(raw, "#") {
+		return "", errors.New("config: ALLOWANCE_ISSUER_DRIZZLE_URL must be an https URL (http only when ALLOWANCE_ENV is local) with no credentials, query or fragment")
+	}
+	return strings.TrimRight(raw, "/"), nil
 }
 
 // String redacts the database URL so formatting a Config never leaks the password.

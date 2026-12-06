@@ -136,7 +136,7 @@ func TestV1_MutatingRoutesNeedAnIdempotencyKey(t *testing.T) {
 			continue
 		}
 		n++
-		path := strings.ReplaceAll(r[1], "{id}", agent.String())
+		path := strings.NewReplacer("{id}", agent.String(), "{issuer}", "drizzle").Replace(r[1])
 		for name, key := range map[string]string{"no key": "", "256 bytes": strings.Repeat("k", 256), "space": "has space"} {
 			rec := e.call(method, path, token, key, "{}")
 			if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"invalid_request"`) {
@@ -144,7 +144,7 @@ func TestV1_MutatingRoutesNeedAnIdempotencyKey(t *testing.T) {
 			}
 		}
 	}
-	if n != 6 {
+	if n != 8 {
 		t.Errorf("checked only %d mutating routes", n)
 	}
 }
