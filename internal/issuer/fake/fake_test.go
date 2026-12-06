@@ -24,6 +24,11 @@ func TestFake_PassesSuite(t *testing.T) {
 			NoScope: f.WithoutScope(conn),
 			Fund:    func(micros int64) { f.Fund(conn, micros) },
 			Revoke:  func() { f.Revoke(conn) },
+			Outage:  func() { f.SetUnavailable(true) },
+			Limits: func(_ *testing.T, id string) (int64, int64, *time.Time) {
+				l := f.Limits(id)
+				return l.PerTxnMinor, l.DailyMinor, l.ExpiresAt
+			},
 		}
 	})
 }
@@ -79,7 +84,7 @@ func TestFake_AnotherOwnersAgentIsNotFound_P6(t *testing.T) {
 	}
 }
 
-func TestFake_CardNumbersMatchShop3(t *testing.T) {
+func TestFake_CardConstantsPinned(t *testing.T) {
 	want := map[string]string{
 		fake.CardApproved:          "4000000000000002",
 		fake.CardInsufficientFunds: "4000000000000010",

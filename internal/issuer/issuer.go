@@ -74,7 +74,7 @@ var (
 type Connection struct {
 	BaseURL   string
 	ClientID  string
-	Secret    string
+	Secret    string `json:"-"` // never encoded: a Connection inside any logged or stored struct stays safe
 	AccountID string
 }
 
@@ -130,7 +130,7 @@ type IssuerAgent struct {
 
 // Card is an agent's card. Number is set only in the reply that issued it, and is never printed.
 type Card struct {
-	Number string
+	Number string `json:"-"` // never encoded, for the same reason as Connection.Secret
 	Last4  string
 	Expiry string // YYMM
 }

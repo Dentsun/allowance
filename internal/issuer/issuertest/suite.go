@@ -3,7 +3,6 @@
 package issuertest
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"regexp"
@@ -28,6 +27,10 @@ type Env struct {
 	Fund func(micros int64)
 	// Revoke makes the issuer reject Conn's key pair from now on.
 	Revoke func()
+	// Outage makes every call fail the way a 5xx or a timeout does, from now on.
+	Outage func()
+	// Limits reads back what the issuer stored for an agent: the per-purchase cap and the daily limit in cents, and the expiry.
+	Limits func(t *testing.T, issuerAgentID string) (perTxnCents, dailyCents int64, expiresAt *time.Time)
 }
 
 const (
@@ -82,8 +85,6 @@ func spec(allocation int64) issuer.AgentSpec {
 	}
 }
 
-func background() context.Context { return context.Background() }
-
 func noErr(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
@@ -100,28 +101,28 @@ func isErr(t *testing.T, err, want error) {
 
 func mainBalance(t *testing.T, e Env) int64 {
 	t.Helper()
-	a, err := e.Issuer.Account(background(), e.Conn)
+	a, err := e.Issuer.Account(t.Context(), e.Conn)
 	noErr(t, err)
 	return a.AvailableMicros
 }
 
 func agentBalance(t *testing.T, e Env, id string) issuer.Balance {
 	t.Helper()
-	b, err := e.Issuer.Balance(background(), e.Conn, id)
+	b, err := e.Issuer.Balance(t.Context(), e.Conn, id)
 	noErr(t, err)
 	return b
 }
 
 func onboard(t *testing.T, e Env, a issuer.AgentSpec) issuer.IssuerAgent {
 	t.Helper()
-	got, err := e.Issuer.Onboard(background(), e.Conn, a)
+	got, err := e.Issuer.Onboard(t.Context(), e.Conn, a)
 	noErr(t, err)
 	return got
 }
 
 func verifyReturnsAccount(t *testing.T, e Env) {
 	e.Fund(5 * money)
-	got, err := e.Issuer.Verify(background(), e.Conn)
+	got, err := e.Issuer.Verify(t.Context(), e.Conn)
 	noErr(t, err)
 	if got.ID == "" || got.ID != e.Conn.AccountID || got.AvailableMicros != 5*money {
 		t.Errorf("Verify = %+v, want account %q with %d micros", got, e.Conn.AccountID, 5*money)
@@ -134,14 +135,14 @@ func verifyReturnsAccount(t *testing.T, e Env) {
 func verifyWrongSecret(t *testing.T, e Env) {
 	bad := e.Conn
 	bad.Secret += "-wrong"
-	_, err := e.Issuer.Verify(background(), bad)
+	_, err := e.Issuer.Verify(t.Context(), bad)
 	isErr(t, err, issuer.ErrBroken)
 }
 
 func verifyMissingScope(t *testing.T, e Env) {
-	_, err := e.Issuer.Verify(background(), e.NoScope)
+	_, err := e.Issuer.Verify(t.Context(), e.NoScope)
 	isErr(t, err, issuer.ErrMissingScope)
-	_, err = e.Issuer.Onboard(background(), e.NoScope, spec(0))
+	_, err = e.Issuer.Onboard(t.Context(), e.NoScope, spec(0))
 	isErr(t, err, issuer.ErrMissingScope)
 }
 
@@ -182,7 +183,7 @@ func onboardConflict(t *testing.T, e Env) {
 		"rules": {ID: a.ID, Name: a.Name, OpeningAllocationMicros: money,
 			Rules: issuer.Rules{PerPurchaseCapMicros: money / 2, DailyLimitMicros: money}},
 	} {
-		_, err := e.Issuer.Onboard(background(), e.Conn, other)
+		_, err := e.Issuer.Onboard(t.Context(), e.Conn, other)
 		if !errors.Is(err, issuer.ErrConflict) {
 			t.Errorf("%s changed: error = %v, want ErrConflict", name, err)
 		}
@@ -220,7 +221,7 @@ func onboardConcurrent(t *testing.T, e Env) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			got, err := e.Issuer.Onboard(background(), e.Conn, a)
+			got, err := e.Issuer.Onboard(t.Context(), e.Conn, a)
 			ids[i], errs[i] = got.ID, err
 		}()
 	}
@@ -238,7 +239,7 @@ func onboardConcurrent(t *testing.T, e Env) {
 
 func replaceCard(t *testing.T, e Env) {
 	got := onboard(t, e, spec(0))
-	card, err := e.Issuer.ReplaceCard(background(), e.Conn, got.ID)
+	card, err := e.Issuer.ReplaceCard(t.Context(), e.Conn, got.ID)
 	noErr(t, err)
 	if !cardNumber.MatchString(card.Number) || !cardExpiry.MatchString(card.Expiry) || card.Last4 != card.Number[12:] {
 		t.Errorf("ReplaceCard = %v, want a 16-digit number, YYMM expiry and the last four", card)
@@ -248,13 +249,13 @@ func replaceCard(t *testing.T, e Env) {
 func allocateAboveFunds(t *testing.T, e Env) {
 	e.Fund(money)
 	id := onboard(t, e, spec(0)).ID
-	err := e.Issuer.Allocate(background(), e.Conn, id, 2*money, "alloc-1")
+	err := e.Issuer.Allocate(t.Context(), e.Conn, id, 2*money, "alloc-1")
 	isErr(t, err, issuer.ErrInsufficientFunds)
 	if agentBalance(t, e, id).AvailableMicros != 0 || mainBalance(t, e) != money {
 		t.Fatal("a refused allocation moved money")
 	}
 	e.Fund(money)
-	noErr(t, e.Issuer.Allocate(background(), e.Conn, id, 2*money, "alloc-1")) // a refusal is not stored
+	noErr(t, e.Issuer.Allocate(t.Context(), e.Conn, id, 2*money, "alloc-1")) // a refusal is not stored
 	if got := agentBalance(t, e, id).AvailableMicros; got != 2*money {
 		t.Errorf("agent balance = %d, want %d", got, 2*money)
 	}
@@ -264,7 +265,7 @@ func allocateIdempotent(t *testing.T, e Env) {
 	e.Fund(5 * money)
 	id := onboard(t, e, spec(0)).ID
 	for range 3 {
-		noErr(t, e.Issuer.Allocate(background(), e.Conn, id, money, "alloc-same"))
+		noErr(t, e.Issuer.Allocate(t.Context(), e.Conn, id, money, "alloc-same"))
 	}
 	if got := agentBalance(t, e, id).AvailableMicros; got != money {
 		t.Errorf("agent balance = %d, want %d: one move for one key", got, money)
@@ -277,41 +278,55 @@ func allocateIdempotent(t *testing.T, e Env) {
 func allocateSubCent(t *testing.T, e Env) {
 	e.Fund(money)
 	id := onboard(t, e, spec(0)).ID
-	isErr(t, e.Issuer.Allocate(background(), e.Conn, id, 12_345, "alloc-subcent"), issuer.ErrInvalidRequest)
-	isErr(t, e.Issuer.Allocate(background(), e.Conn, id, 0, "alloc-zero"), issuer.ErrInvalidRequest)
+	isErr(t, e.Issuer.Allocate(t.Context(), e.Conn, id, 12_345, "alloc-subcent"), issuer.ErrInvalidRequest)
+	isErr(t, e.Issuer.Allocate(t.Context(), e.Conn, id, 0, "alloc-zero"), issuer.ErrInvalidRequest)
 }
 
 func returnMoney(t *testing.T, e Env) {
 	e.Fund(5 * money)
 	id := onboard(t, e, spec(2*money)).ID
-	noErr(t, e.Issuer.Return(background(), e.Conn, id, money, "ret-1"))
-	noErr(t, e.Issuer.Return(background(), e.Conn, id, money, "ret-1"))
+	noErr(t, e.Issuer.Return(t.Context(), e.Conn, id, money, "ret-1"))
+	noErr(t, e.Issuer.Return(t.Context(), e.Conn, id, money, "ret-1"))
 	if got := agentBalance(t, e, id).AvailableMicros; got != money {
 		t.Errorf("agent balance = %d, want %d: one return for one key", got, money)
 	}
 	if got := mainBalance(t, e); got != 4*money {
 		t.Errorf("main balance = %d, want %d", got, 4*money)
 	}
-	isErr(t, e.Issuer.Return(background(), e.Conn, id, 2*money, "ret-2"), issuer.ErrInsufficientFunds)
+	isErr(t, e.Issuer.Return(t.Context(), e.Conn, id, 2*money, "ret-2"), issuer.ErrInsufficientFunds)
 }
 
 func syncRules(t *testing.T, e Env) {
 	id := onboard(t, e, spec(0)).ID
 	expiry := time.Now().Add(48 * time.Hour).UTC().Truncate(time.Second)
-	noErr(t, e.Issuer.SyncRules(background(), e.Conn, id, issuer.Rules{
+	noErr(t, e.Issuer.SyncRules(t.Context(), e.Conn, id, issuer.Rules{
 		PerPurchaseCapMicros: 1_234_567, DailyLimitMicros: 5_000, ExpiresAt: &expiry,
 	}))
-	noErr(t, e.Issuer.SyncRules(background(), e.Conn, id, issuer.Rules{PerPurchaseCapMicros: money, DailyLimitMicros: money}))
+	checkLimits(t, e, id, 123, 1, &expiry)
+
+	noErr(t, e.Issuer.SyncRules(t.Context(), e.Conn, id, issuer.Rules{PerPurchaseCapMicros: money, DailyLimitMicros: money}))
+	checkLimits(t, e, id, money/cent, money/cent, nil)
+}
+
+func checkLimits(t *testing.T, e Env, id string, perTxn, daily int64, expiresAt *time.Time) {
+	t.Helper()
+	gotTxn, gotDaily, gotExpiry := e.Limits(t, id)
+	if gotTxn != perTxn || gotDaily != daily {
+		t.Errorf("stored limits = %d and %d cents, want %d and %d", gotTxn, gotDaily, perTxn, daily)
+	}
+	if (gotExpiry == nil) != (expiresAt == nil) || (expiresAt != nil && !gotExpiry.Equal(*expiresAt)) {
+		t.Errorf("stored expiry = %v, want %v", gotExpiry, expiresAt)
+	}
 }
 
 func freeze(t *testing.T, e Env) {
 	id := onboard(t, e, spec(0)).ID
-	noErr(t, e.Issuer.Freeze(background(), e.Conn, id, true))
-	noErr(t, e.Issuer.Freeze(background(), e.Conn, id, true))
+	noErr(t, e.Issuer.Freeze(t.Context(), e.Conn, id, true))
+	noErr(t, e.Issuer.Freeze(t.Context(), e.Conn, id, true))
 	if got := agentBalance(t, e, id).Status; got != issuer.StatusFrozen {
 		t.Errorf("status after freeze = %q, want frozen", got)
 	}
-	noErr(t, e.Issuer.Freeze(background(), e.Conn, id, false))
+	noErr(t, e.Issuer.Freeze(t.Context(), e.Conn, id, false))
 	if got := agentBalance(t, e, id).Status; got != issuer.StatusActive {
 		t.Errorf("status after unfreeze = %q, want active", got)
 	}
@@ -320,8 +335,8 @@ func freeze(t *testing.T, e Env) {
 func offboard(t *testing.T, e Env) {
 	e.Fund(5 * money)
 	id := onboard(t, e, spec(2*money)).ID
-	noErr(t, e.Issuer.Offboard(background(), e.Conn, id))
-	noErr(t, e.Issuer.Offboard(background(), e.Conn, id)) // repeating changes nothing
+	noErr(t, e.Issuer.Offboard(t.Context(), e.Conn, id))
+	noErr(t, e.Issuer.Offboard(t.Context(), e.Conn, id)) // repeating changes nothing
 
 	deadline := time.Now().Add(10 * time.Second)
 	for first := true; ; first = false {
@@ -340,23 +355,25 @@ func offboard(t *testing.T, e Env) {
 	if got := mainBalance(t, e); got != 5*money {
 		t.Errorf("main balance after close = %d, want %d: the rest comes back", got, 5*money)
 	}
-	isErr(t, e.Issuer.Allocate(background(), e.Conn, id, money, "alloc-after-close"), issuer.ErrInvalidState)
-	isErr(t, e.Issuer.Freeze(background(), e.Conn, id, true), issuer.ErrInvalidState)
-	_, err := e.Issuer.ReplaceCard(background(), e.Conn, id)
+	isErr(t, e.Issuer.Allocate(t.Context(), e.Conn, id, money, "alloc-after-close"), issuer.ErrInvalidState)
+	isErr(t, e.Issuer.Freeze(t.Context(), e.Conn, id, true), issuer.ErrInvalidState)
+	isErr(t, e.Issuer.Return(t.Context(), e.Conn, id, cent, "ret-after-close"), issuer.ErrInvalidState)
+	isErr(t, e.Issuer.SyncRules(t.Context(), e.Conn, id, issuer.Rules{PerPurchaseCapMicros: money, DailyLimitMicros: money}), issuer.ErrInvalidState)
+	_, err := e.Issuer.ReplaceCard(t.Context(), e.Conn, id)
 	isErr(t, err, issuer.ErrInvalidState)
-	noErr(t, e.Issuer.Offboard(background(), e.Conn, id))
+	noErr(t, e.Issuer.Offboard(t.Context(), e.Conn, id))
 }
 
 func unknownAgent(t *testing.T, e Env) {
 	const missing = "00000000-0000-4000-8000-000000000000"
-	_, err := e.Issuer.Balance(background(), e.Conn, missing)
+	_, err := e.Issuer.Balance(t.Context(), e.Conn, missing)
 	isErr(t, err, issuer.ErrNotFound)
-	isErr(t, e.Issuer.Freeze(background(), e.Conn, missing, true), issuer.ErrNotFound)
+	isErr(t, e.Issuer.Freeze(t.Context(), e.Conn, missing, true), issuer.ErrNotFound)
 }
 
 // calls runs every method of the interface once against the connection.
-func calls(e Env, c issuer.Connection, agentID string) map[string]error {
-	i, bg := e.Issuer, background()
+func calls(t *testing.T, e Env, c issuer.Connection, agentID string) map[string]error {
+	i, bg := e.Issuer, t.Context()
 	out := map[string]error{}
 	_, out["Verify"] = i.Verify(bg, c)
 	_, out["Account"] = i.Account(bg, c)
@@ -374,7 +391,7 @@ func calls(e Env, c issuer.Connection, agentID string) map[string]error {
 func revoked(t *testing.T, e Env) {
 	id := onboard(t, e, spec(0)).ID
 	e.Revoke()
-	for method, err := range calls(e, e.Conn, id) {
+	for method, err := range calls(t, e, e.Conn, id) {
 		if !errors.Is(err, issuer.ErrBroken) {
 			t.Errorf("%s after revoke: error = %v, want ErrBroken", method, err)
 		}
@@ -391,11 +408,11 @@ func errorsMapToReasons(t *testing.T, e Env) {
 		err  error
 		want reasons.Reason
 	}{
-		{"wrong secret", errOf(e.Issuer.Verify(background(), bad)), reasons.NoFundingSource},
-		{"missing scope", errOf(e.Issuer.Verify(background(), e.NoScope)), reasons.NoFundingSource},
-		{"allocation above funds", e.Issuer.Allocate(background(), e.Conn, id, 2*money, "alloc-map"), reasons.InsufficientFunds},
-		{"unknown agent", e.Issuer.Freeze(background(), e.Conn, "00000000-0000-4000-8000-000000000000", true), reasons.Unknown},
-		{"sub-cent amount", e.Issuer.Allocate(background(), e.Conn, id, 1, "alloc-map-2"), reasons.Unknown},
+		{"wrong secret", errOf(e.Issuer.Verify(t.Context(), bad)), reasons.NoFundingSource},
+		{"missing scope", errOf(e.Issuer.Verify(t.Context(), e.NoScope)), reasons.NoFundingSource},
+		{"allocation above funds", e.Issuer.Allocate(t.Context(), e.Conn, id, 2*money, "alloc-map"), reasons.InsufficientFunds},
+		{"unknown agent", e.Issuer.Freeze(t.Context(), e.Conn, "00000000-0000-4000-8000-000000000000", true), reasons.Unknown},
+		{"sub-cent amount", e.Issuer.Allocate(t.Context(), e.Conn, id, 1, "alloc-map-2"), reasons.Unknown},
 	}
 	for _, tc := range table {
 		if tc.err == nil {
@@ -403,6 +420,12 @@ func errorsMapToReasons(t *testing.T, e Env) {
 		} else if got := reasons.FromIssuer(tc.err); got != tc.want {
 			t.Errorf("%s: reason = %s, want %s (error %v)", tc.name, got, tc.want, tc.err)
 		}
+	}
+
+	e.Outage()
+	_, err := e.Issuer.Account(t.Context(), e.Conn)
+	if got := reasons.FromIssuer(err); got != reasons.ProcessorUnavailable {
+		t.Errorf("outage: reason = %s, want %s (error %v)", got, reasons.ProcessorUnavailable, err)
 	}
 }
 

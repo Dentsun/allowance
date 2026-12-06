@@ -1,4 +1,4 @@
-// Package fake is an in-memory issuer for tests and for runs with no issuer behind the gateway. It models what
+// Package fake is an in-memory issuer for tests. It models what
 // Drizzle does (see issuertest) and hands each agent one of Shop3's seeded test cards, so Shop3's mock
 // acquirer decides a card payment by the card's number. It is safe for concurrent use.
 package fake
@@ -83,6 +83,7 @@ type Fake struct {
 	agents         map[string]*agent
 	refs           map[string]*agent // account and external ref
 	defaultOutcome Outcome
+	down           bool
 	seq            int
 }
 
@@ -131,6 +132,13 @@ func (f *Fake) Fund(c issuer.Connection, micros int64) {
 	}
 }
 
+// SetUnavailable makes every call fail with ErrUnavailable, as when the issuer answers 5xx.
+func (f *Fake) SetUnavailable(down bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.down = down
+}
+
 // SetDefaultOutcome picks the card that agents onboarded from now on receive.
 func (f *Fake) SetDefaultOutcome(o Outcome) {
 	f.mu.Lock()
@@ -153,7 +161,12 @@ func (f *Fake) Limits(issuerAgentID string) Limits {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if a := f.agents[issuerAgentID]; a != nil {
-		return a.limits
+		l := a.limits
+		if l.ExpiresAt != nil {
+			e := *l.ExpiresAt
+			l.ExpiresAt = &e
+		}
+		return l
 	}
 	return Limits{}
 }
@@ -171,6 +184,9 @@ func (f *Fake) newClient(account string, scopes ...string) issuer.Connection {
 
 // auth checks the key pair and the scope, as the token exchange and the agents routes do.
 func (f *Fake) auth(c issuer.Connection) (*client, error) {
+	if f.down {
+		return nil, issuer.ErrUnavailable
+	}
 	cl := f.clients[c.ClientID]
 	if cl == nil || cl.revoked || cl.secret != c.Secret {
 		return nil, issuer.ErrBroken
@@ -212,8 +228,8 @@ func (f *Fake) cardFor(a *agent) issuer.Card {
 }
 
 // Verify checks the key pair and returns the owner's account.
-func (f *Fake) Verify(_ context.Context, c issuer.Connection) (issuer.IssuerAccount, error) {
-	return f.Account(context.Background(), c)
+func (f *Fake) Verify(ctx context.Context, c issuer.Connection) (issuer.IssuerAccount, error) {
+	return f.Account(ctx, c)
 }
 
 // Account returns the owner's account and its main balance.
@@ -251,7 +267,7 @@ func (f *Fake) Onboard(_ context.Context, c issuer.Connection, s issuer.AgentSpe
 	a := &agent{
 		id: f.next("agent"), account: cl.account, ref: s.ID, spec: s, status: issuer.StatusActive,
 		allocation: issuer.AllocationNone, outcome: f.defaultOutcome, moves: map[string]bool{},
-		limits: Limits{PerTxnMinor: s.Rules.PerPurchaseCapCents(), DailyMinor: s.Rules.DailyLimitCents(), ExpiresAt: s.Rules.ExpiresAt},
+		limits: limitsOf(s.Rules),
 	}
 	switch {
 	case s.OpeningAllocationMicros == 0:
@@ -343,8 +359,18 @@ func (f *Fake) SyncRules(_ context.Context, c issuer.Connection, id string, r is
 	if err != nil {
 		return err
 	}
-	a.limits = Limits{PerTxnMinor: r.PerPurchaseCapCents(), DailyMinor: r.DailyLimitCents(), ExpiresAt: r.ExpiresAt}
+	a.limits = limitsOf(r)
 	return nil
+}
+
+// limitsOf copies the expiry so a caller that reuses its time variable cannot change a stored rule.
+func limitsOf(r issuer.Rules) Limits {
+	l := Limits{PerTxnMinor: r.PerPurchaseCapCents(), DailyMinor: r.DailyLimitCents()}
+	if r.ExpiresAt != nil {
+		e := *r.ExpiresAt
+		l.ExpiresAt = &e
+	}
+	return l
 }
 
 // Freeze freezes or unfreezes the agent.

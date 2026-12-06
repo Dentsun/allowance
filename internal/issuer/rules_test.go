@@ -2,6 +2,7 @@ package issuer_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -66,12 +67,29 @@ func TestSecrets_NeverPrinted_P4(t *testing.T) {
 			}
 		}
 	}
-	var buf bytes.Buffer
-	log := slog.New(slog.NewTextHandler(&buf, nil))
-	log.Info("connection", "c", c, "ptr", &c)
-	log.Info("card", "card", card, "ptr", &card)
-	if out := buf.String(); strings.Contains(out, "s3cret-value") || strings.Contains(out, "4000000000000002") || !strings.Contains(out, "client-1") {
-		t.Errorf("slog output = %s, want the secret and number redacted", out)
+	agent := issuer.IssuerAgent{ID: "a-1", Card: &card}
+	holder := struct{ Conn issuer.Connection }{c}
+	handlers := map[string]func(*bytes.Buffer) slog.Handler{
+		"text": func(b *bytes.Buffer) slog.Handler { return slog.NewTextHandler(b, nil) },
+		"json": func(b *bytes.Buffer) slog.Handler { return slog.NewJSONHandler(b, nil) }, // the gateway's handler
+	}
+	for name, newHandler := range handlers {
+		var buf bytes.Buffer
+		log := slog.New(newHandler(&buf))
+		log.Info("connection", "c", c, "ptr", &c, "holder", holder)
+		log.Info("card", "card", card, "ptr", &card, "agent", agent, "agentptr", &agent)
+		if out := buf.String(); strings.Contains(out, "s3cret-value") || strings.Contains(out, "4000000000000002") || !strings.Contains(out, "client-1") {
+			t.Errorf("%s slog output = %s, want the secret and number redacted", name, out)
+		}
+	}
+	for _, v := range []any{c, &c, holder, card, &card, agent, &agent} {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out := string(raw); strings.Contains(out, "s3cret-value") || strings.Contains(out, "4000000000000002") {
+			t.Errorf("json.Marshal(%T) = %s, want the secret and number left out", v, out)
+		}
 	}
 	if out := fmt.Sprint(c); !strings.Contains(out, "client-1") {
 		t.Errorf("Connection prints %q, want the client ID kept", out)
