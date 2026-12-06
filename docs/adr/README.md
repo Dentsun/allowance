@@ -10,14 +10,12 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 - 0004 Public repository, governance files first
 - 0005 Acceptance scenario and safety property IDs are public
 - 0006 CI runs only on release pull requests
+- 0027 Search before writing a helper, and mark generated code
 
-## Testing and verification
+## Build, services and contracts
 
 - 0007 The all-three scenarios are checked twice: against fakes in every task, for real before a release
-- 0011 A by-hand Base Sepolia smoke test
-
-## Tooling and infrastructure
-
+- 0008 The issuer connection is checked every five minutes
 - 0009 Foundry runs from a pinned image; templ is pinned in `./bin`
 - 0010 Local ports that do not collide with the other two repos
 - 0031 The combined setup builds the sibling repos from this repo's Compose
@@ -25,11 +23,28 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 
 ## Runtime behaviour
 
-- 0008 The issuer connection is checked every five minutes
 - 0032 The gateway reads a seller's descriptor before the first call, and plain-http sellers work only in a local environment
 - 0034 Issuer connections: the issuer URL comes from configuration, and the route is scoped by name
 
 ## Card payments and the issuer
+- 0011 A by-hand Base Sepolia smoke test
+- 0012 Go libraries and tools, pinned
+- 0013 MockUSDC, forge-std and the deploy step
+- 0014 Wallet keys, agent keys and sealed replies
+- 0015 Rules live in the gateway; an issuer's limits are a second layer
+- 0016 The x402 v2 exact-scheme client is written here
+- 0017 One small set of decline reasons, and what each result tells the agent to do
+- 0018 Amounts, payees and the token come from the seller's offer and the owner's record, never the tool input
+- 0019 The agent tools are served by the official MCP Go SDK over stateless Streamable HTTP, one agent key per request
+- 0020 Allowance ships an API, a CLI and plain pages (templ, htmx); the combined dashboard lives in Drizzle and Pour
+- 0021 REST API skeleton and the generator runtime pin
+- 0022 Migrations run by the gateway at start
+- 0023 Owner sign-in: argon2id and HS256 tokens
+- 0024 Idempotency keys
+- 0025 Scenarios are YAML files run by a scripted MCP client that provisions its own agents and injects faults
+- 0026 Stored idempotency replies are kept 24 hours, then swept
+
+## Sprint 2 decisions
 
 - 0028 The issuer interface reads the main balance and agent status, and syncs only four rules
 - 0029 A retryable card decline does not hold the checkout session
