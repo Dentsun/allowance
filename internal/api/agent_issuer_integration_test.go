@@ -194,6 +194,38 @@ func TestOnboard_CardNumberNeverInReplyOrStore(t *testing.T) {
 	}
 }
 
+// B10: the rules did not reach the issuer right after onboarding. The request still succeeds, the link is saved
+// unsynced and the card stays at the 1-cent opening limits until the loop sends the rules.
+func TestOnboard_SyncRulesFails_SavesUnsyncedThenTheLoopSyncs(t *testing.T) {
+	e := newEnv(t)
+	token, _ := e.connectedOwner("a@example.com", 100)
+	a := e.mustCreateAgent(token)
+	e.spy.failNextSyncRules = true
+
+	rec := e.connect(token, a.Id, "k1", "10.00")
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if got := decodeLink(t, rec); got.Synced {
+		t.Errorf("reply %+v, want synced=false", got)
+	}
+	link := e.linkRow(a.Id)
+	if e.linkRows() != 1 || link.RulesSyncedVersion != 0 {
+		t.Fatalf("%d link rows, synced version %d, want one unsynced link", e.linkRows(), link.RulesSyncedVersion)
+	}
+	if l := e.issuer.Limits(link.IssuerAgentID); l.PerTxnMinor != 1 || l.DailyMinor != 1 {
+		t.Errorf("issuer limits %+v, want the opening 1 cent and 1 cent", l)
+	}
+
+	e.loop()
+	if l := e.issuer.Limits(link.IssuerAgentID); l.PerTxnMinor != 150 || l.DailyMinor != 1000 {
+		t.Errorf("issuer limits %+v after the loop, want the agent's rules (150 and 1000 cents)", l)
+	}
+	if v := e.linkRow(a.Id).RulesSyncedVersion; v != 1 {
+		t.Errorf("synced version %d after the loop, want 1", v)
+	}
+}
+
 // B10: the issuer made the agent and its reply was lost. The repeat finds the same agent without a card number, asks
 // for a card, and neither makes a second agent nor moves the allocation again, even though the owner changed the
 // agent's rules in between.
@@ -499,7 +531,7 @@ func TestReplaceCard_KeepsTheNewNumberSealed(t *testing.T) {
 	}
 }
 
-// ReplaceCard takes no issuer key, so a duplicate must be stopped by the gateway: one new card, not two.
+// ReplaceCard sends no issuer key of the owner's (ADR 0035), so a duplicate must be stopped by the gateway: one new card, not two.
 func TestReplaceCard_Duplicate(t *testing.T) {
 	e := newEnv(t)
 	token, _ := e.connectedOwner("a@example.com", 100)

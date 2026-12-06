@@ -283,6 +283,30 @@ func (q *Queries) ListLinksToReconcile(ctx context.Context) ([]uuid.UUID, error)
 	return items, nil
 }
 
+const lockAgentIssuerLink = `-- name: LockAgentIssuerLink :one
+select agent_id, connection_id, issuer_agent_id, card_enc, card_last4, card_expiry, rules_synced_version, onboarded_at, status, issuer_frozen from agent_issuer_links where agent_id = $1 for update
+`
+
+// Waits for the lock: a request that calls the issuer for this agent holds the link, so a disconnect cannot start
+// closing it meanwhile, and the sync pass skips it.
+func (q *Queries) LockAgentIssuerLink(ctx context.Context, agentID uuid.UUID) (AgentIssuerLink, error) {
+	row := q.db.QueryRow(ctx, lockAgentIssuerLink, agentID)
+	var i AgentIssuerLink
+	err := row.Scan(
+		&i.AgentID,
+		&i.ConnectionID,
+		&i.IssuerAgentID,
+		&i.CardEnc,
+		&i.CardLast4,
+		&i.CardExpiry,
+		&i.RulesSyncedVersion,
+		&i.OnboardedAt,
+		&i.Status,
+		&i.IssuerFrozen,
+	)
+	return i, err
+}
+
 const lockAgentIssuerLinkForSync = `-- name: LockAgentIssuerLinkForSync :one
 select agent_id, connection_id, issuer_agent_id, card_enc, card_last4, card_expiry, rules_synced_version, onboarded_at, status, issuer_frozen from agent_issuer_links where agent_id = $1 for update skip locked
 `

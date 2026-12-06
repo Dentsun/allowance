@@ -68,6 +68,18 @@ func writeIssuerError(w http.ResponseWriter, r *http.Request, err error) {
 func (s *server) lockOpenAgent(w http.ResponseWriter, r *http.Request, q *db.Queries, id uuid.UUID) (db.Agent, bool) {
 	owner, _ := ownerFrom(r.Context())
 	agent, err := q.LockAgentForOwner(r.Context(), db.LockAgentForOwnerParams{ID: id, OwnerID: owner})
+	return openAgent(w, r, agent, err)
+}
+
+// readOpenAgent reads the caller's agent without locking it and refuses a closed one, for a request that holds the
+// link instead: the agent row stays free for payments while the issuer is called. On failure it has answered.
+func (s *server) readOpenAgent(w http.ResponseWriter, r *http.Request, q *db.Queries, id uuid.UUID) (db.Agent, bool) {
+	owner, _ := ownerFrom(r.Context())
+	agent, err := q.GetAgentForOwner(r.Context(), db.GetAgentForOwnerParams{ID: id, OwnerID: owner})
+	return openAgent(w, r, agent, err)
+}
+
+func openAgent(w http.ResponseWriter, r *http.Request, agent db.Agent, err error) (db.Agent, bool) {
 	if !agentFound(w, r, err) {
 		return db.Agent{}, false
 	}
@@ -78,10 +90,11 @@ func (s *server) lockOpenAgent(w http.ResponseWriter, r *http.Request, q *db.Que
 	return agent, true
 }
 
-// onboardedLink returns the agent's link and its connection when the agent can use its card: onboarded, not closing,
-// and the connection active. On failure it has answered.
+// onboardedLink locks the agent's link and returns it with its connection when the agent can use its card: onboarded,
+// not closing, and the connection active. The lock holds a disconnect or a close until the request ends, so the link
+// cannot start closing during the issuer call, and leaves the agent row free for payments. On failure it has answered.
 func (s *server) onboardedLink(w http.ResponseWriter, r *http.Request, q *db.Queries, agent db.Agent) (db.AgentIssuerLink, db.IssuerConnection, bool) {
-	link, err := q.GetAgentIssuerLink(r.Context(), agent.ID)
+	link, err := q.LockAgentIssuerLink(r.Context(), agent.ID)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (link.OnboardedAt == nil || link.Status != links.StatusActive)) {
 		writeError(w, http.StatusConflict, reasonNotConnected)
 		return db.AgentIssuerLink{}, db.IssuerConnection{}, false
@@ -168,6 +181,9 @@ func (s *server) ConnectAgentIssuer(w http.ResponseWriter, r *http.Request, id I
 
 // DisconnectAgentIssuer marks the link closing and tells the issuer once that is committed.
 func (s *server) DisconnectAgentIssuer(w http.ResponseWriter, r *http.Request, id Id, _ DisconnectAgentIssuerParams) {
+	if !s.offered(w) {
+		return
+	}
 	owner, _ := ownerFrom(r.Context())
 	q := s.q(r)
 	agent, err := q.LockAgentForOwner(r.Context(), db.LockAgentForOwnerParams{ID: id, OwnerID: owner})
@@ -222,7 +238,7 @@ func (s *server) moveIssuerMoney(w http.ResponseWriter, r *http.Request, id uuid
 		return
 	}
 	q := s.q(r)
-	agent, ok := s.lockOpenAgent(w, r, q, id)
+	agent, ok := s.readOpenAgent(w, r, q, id)
 	if !ok {
 		return
 	}
@@ -248,7 +264,7 @@ func (s *server) ReplaceAgentIssuerCard(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	q := s.q(r)
-	agent, ok := s.lockOpenAgent(w, r, q, id)
+	agent, ok := s.readOpenAgent(w, r, q, id)
 	if !ok {
 		return
 	}

@@ -237,7 +237,7 @@ func cardGate(ctx context.Context, q *db.Queries, agent db.Agent, rules db.Rule,
 	if err != nil {
 		return nil, err
 	}
-	if link.Status != "active" {
+	if link.Status != links.StatusActive {
 		return &Decline{Reason: reasons.NoFundingSource, Rule: RuleFundingSource, Values: map[string]int64{"amount_micro": req.AmountMicro}}, nil
 	}
 	if !links.Synced(link, agent, rules) {

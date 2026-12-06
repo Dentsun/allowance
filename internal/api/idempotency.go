@@ -169,13 +169,14 @@ type commitHooks struct{ fns []func(context.Context) }
 type hooksKey struct{}
 
 // afterCommit runs fn once the request's transaction has committed, before the reply is sent, and never when the
-// request fails or rolls back. A request outside the idempotency transaction has nothing to wait for, so fn runs now.
+// request fails or rolls back. It panics outside the idempotency transaction: running fn there could put its effect
+// before the change it follows (ADR 0035).
 func afterCommit(ctx context.Context, fn func(context.Context)) {
-	if h, ok := ctx.Value(hooksKey{}).(*commitHooks); ok {
-		h.fns = append(h.fns, fn)
-		return
+	h, ok := ctx.Value(hooksKey{}).(*commitHooks)
+	if !ok {
+		panic("api: afterCommit called outside the idempotency transaction")
 	}
-	fn(ctx)
+	h.fns = append(h.fns, fn)
 }
 
 func (h *commitHooks) run(ctx context.Context) {

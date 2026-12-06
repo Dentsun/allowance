@@ -42,7 +42,7 @@ var ErrNotOffered = errors.New("links: the issuer is not offered")
 // openingLimitMicros is the smallest cap and daily limit the issuer accepts (1 cent). Onboarding sends it instead of
 // the agent's rules, so the body for one agent can never differ between a first attempt whose reply was lost and its
 // retry, whatever the owner changed in between; the real rules follow in SyncRules.
-const openingLimitMicros = 1
+const openingLimitMicros = 10_000
 
 // Service connects agents to issuers. Issuers maps an issuer name to its client.
 type Service struct {
@@ -125,7 +125,9 @@ func (s *Service) Onboard(ctx context.Context, q *db.Queries, agent db.Agent, ru
 	}
 	card := created.Card
 	if card == nil { // the reply was lost: the number is shown only once, so ask for a new card
-		c, err := sess.Issuer.ReplaceCard(callCtx, sess.Conn, created.ID)
+		replaceCtx, cancelReplace := context.WithTimeout(ctx, callTimeout)
+		defer cancelReplace()
+		c, err := sess.Issuer.ReplaceCard(replaceCtx, sess.Conn, created.ID)
 		if err != nil {
 			return db.AgentIssuerLink{}, "", err
 		}
@@ -151,8 +153,9 @@ func (s *Service) Onboard(ctx context.Context, q *db.Queries, agent db.Agent, ru
 	return link, created.Allocation, nil
 }
 
-// ReplaceCard asks the issuer for a new card and keeps its number sealed. It takes no key, because a repeat would
-// issue another card; the caller's idempotency key makes the request run once.
+// ReplaceCard asks the issuer for a new card and keeps its number sealed. It sends no key of the owner's: the issuer
+// answers a repeated key with the same card and no number, which would leave the gateway holding a card it cannot use
+// (ADR 0035). The caller's idempotency key makes the request run once here.
 func (s *Service) ReplaceCard(ctx context.Context, q *db.Queries, link db.AgentIssuerLink, row db.IssuerConnection) (db.AgentIssuerLink, error) {
 	sess, err := s.Dial(row)
 	if err != nil {

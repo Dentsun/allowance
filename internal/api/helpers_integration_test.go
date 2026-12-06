@@ -42,13 +42,15 @@ type env struct {
 }
 
 // spyIssuer counts the calls the gateway makes to the issuer. loseOnboardReply makes the next Onboard reach the issuer
-// and then fail with ErrUnavailable, as a timeout after the issuer acted does. onFreeze runs before each Freeze.
+// and then fail with ErrUnavailable, as a timeout after the issuer acted does. failNextSyncRules makes the next
+// SyncRules fail before it reaches the issuer. onFreeze runs before each Freeze.
 type spyIssuer struct {
 	issuer.Issuer
-	mu               sync.Mutex
-	calls            map[string]int
-	loseOnboardReply bool
-	onFreeze         func(frozen bool)
+	mu                sync.Mutex
+	calls             map[string]int
+	loseOnboardReply  bool
+	failNextSyncRules bool
+	onFreeze          func(frozen bool)
 }
 
 func (s *spyIssuer) saw(method string) {
@@ -89,6 +91,13 @@ func (s *spyIssuer) Return(ctx context.Context, c issuer.Connection, id string, 
 
 func (s *spyIssuer) SyncRules(ctx context.Context, c issuer.Connection, id string, r issuer.Rules) error {
 	s.saw("SyncRules")
+	s.mu.Lock()
+	fail := s.failNextSyncRules
+	s.failNextSyncRules = false
+	s.mu.Unlock()
+	if fail {
+		return issuer.ErrUnavailable
+	}
 	return s.Issuer.SyncRules(ctx, c, id, r)
 }
 

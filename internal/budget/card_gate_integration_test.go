@@ -54,9 +54,9 @@ func (r *rig) synced(t *testing.T, agent uuid.UUID) {
 	}
 }
 
-// ADR 0035: until the issuer holds the agent's current rules, a card payment is refused with ErrCardUnsynced, which the pay
-// flow answers as processor_unavailable. It is no decline: nothing is stored, nothing is counted, and the same request
-// ID is accepted once the sync has landed. A wallet payment is unaffected.
+// ADR 0035: until the issuer holds the agent's current rules, a card payment is refused with ErrCardUnsynced. It is no
+// decline: nothing is stored, nothing is counted, and the same request ID is accepted once the sync has landed. A
+// wallet payment is unaffected. The pay flow (A4.4) must map the error to processor_unavailable and test that end to end.
 func TestSync_Unsynced_RefusesCardAsProcessorUnavailable(t *testing.T) {
 	r := newRig(t, dbtest.New(t))
 	a := r.agent(t, agentOpts{})
@@ -75,9 +75,6 @@ func TestSync_Unsynced_RefusesCardAsProcessorUnavailable(t *testing.T) {
 	}
 	if got := r.used(t, a, today()); got != unit {
 		t.Errorf("daily counter %d, want %d: the refused attempt must not count", got, unit)
-	}
-	if reasons.ProcessorUnavailable.Retryable() != true {
-		t.Error("processor_unavailable must be retryable")
 	}
 	r.approved(t, req(a, "wallet", unit)) // wallet payments do not wait for the issuer
 

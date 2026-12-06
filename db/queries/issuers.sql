@@ -58,6 +58,11 @@ insert into agent_issuer_links (agent_id, connection_id) values ($1, $2) on conf
 -- name: GetAgentIssuerLink :one
 select * from agent_issuer_links where agent_id = $1;
 
+-- name: LockAgentIssuerLink :one
+-- Waits for the lock: a request that calls the issuer for this agent holds the link, so a disconnect cannot start
+-- closing it meanwhile, and the sync pass skips it.
+select * from agent_issuer_links where agent_id = $1 for update;
+
 -- name: LockAgentIssuerLinkForSync :one
 -- No row means there is no link or another pass holds it: that pass does the work.
 select * from agent_issuer_links where agent_id = $1 for update skip locked;
