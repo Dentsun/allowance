@@ -285,6 +285,111 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+  /v1/issuer-connections:
+    get:
+      operationId: listIssuerConnections
+      summary: List the owner's issuer connections
+      description: The connections that are not removed, by issuer name. A reply never holds the client secret.
+      responses:
+        '200':
+          description: The owner's connections.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/IssuerConnection'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /v1/issuer-connections/{issuer}:
+    parameters:
+      - $ref: '#/components/parameters/Issuer'
+    get:
+      operationId: getIssuerConnection
+      summary: Read one issuer connection
+      responses:
+        '200':
+          description: The connection.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IssuerConnection'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      operationId: putIssuerConnection
+      summary: Link an issuer account, or replace the pair of an existing link
+      description: >
+        The gateway checks the pair with the issuer first (a fresh token, its scope, the account behind it) and saves
+        it only if every step succeeds; the secret is stored sealed and is never returned. A broken connection is
+        restored by linking a new pair. Linking is refused while agents are connected through the connection to another
+        issuer account.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IssuerConnectionPut'
+      responses:
+        '200':
+          description: The connection after the check.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IssuerConnection'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: The Idempotency-Key was used for a different request (reason idempotency_conflict), or agents are connected to another account through this connection (reason connection_in_use).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          $ref: '#/components/responses/RequestTooLarge'
+        '422':
+          description: The issuer did not accept the pair (reason connection_rejected), the client lacks the agents scope (reason missing_scope), or its customer has not exactly one account (reason account_not_single). Nothing is saved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '502':
+          description: The issuer could not be reached or answered with an error (reason issuer_unavailable). Nothing is saved; repeat the request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+    delete:
+      operationId: deleteIssuerConnection
+      summary: Remove an issuer connection
+      description: Drops the sealed secret and marks the connection removed. Refused while any agent is still connected through it.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: The connection, now removed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IssuerConnection'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: The Idempotency-Key was used for a different request (reason idempotency_conflict), or agents are still connected (reason connection_in_use).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 components:
   securitySchemes:
     bearerAuth:
@@ -292,6 +397,13 @@ components:
       scheme: bearer
       bearerFormat: JWT
   parameters:
+    Issuer:
+      name: issuer
+      in: path
+      required: true
+      description: The issuer's name. Only drizzle exists; any other name is 404.
+      schema:
+        type: string
     Id:
       name: id
       in: path
@@ -477,6 +589,43 @@ components:
             key:
               type: string
               description: The agent key (alw_ plus 43 characters). Shown only in this reply.
+    IssuerConnection:
+      type: object
+      required: [issuer, base_url, client_id, account_id, status, created_at]
+      properties:
+        issuer:
+          type: string
+          example: drizzle
+        base_url:
+          type: string
+          description: The issuer URL the gateway was configured with when the pair was linked.
+        client_id:
+          type: string
+        account_id:
+          type: string
+          description: The owner's account at the issuer.
+        status:
+          type: string
+          enum: [active, broken, removed]
+          description: Broken means the issuer rejected the pair or the client lost its scope; link a new pair to restore it.
+        checked_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the pair last passed or failed a check.
+        created_at:
+          type: string
+          format: date-time
+    IssuerConnectionPut:
+      type: object
+      required: [client_id, client_secret]
+      properties:
+        client_id:
+          type: string
+          description: 1 to 255 visible ASCII characters.
+        client_secret:
+          type: string
+          description: 1 to 512 visible ASCII characters. Shown by the issuer once; the gateway never returns it.
     Purchase:
       type: object
       required: [id, agent_id, seller_host, rail, source, amount, currency, status, reason, rule, subject, values, payment_ref, detail, created_at, updated_at]
@@ -539,7 +688,8 @@ components:
           type: string
           description: >
             One of invalid_request, unauthorized, invalid_credentials, not_found, method_not_allowed,
-            email_taken, agent_closed, idempotency_conflict, request_too_large, internal_error.
+            email_taken, agent_closed, idempotency_conflict, request_too_large, connection_rejected, missing_scope,
+            account_not_single, connection_in_use, issuer_unavailable, internal_error.
         message:
           type: string
   responses:

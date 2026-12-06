@@ -11,6 +11,14 @@ import (
 	"time"
 )
 
+// Drizzle is the name of the Drizzle and Pour issuer in a route and in issuer_connections.issuer.
+const Drizzle = "drizzle"
+
+// Verifier is the part of Issuer that linking an owner needs: a connection check with a fresh token.
+type Verifier interface {
+	Verify(ctx context.Context, c Connection) (IssuerAccount, error)
+}
+
 // Issuer is optional per owner. Every method takes the owner's Connection and returns one of the package's
 // sentinel errors (wrapped or not) when the issuer says no.
 type Issuer interface {
@@ -66,6 +74,9 @@ var (
 	ErrInvalidState = errors.New("issuer: the agent's status does not allow this")
 	// ErrNotFound is an unknown agent, or one that belongs to another account.
 	ErrNotFound = errors.New("issuer: not found")
+	// ErrNoSingleAccount is a client whose customer has none or several accounts, so the gateway cannot tell which
+	// one is the owner's main balance.
+	ErrNoSingleAccount = errors.New("issuer: the client's customer must have exactly one account")
 	// ErrInvalidRequest is a request the issuer would refuse as malformed, such as a sub-cent amount.
 	ErrInvalidRequest = errors.New("issuer: invalid request")
 )

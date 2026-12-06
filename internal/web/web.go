@@ -1,4 +1,4 @@
-// Package web serves the sign-up, log-in and agents pages. The pages are a thin client of the owner REST
+// Package web serves the sign-up, log-in, agents and connections pages. The pages are a thin client of the owner REST
 // API, called in process: validation, owner scoping and idempotency live there once, and the page only turns a
 // form into a request and a reply into HTML. The session token the API issues is kept in an HTTP-only cookie.
 package web
@@ -53,6 +53,9 @@ func New(d Deps) http.Handler {
 	page("POST /logout", s.logout)
 	page("GET /agents", s.agents)
 	page("POST /agents", s.createAgent)
+	page("GET /connections", s.connections)
+	page("POST /connections", s.link)
+	page("POST /connections/delete", s.unlink)
 	assets, _ := fs.Sub(static, "static")
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(assets)))
 	return mux
@@ -264,6 +267,111 @@ func (s *server) createAgent(w http.ResponseWriter, r *http.Request) {
 		s.showAgents(w, r, token, agentsPage{Form: form, Error: "The agent was not created. " + serverTrouble})
 	default:
 		s.showAgents(w, r, token, agentsPage{Form: form, Error: "The agent was not created. Check that the name is 1 to 100 characters, the amounts look like 1.50 and each seller is a host name such as seller.example."})
+	}
+}
+
+// readConnections reads the owner's issuer connections; a 401 means the token stopped working.
+func (s *server) readConnections(r *http.Request, token string) ([]api.IssuerConnection, error) {
+	status, body := s.call(r, http.MethodGet, "/v1/issuer-connections", token, "", nil)
+	var list []api.IssuerConnection
+	switch {
+	case status == http.StatusUnauthorized:
+		return nil, errSession
+	case status != http.StatusOK || json.Unmarshal(body, &list) != nil:
+		return nil, errors.New("web: the connections could not be read")
+	}
+	return list, nil
+}
+
+func (s *server) connections(w http.ResponseWriter, r *http.Request) {
+	token, ok := s.session(w, r)
+	if !ok {
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+	s.showConnections(w, r, token, connectionsPage{})
+}
+
+// showConnections renders the page with p's message and typed client ID over a fresh read of the list. The secret
+// is not part of p, so no path puts it back in a page.
+func (s *server) showConnections(w http.ResponseWriter, r *http.Request, token string, p connectionsPage) {
+	list, err := s.readConnections(r, token)
+	if errors.Is(err, errSession) {
+		s.clearSession(w, r)
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+	if err != nil {
+		p.Error = serverTrouble
+	}
+	p.Connections, p.Idem = list, newKey()
+	render(w, r, connectionsView(p))
+}
+
+func (s *server) link(w http.ResponseWriter, r *http.Request) {
+	token, ok := s.session(w, r)
+	if !ok {
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+	clientID := strings.TrimSpace(r.PostFormValue("client_id"))
+	in := api.IssuerConnectionPut{ClientId: clientID, ClientSecret: strings.TrimSpace(r.PostFormValue("client_secret"))}
+	status, body := s.call(r, http.MethodPut, "/v1/issuer-connections/drizzle", token, formKey(r), in)
+	switch status {
+	case http.StatusOK:
+		s.showConnections(w, r, token, connectionsPage{Notice: "Drizzle is linked."})
+	case http.StatusUnauthorized:
+		s.clearSession(w, r)
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+	default:
+		s.showConnections(w, r, token, connectionsPage{ClientID: clientID, Error: linkError(status, reasonOf(body))})
+	}
+}
+
+func linkError(status int, reason string) string {
+	switch reason {
+	case "connection_rejected":
+		return "Drizzle did not accept this client ID and secret. Check both and paste them again."
+	case "missing_scope":
+		return "That API client does not have the agents scope. Create one with that scope in Drizzle."
+	case "account_not_single":
+		return "The API client's customer must have exactly one account at Drizzle."
+	case "connection_in_use":
+		return "Agents are still connected to the linked Drizzle account, so it cannot be changed to another."
+	case "issuer_unavailable":
+		return "Drizzle could not be reached. Try again in a moment."
+	case "not_found":
+		return "Drizzle is not set up on this gateway."
+	case "idempotency_conflict":
+		return "This form was already submitted. Reload the page and try again."
+	}
+	if status >= 500 {
+		return serverTrouble
+	}
+	return "Enter the client ID and the secret exactly as Drizzle showed them."
+}
+
+func (s *server) unlink(w http.ResponseWriter, r *http.Request) {
+	token, ok := s.session(w, r)
+	if !ok {
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+	status, body := s.call(r, http.MethodDelete, "/v1/issuer-connections/drizzle", token, formKey(r), nil)
+	switch {
+	case status == http.StatusOK:
+		s.showConnections(w, r, token, connectionsPage{Notice: "Disconnected."})
+	case status == http.StatusUnauthorized:
+		s.clearSession(w, r)
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+	case reasonOf(body) == "connection_in_use":
+		s.showConnections(w, r, token, connectionsPage{Error: "Agents are still connected through this link. Disconnect them first."})
+	case reasonOf(body) == "idempotency_conflict":
+		s.showConnections(w, r, token, connectionsPage{Error: "This form was already submitted. Reload the page and try again."})
+	case status >= 500:
+		s.showConnections(w, r, token, connectionsPage{Error: serverTrouble})
+	default:
+		s.showConnections(w, r, token, connectionsPage{Error: "That connection was not found."})
 	}
 }
 
