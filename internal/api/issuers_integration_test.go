@@ -288,7 +288,7 @@ func TestConnect_BadInput(t *testing.T) {
 	e := newEnv(t)
 	_, token := e.signUp("a@example.com")
 	long := strings.Repeat("x", 513)
-	for name, body := range map[string]string{
+	for name, body := range map[string]string{ //nolint:gosec // request bodies that must be refused, not credentials
 		"no secret":        `{"client_id":"c","client_secret":""}`,
 		"no id":            `{"client_secret":"s"}`,
 		"space in secret":  `{"client_id":"c","client_secret":"a b"}`,

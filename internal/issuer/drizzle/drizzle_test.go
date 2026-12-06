@@ -171,7 +171,7 @@ func TestVerify_FollowsNoRedirect(t *testing.T) {
 	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
 	defer target.Close()
 	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, target.URL+r.URL.Path, http.StatusTemporaryRedirect)
+		http.Redirect(w, r, target.URL+r.URL.Path, http.StatusTemporaryRedirect) //nolint:gosec // a test server redirecting to another test server
 	}))
 	defer redirector.Close()
 	conn := issuer.Connection{BaseURL: redirector.URL, ClientID: clientID, Secret: clientSecret}

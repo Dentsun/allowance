@@ -313,7 +313,7 @@ func TestPosts_RefuseACrossSiteOrigin(t *testing.T) {
 	for path, form := range map[string]url.Values{
 		"/agents":             {"name": {"x"}, "per_purchase": {"1"}, "daily": {"1"}},
 		"/connections":        {"client_id": {"c"}, "client_secret": {"s"}},
-		"/connections/delete": {"issuer": {"drizzle"}},
+		"/connections/delete": {"idem": {"k"}},
 		"/logout":             nil,
 		"/login":              {"email": {"o@example.com"}, "password": {password}},
 	} {
@@ -383,7 +383,7 @@ func TestConnections_NeedAnOwnerSession(t *testing.T) {
 			t.Errorf("%s %s: %d %q, want a redirect to /login", method, path, rec.Code, rec.Header().Get("Location"))
 		}
 	}
-	if rec := g.do(http.MethodPost, "/connections/delete", url.Values{"issuer": {"drizzle"}}, nil); rec.Code != http.StatusSeeOther {
+	if rec := g.do(http.MethodPost, "/connections/delete", url.Values{}, nil); rec.Code != http.StatusSeeOther {
 		t.Errorf("delete without a session: %d", rec.Code)
 	}
 }
@@ -448,14 +448,14 @@ func TestConnections_BrokenIsSaidPlainlyAndDisconnectWorks(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "card payments are declined") {
 		t.Errorf("a broken connection should say what it costs: %s", rec.Body)
 	}
-	rec = g.do(http.MethodPost, "/connections/delete", url.Values{"issuer": {"drizzle"}, "idem": {"del-key"}}, c)
+	rec = g.do(http.MethodPost, "/connections/delete", url.Values{"idem": {"del-key"}}, c)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Disconnected.") || !strings.Contains(rec.Body.String(), "No issuer is linked yet") {
 		t.Fatalf("%d: %s", rec.Code, rec.Body)
 	}
 	if got := g.api.keys[len(g.api.keys)-1]; got != "del-key" {
 		t.Errorf("the API got Idempotency-Key %q, want the form's hidden key", got)
 	}
-	rec = g.do(http.MethodPost, "/connections/delete", url.Values{"issuer": {"drizzle"}}, c)
+	rec = g.do(http.MethodPost, "/connections/delete", url.Values{}, c)
 	if !strings.Contains(rec.Body.String(), "was not found") {
 		t.Errorf("a second disconnect: %s", rec.Body)
 	}

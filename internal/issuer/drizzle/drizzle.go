@@ -180,11 +180,11 @@ func (c *Client) do(req *http.Request, out any) error {
 		return fmt.Errorf("%w: %s %s did not answer", issuer.ErrUnavailable, req.Method, req.URL.Path)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	switch {
-	case resp.StatusCode == http.StatusOK:
-	case resp.StatusCode == http.StatusUnauthorized:
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusUnauthorized:
 		return issuer.ErrBroken
-	case resp.StatusCode == http.StatusForbidden:
+	case http.StatusForbidden:
 		return issuer.ErrMissingScope
 	default:
 		return fmt.Errorf("%w: %s %s answered %d", issuer.ErrUnavailable, req.Method, req.URL.Path, resp.StatusCode)

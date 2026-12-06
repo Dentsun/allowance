@@ -10,7 +10,6 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"unicode"
 
@@ -318,10 +317,10 @@ func (s *server) link(w http.ResponseWriter, r *http.Request) {
 	clientID := strings.TrimSpace(r.PostFormValue("client_id"))
 	in := api.IssuerConnectionPut{ClientId: clientID, ClientSecret: strings.TrimSpace(r.PostFormValue("client_secret"))}
 	status, body := s.call(r, http.MethodPut, "/v1/issuer-connections/drizzle", token, formKey(r), in)
-	switch {
-	case status == http.StatusOK:
+	switch status {
+	case http.StatusOK:
 		s.showConnections(w, r, token, connectionsPage{Notice: "Drizzle is linked."})
-	case status == http.StatusUnauthorized:
+	case http.StatusUnauthorized:
 		s.clearSession(w, r)
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 	default:
@@ -356,7 +355,7 @@ func (s *server) unlink(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	}
-	status, body := s.call(r, http.MethodDelete, "/v1/issuer-connections/"+url.PathEscape(r.PostFormValue("issuer")), token, formKey(r), nil)
+	status, body := s.call(r, http.MethodDelete, "/v1/issuer-connections/drizzle", token, formKey(r), nil)
 	switch {
 	case status == http.StatusOK:
 		s.showConnections(w, r, token, connectionsPage{Notice: "Disconnected."})
