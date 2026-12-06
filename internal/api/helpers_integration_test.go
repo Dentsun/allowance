@@ -21,6 +21,7 @@ import (
 	"github.com/Dentsun/allowance/internal/dbtest"
 	"github.com/Dentsun/allowance/internal/issuer"
 	"github.com/Dentsun/allowance/internal/issuer/fake"
+	"github.com/Dentsun/allowance/internal/links"
 	"github.com/Dentsun/allowance/internal/owners"
 	"github.com/Dentsun/allowance/internal/wallet"
 )
@@ -35,6 +36,78 @@ type env struct {
 	// issuer is the fake the "drizzle" issuer talks to; verifier counts and can fail the checks the API makes.
 	issuer   *fake.Fake
 	verifier *countingVerifier
+	// spy wraps the fake for the agent calls and links is the service that uses it.
+	spy   *spyIssuer
+	links *links.Service
+}
+
+// spyIssuer counts the calls the gateway makes to the issuer. loseOnboardReply makes the next Onboard reach the issuer
+// and then fail with ErrUnavailable, as a timeout after the issuer acted does. onFreeze runs before each Freeze.
+type spyIssuer struct {
+	issuer.Issuer
+	mu               sync.Mutex
+	calls            map[string]int
+	loseOnboardReply bool
+	onFreeze         func(frozen bool)
+}
+
+func (s *spyIssuer) saw(method string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls[method]++
+}
+
+// n is how many times method was called.
+func (s *spyIssuer) n(method string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.calls[method]
+}
+
+func (s *spyIssuer) Onboard(ctx context.Context, c issuer.Connection, a issuer.AgentSpec) (issuer.IssuerAgent, error) {
+	s.saw("Onboard")
+	out, err := s.Issuer.Onboard(ctx, c, a)
+	s.mu.Lock()
+	lose := s.loseOnboardReply
+	s.loseOnboardReply = false
+	s.mu.Unlock()
+	if err == nil && lose {
+		return issuer.IssuerAgent{}, issuer.ErrUnavailable
+	}
+	return out, err
+}
+
+func (s *spyIssuer) Allocate(ctx context.Context, c issuer.Connection, id string, micros int64, key string) error {
+	s.saw("Allocate")
+	return s.Issuer.Allocate(ctx, c, id, micros, key)
+}
+
+func (s *spyIssuer) Return(ctx context.Context, c issuer.Connection, id string, micros int64, key string) error {
+	s.saw("Return")
+	return s.Issuer.Return(ctx, c, id, micros, key)
+}
+
+func (s *spyIssuer) SyncRules(ctx context.Context, c issuer.Connection, id string, r issuer.Rules) error {
+	s.saw("SyncRules")
+	return s.Issuer.SyncRules(ctx, c, id, r)
+}
+
+func (s *spyIssuer) Freeze(ctx context.Context, c issuer.Connection, id string, frozen bool) error {
+	s.saw("Freeze")
+	if s.onFreeze != nil {
+		s.onFreeze(frozen)
+	}
+	return s.Issuer.Freeze(ctx, c, id, frozen)
+}
+
+func (s *spyIssuer) ReplaceCard(ctx context.Context, c issuer.Connection, id string) (issuer.Card, error) {
+	s.saw("ReplaceCard")
+	return s.Issuer.ReplaceCard(ctx, c, id)
+}
+
+func (s *spyIssuer) Offboard(ctx context.Context, c issuer.Connection, id string) error {
+	s.saw("Offboard")
+	return s.Issuer.Offboard(ctx, c, id)
 }
 
 // countingVerifier counts the outside calls a link makes. failWith, when set, replaces the issuer's answer.
@@ -58,7 +131,12 @@ func newEnv(t *testing.T) *env { return newEnvOn(t, dbtest.New(t)) }
 // idempotency transaction then deadlocks and the test fails instead of passing by luck.
 func newLimitedEnv(t *testing.T) *env { return newEnvOn(t, dbtest.NewLimited(t, 2)) }
 
-func newEnvOn(t *testing.T, pool *pgxpool.Pool) *env {
+func newEnvOn(t *testing.T, pool *pgxpool.Pool) *env { return newEnvWith(t, pool, true) }
+
+// newEnvWithoutAgentIssuer is an env whose gateway offers no issuer for connecting agents.
+func newEnvWithoutAgentIssuer(t *testing.T) *env { return newEnvWith(t, dbtest.New(t), false) }
+
+func newEnvWith(t *testing.T, pool *pgxpool.Pool, agentIssuer bool) *env {
 	t.Helper()
 	clk := clock.NewFake(t0)
 	tokens, err := owners.NewTokens(testKey, clk)
@@ -72,13 +150,24 @@ func newEnvOn(t *testing.T, pool *pgxpool.Pool) *env {
 	wallets := newWalletKeystore(t)
 	f := fake.New(clk)
 	v := &countingVerifier{Verifier: f}
+	spy := &spyIssuer{Issuer: f, calls: map[string]int{}}
+	cards, err := wallet.NewKeystore(testKey, "issuer cards")
+	if err != nil {
+		t.Fatal(err)
+	}
+	issuerSecrets := newIssuerKeystore(t)
+	offered := map[string]issuer.Issuer{}
+	if agentIssuer {
+		offered[issuer.Drizzle] = spy
+	}
+	l := links.New(pool, clk, offered, issuerSecrets, cards)
 	h := api.NewRouter(api.Deps{
 		Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: api.DeriveFingerprintKey(testKey),
 		Replies: replies, Wallets: wallets, Clock: clk,
 		Issuers:       map[string]api.IssuerTarget{issuer.Drizzle: {Verifier: v, BaseURL: "http://drizzle.test"}},
-		IssuerSecrets: newIssuerKeystore(t),
+		IssuerSecrets: issuerSecrets, Links: l,
 	})
-	return &env{t: t, pool: pool, h: h, clk: clk, issuer: f, verifier: v}
+	return &env{t: t, pool: pool, h: h, clk: clk, issuer: f, verifier: v, spy: spy, links: l}
 }
 
 // call sends one request; token and key are left off when empty.

@@ -136,7 +136,8 @@ func idempotency(pool *pgxpool.Pool, fpKey []byte, replies wallet.Keystore) func
 			}
 
 			c := &captured{header: http.Header{}}
-			next.ServeHTTP(c, r.WithContext(context.WithValue(ctx, txKey, tx)))
+			hooks := &commitHooks{}
+			next.ServeHTTP(c, r.WithContext(context.WithValue(context.WithValue(ctx, txKey, tx), hooksKey{}, hooks)))
 			c.WriteHeader(http.StatusOK)
 			if c.status < 200 || c.status > 299 {
 				_ = tx.Rollback(rolledBack)
@@ -156,8 +157,30 @@ func idempotency(pool *pgxpool.Pool, fpKey []byte, replies wallet.Keystore) func
 				writeInternal(w, r, "idempotency: store reply and commit", err)
 				return
 			}
+			hooks.run(rolledBack)
 			c.flush(w)
 		})
+	}
+}
+
+// commitHooks are what a handler wants done once its change is committed and visible to everyone.
+type commitHooks struct{ fns []func(context.Context) }
+
+type hooksKey struct{}
+
+// afterCommit runs fn once the request's transaction has committed, before the reply is sent, and never when the
+// request fails or rolls back. A request outside the idempotency transaction has nothing to wait for, so fn runs now.
+func afterCommit(ctx context.Context, fn func(context.Context)) {
+	if h, ok := ctx.Value(hooksKey{}).(*commitHooks); ok {
+		h.fns = append(h.fns, fn)
+		return
+	}
+	fn(ctx)
+}
+
+func (h *commitHooks) run(ctx context.Context) {
+	for _, fn := range h.fns {
+		fn(ctx)
 	}
 }
 

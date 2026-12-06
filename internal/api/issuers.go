@@ -103,6 +103,12 @@ func (s *server) PutIssuerConnection(w http.ResponseWriter, r *http.Request, nam
 		return
 	}
 	now := s.clock.Now()
+	// The lock comes first so the upsert's count of connected agents includes one that an onboarding just committed.
+	err = s.q(r).LockIssuerConnection(r.Context(), db.LockIssuerConnectionParams{OwnerID: owner, Issuer: name})
+	if err != nil {
+		writeInternal(w, r, "link issuer: lock", err)
+		return
+	}
 	row, err := s.q(r).UpsertIssuerConnection(r.Context(), db.UpsertIssuerConnectionParams{
 		OwnerID: owner, Issuer: name, BaseUrl: target.BaseURL, ClientID: in.ClientId, SecretEnc: sealed,
 		IssuerAccountID: account.ID, CheckedAt: &now,
@@ -127,7 +133,7 @@ func writeVerifyError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, issuer.ErrNoSingleAccount):
 		writeError(w, http.StatusUnprocessableEntity, reasonAccountNotSingle)
 	default:
-		slog.WarnContext(r.Context(), "link issuer: the issuer did not answer", "error", err)
+		slog.WarnContext(r.Context(), "issuer call: the issuer did not answer", "error", err)
 		writeError(w, http.StatusBadGateway, reasonIssuerUnavailable)
 	}
 }
@@ -136,6 +142,11 @@ func writeVerifyError(w http.ResponseWriter, r *http.Request, err error) {
 func (s *server) DeleteIssuerConnection(w http.ResponseWriter, r *http.Request, name Issuer, _ DeleteIssuerConnectionParams) {
 	owner, _ := ownerFrom(r.Context())
 	q := s.q(r)
+	// The lock comes first so the count of connected agents includes one that an onboarding just committed.
+	if err := q.LockIssuerConnection(r.Context(), db.LockIssuerConnectionParams{OwnerID: owner, Issuer: name}); err != nil {
+		writeInternal(w, r, "remove issuer connection: lock", err)
+		return
+	}
 	row, err := q.RemoveIssuerConnection(r.Context(), db.RemoveIssuerConnectionParams{OwnerID: owner, Issuer: name})
 	if errors.Is(err, pgx.ErrNoRows) {
 		// Nothing was removed: either there is no live connection, or agents still use it.
