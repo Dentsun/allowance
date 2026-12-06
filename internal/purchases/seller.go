@@ -37,8 +37,8 @@ type sellerReply struct {
 	body   []byte
 }
 
-// call sends the agent's request to the seller, with the payment header when there is one, and reads at most 1 MiB
-// of the reply. The timeout covers the whole exchange, body included.
+// call sends a request to a seller, with the request's headers and the payment header when there is one, and reads at
+// most 1 MiB of the reply. The timeout covers the whole exchange, body included.
 func (s *Service) call(ctx context.Context, r request, paymentHeader string, timeout time.Duration) (sellerReply, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -52,6 +52,9 @@ func (s *Service) call(ctx context.Context, r request, paymentHeader string, tim
 	}
 	if r.body != "" {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	for k, v := range r.header {
+		req.Header[k] = v
 	}
 	if paymentHeader != "" {
 		req.Header.Set(x402.HeaderSignature, paymentHeader)

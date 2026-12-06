@@ -1,7 +1,8 @@
-// Package purchases runs the x402 payment flow for an agent and settles the purchases it leaves behind: Pay
-// asks the seller, reserves, signs and pays, and the Reconciler finishes any purchase a crash or a timeout left
-// open. Every outside effect is written down before it happens, and every status change is a compare-and-set,
-// so one request ID pays at most once.
+// Package purchases runs an agent's payments and settles the purchases they leave behind: Pay asks an x402 seller,
+// reserves, signs and pays from the wallet; Checkout reads a shop's checkout session, reserves, swaps the agent's card
+// for a one-time token and completes the session; and the Reconciler finishes any purchase a crash or a timeout left
+// open. Every outside effect is written down before the next one happens, and every status change is a
+// compare-and-set, so one request ID (or one checkout attempt) pays at most once.
 package purchases
 
 import (
@@ -53,12 +54,21 @@ type Chain interface {
 	Invalidate(address string)
 }
 
-// Settings are the gateway-wide choices the flow needs: the one chain and token it pays on, and the seller
-// hosts that may be called over plain http.
+// Settings are the gateway-wide choices the flows need: the one chain and token the wallet pays on, the seller hosts
+// that may be called over plain http, the payment providers a card may be sent to, and where card numbers are opened.
 type Settings struct {
 	ChainID   int64
 	Token     common.Address
 	HTTPHosts []string
+	// PaymentProviders maps a shop's provider name to the provider's base URL. A card goes nowhere else (P5).
+	PaymentProviders map[string]string
+	// Cards opens an agent's card number. Nil means no card is offered, and every checkout has no funding source.
+	Cards CardOpener
+}
+
+// CardOpener opens the card number sealed on an agent's issuer link; *links.Service is the real one.
+type CardOpener interface {
+	OpenCard(link db.AgentIssuerLink) (string, error)
 }
 
 // Service runs pay requests.
@@ -71,6 +81,8 @@ type Service struct {
 	network   string
 	asset     string
 	httpHosts []string
+	providers map[string]string
+	cards     CardOpener
 	client    *http.Client
 
 	// PollEvery is how often a waiting call looks again: for the chain to answer, or for another call's purchase.
@@ -84,6 +96,7 @@ func NewService(pool *pgxpool.Pool, clk clock.Clock, b *budget.Service, chain Ch
 	return &Service{
 		pool: pool, clock: clk, budget: b, chain: chain, sealer: sealer,
 		network: x402.Network(cfg.ChainID), asset: cfg.Token.Hex(), httpHosts: cfg.HTTPHosts, client: newSellerClient(),
+		providers: cfg.PaymentProviders, cards: cfg.Cards,
 		PollEvery: defaultPollEvery, AwaitFor: defaultAwaitFor,
 	}
 }
@@ -96,38 +109,49 @@ type Input struct {
 	Body      string
 }
 
-// request is an Input that passed validation.
+// request is an Input that passed validation, or one call the gateway makes to a seller.
 type request struct {
 	id, url, host, method, body string
 	origin                      string // scheme and host with port, where the seller's descriptor is read
 	descKey                     string // the host and effective port, which key the stored descriptor
+	header                      http.Header
 }
 
 func (s *Service) validate(in Input) (request, error) {
-	r := request{id: in.RequestID, url: in.URL, method: in.Method, body: in.Body}
+	r, _, err := s.sellerURL(in.URL)
+	if err != nil {
+		return request{}, err
+	}
+	r.id, r.method, r.body = in.RequestID, in.Method, in.Body
 	if r.method == "" {
 		r.method = http.MethodGet
 	}
-	u, err := url.Parse(in.URL)
-	if err != nil || len(in.URL) > maxURLBytes || u.User != nil {
-		return request{}, ErrInvalidInput
-	}
-	host, err := agents.NormalizeHost(u.Hostname())
-	plainHTTPOK := u.Scheme == "http" && slices.Contains(s.httpHosts, host)
-	if err != nil || (u.Scheme != "https" && !plainHTTPOK) {
-		return request{}, ErrInvalidInput
-	}
-	r.host, r.origin = host, u.Scheme+"://"+u.Host
-	port := u.Port()
-	if port == "" {
-		port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
-	}
-	r.descKey = net.JoinHostPort(host, port)
 	if !slices.Contains([]string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete}, r.method) ||
 		len(in.Body) > maxBodyBytes || !validRequestID(in.RequestID) {
 		return request{}, ErrInvalidInput
 	}
 	return r, nil
+}
+
+// sellerURL checks a URL the agent gave for a seller: https with a host name and no user information, or plain http to
+// a configured seller host. It fills the request's URL, host, origin and descriptor key.
+func (s *Service) sellerURL(raw string) (request, *url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil || len(raw) > maxURLBytes || u.User != nil {
+		return request{}, nil, ErrInvalidInput
+	}
+	host, err := agents.NormalizeHost(u.Hostname())
+	plainHTTPOK := u.Scheme == "http" && slices.Contains(s.httpHosts, host)
+	if err != nil || (u.Scheme != "https" && !plainHTTPOK) {
+		return request{}, nil, ErrInvalidInput
+	}
+	r := request{url: raw, host: host, origin: u.Scheme + "://" + u.Host}
+	port := u.Port()
+	if port == "" {
+		port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
+	}
+	r.descKey = net.JoinHostPort(host, port)
+	return r, u, nil
 }
 
 // validRequestID accepts 1 to 255 printable ASCII characters, with no space.
@@ -286,25 +310,20 @@ func (s *Service) storePayment(ctx context.Context, id uuid.UUID, res x402.Resou
 	if err != nil {
 		return nil, "", err
 	}
-
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dbTimeout)
-	defer cancel()
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return nil, "", err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	n, err := db.New(tx).MarkPurchasePaying(ctx, db.MarkPurchasePayingParams{ID: id, SignedPayment: sealed, Raw: raw, UpdatedAt: s.clock.Now()})
-	if err != nil {
-		return nil, "", err
-	}
-	if n == 0 {
-		return nil, "", nil
-	}
-	if err := tx.Commit(ctx); err != nil {
+	if ok, err := s.markPaying(ctx, id, sealed, raw); !ok || err != nil {
 		return nil, "", err
 	}
 	return &rec, header, nil
+}
+
+// markPaying stores the sealed payment and its raw record and moves the purchase from reserved to paying, in one
+// statement. It reports false when the purchase was no longer reserved. It ignores the caller's cancellation: the
+// payment exists once it is signed, so it is written down whether or not anyone is still waiting.
+func (s *Service) markPaying(ctx context.Context, id uuid.UUID, sealed, raw []byte) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dbTimeout)
+	defer cancel()
+	n, err := db.New(s.pool).MarkPurchasePaying(ctx, db.MarkPurchasePayingParams{ID: id, SignedPayment: sealed, Raw: raw, UpdatedAt: s.clock.Now()})
+	return n == 1, err
 }
 
 // abandon declines a purchase that was reserved but cannot be paid, releasing its reservation in the same

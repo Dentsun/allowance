@@ -16,8 +16,9 @@ const (
 	reservedTimeout = 2 * time.Minute  // a reserved purchase this old will never be signed
 )
 
-// Reconciler settles the purchases that a crash, a timeout or a cancelled caller left open. It never sends a
-// payment: it only reads the chain and writes the outcome.
+// Reconciler settles the purchases that a crash, a timeout or a cancelled caller left open. It never sends a new
+// payment: for x402 it reads the chain, and for a card checkout it replays the complete call that was already sent,
+// with the same key and a token that has expired, so it can only find an authorization that already happened.
 type Reconciler struct{ s *Service }
 
 // NewReconciler returns a Reconciler for s.
@@ -39,7 +40,8 @@ func (r *Reconciler) Run(ctx context.Context) {
 	}
 }
 
-// Once settles every open x402 purchase that is due, up to 100. A purchase that fails is logged and the rest go on.
+// Once settles every open purchase that is due, x402 and checkout alike, up to 100. A purchase that fails is logged
+// and the rest go on.
 func (r *Reconciler) Once(ctx context.Context) error {
 	s := r.s
 	rows, err := db.New(s.pool).ListDuePurchases(ctx, s.clock.Now().Add(-reconcileAfter))
@@ -65,6 +67,9 @@ func (r *Reconciler) settleOne(ctx context.Context, p db.GetPurchaseRow) error {
 		}
 		return s.transition(ctx, p.ID, transition{from: "reserved", to: "expired", reason: string(reasons.PaymentExpired)})
 	}
+	if p.Rail == "checkout" {
+		return r.settleCheckout(ctx, p)
+	}
 	pay := parseRaw(p.Raw).Payment
 	if pay == nil {
 		return errors.New("a paying purchase has no readable payment record") // Once logs it with the purchase ID
@@ -73,5 +78,34 @@ func (r *Reconciler) settleOne(ctx context.Context, p db.GetPurchaseRow) error {
 		return nil
 	}
 	_, err := s.settle(ctx, p.ID, *pay, nil, false)
+	return err
+}
+
+// settleCheckout replays complete for a paying card checkout once its token has been expired for a minute, and settles
+// by the answer as after the caller's retry (ADR 0036). Several purchases may target one session, and a session read
+// carries no order, so only the shop's answer to this purchase's own key decides.
+func (r *Reconciler) settleCheckout(ctx context.Context, p db.GetPurchaseRow) error {
+	s := r.s
+	rec := parseRaw(p.Raw).Checkout
+	if rec == nil {
+		return errors.New("a paying checkout purchase has no readable checkout record") // Once logs it with the purchase ID
+	}
+	if s.clock.Now().Before(rec.TokenExpiresAt.Add(checkoutSettleSlack)) {
+		return nil
+	}
+	sealed, err := db.New(s.pool).GetPurchaseSignedPayment(ctx, p.ID)
+	if err != nil {
+		return err
+	}
+	token, err := s.sealer.Open(sealed, []byte("purchases:"+p.ID.String()))
+	if err != nil {
+		return err
+	}
+	reply, callErr := s.complete(ctx, *rec, p.ID, string(token))
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	// A code 14 this late is never a card still opening: the token came after onboarding and has been dead a minute.
+	_, err = s.settleCheckout(ctx, p.ID, *rec, classifyComplete(reply, callErr, false), nil, "reconciler")
 	return err
 }

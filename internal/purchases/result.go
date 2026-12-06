@@ -94,6 +94,7 @@ type settlementDetail struct {
 type stored struct {
 	Decline        *budget.Decline   `json:"decline,omitempty"`
 	Payment        *payment          `json:"payment,omitempty"`
+	Checkout       *checkoutRecord   `json:"checkout,omitempty"`
 	SellerResponse *SellerResponse   `json:"seller_response,omitempty"`
 	Settlement     *settlementDetail `json:"settlement,omitempty"`
 }
