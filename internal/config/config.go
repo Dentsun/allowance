@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"strconv"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -26,10 +28,17 @@ type Config struct {
 	JWTKey []byte
 	// MasterKey seals wallet keys and stored idempotency replies: it is never printed, logged or put in an error.
 	MasterKey []byte
+	// ChainRPCURL may carry a provider API key: it is never printed, logged or put in an error.
+	ChainRPCURL string
+	ChainID     int64
+	// TokenAddress is the one token the gateway pays in.
+	TokenAddress common.Address
 }
 
 // Load reads ALLOWANCE_DATABASE_URL, ALLOWANCE_HTTP_HOST and ALLOWANCE_HTTP_PORT; empty or unset means the default.
 // ALLOWANCE_JWT_KEY and ALLOWANCE_MASTER_KEY have no default and must hold at least 32 bytes.
+// ALLOWANCE_CHAIN_RPC_URL (default the local Anvil) and ALLOWANCE_CHAIN_ID (default 31337) name the one chain,
+// and ALLOWANCE_TOKEN_ADDRESS, which has no default, the one token the gateway pays on.
 func Load() (Config, error) {
 	cfg := Config{
 		DatabaseURL: env("ALLOWANCE_DATABASE_URL", "postgres://allowance:allowance@localhost:5433/allowance?sslmode=disable"),
@@ -54,12 +63,25 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("config: ALLOWANCE_MASTER_KEY is required and must be at least %d bytes", minMasterKeyLen)
 	}
 	cfg.MasterKey = []byte(master)
+	cfg.ChainRPCURL = env("ALLOWANCE_CHAIN_RPC_URL", "http://localhost:8546")
+	// The parser's error repeats the URL, which may hold a provider key.
+	if u, err := url.Parse(cfg.ChainRPCURL); err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return Config{}, errors.New("config: ALLOWANCE_CHAIN_RPC_URL must be an http or https URL")
+	}
+	if cfg.ChainID, err = strconv.ParseInt(env("ALLOWANCE_CHAIN_ID", "31337"), 10, 64); err != nil || cfg.ChainID < 1 {
+		return Config{}, fmt.Errorf("config: ALLOWANCE_CHAIN_ID must be a positive number, got %q", os.Getenv("ALLOWANCE_CHAIN_ID"))
+	}
+	token := os.Getenv("ALLOWANCE_TOKEN_ADDRESS")
+	if !common.IsHexAddress(token) || common.HexToAddress(token) == (common.Address{}) {
+		return Config{}, errors.New("config: ALLOWANCE_TOKEN_ADDRESS is required and must be a hex address")
+	}
+	cfg.TokenAddress = common.HexToAddress(token)
 	return cfg, nil
 }
 
 // String redacts the database URL so formatting a Config never leaks the password.
 func (c Config) String() string {
-	return fmt.Sprintf("config.Config{database_url=<redacted> jwt_key=<redacted> master_key=<redacted> http_port=%d}", c.HTTPPort)
+	return fmt.Sprintf("config.Config{database_url=<redacted> jwt_key=<redacted> master_key=<redacted> http_port=%d chain_rpc_url=<redacted> chain_id=%d token_address=%s}", c.HTTPPort, c.ChainID, c.TokenAddress)
 }
 
 // GoString makes %#v redact too.
@@ -67,7 +89,8 @@ func (c Config) GoString() string { return c.String() }
 
 // LogValue makes slog redact the URL instead of encoding the struct.
 func (c Config) LogValue() slog.Value {
-	return slog.GroupValue(slog.String("database_url", "<redacted>"), slog.String("jwt_key", "<redacted>"), slog.String("master_key", "<redacted>"), slog.Int("http_port", c.HTTPPort))
+	return slog.GroupValue(slog.String("database_url", "<redacted>"), slog.String("jwt_key", "<redacted>"), slog.String("master_key", "<redacted>"), slog.Int("http_port", c.HTTPPort),
+		slog.String("chain_rpc_url", "<redacted>"), slog.Int64("chain_id", c.ChainID), slog.String("token_address", c.TokenAddress.Hex()))
 }
 
 func env(key, def string) string {

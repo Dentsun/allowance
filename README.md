@@ -2,7 +2,7 @@
 
 A spending gateway for AI agents. An owner creates an agent, the agent gets its own USDC wallet, and the owner can connect a card issuer to give it a card as well. The agent pays through the gateway's MCP tools. The gateway enforces the owner's rules and keeps every key and card number away from the model.
 
-> Status: early. The design is written, the gateway migrates its own database, owners can sign up, log in and read or change their profile over a REST API, owners can create, change, freeze, rotate the key of and close agents (each with its own wallet key, stored encrypted), the rules and the check-and-reserve step that decides whether an agent may spend (not wired to any route yet), and the local chain has a mock USDC token. Payments are not built yet. Testnet only, no real cards or money.
+> Status: early. The design is written, the gateway migrates its own database, owners can sign up, log in and read or change their profile over a REST API, owners can create, change, freeze, rotate the key of and close agents (each with its own wallet key, stored encrypted), the rules and the check-and-reserve step that decides whether an agent may spend (not wired to any route yet), a wallet that reads its token balance and signs x402 payments (nothing calls it yet), a sample x402 seller, and a mock USDC token on the local chain. The pay tools are not built yet. Testnet only, no real cards or money.
 
 ## What it will do
 
@@ -17,7 +17,7 @@ You need Go 1.25.4, Docker, `make` and `bash`.
 
 ```bash
 make tools   # once: sqlc, goose, oapi-codegen and golangci-lint into ./bin
-make up      # Postgres, Anvil (with the mock USDC deployed) and the gateway, all waited on
+make up      # Postgres, Anvil (with the mock USDC deployed), the gateway and the sample seller, all waited on
 make down    # stop everything and delete the database volume
 ```
 
@@ -26,6 +26,7 @@ make down    # stop everything and delete the database volume
 | Gateway | `http://127.0.0.1:8081` (`/healthz`, `/readyz`); run outside Compose it binds `127.0.0.1` unless `ALLOWANCE_HTTP_HOST` says otherwise |
 | Postgres | `127.0.0.1:5433`, user, password and database `allowance` |
 | Anvil (local chain) | `http://127.0.0.1:8546` |
+| Sample x402 seller | `http://seller:8080/nft/{id}`, on the Compose network only (no host port); 1.50 USDC, see [`examples/seller`](examples/seller/main.go) |
 | Mock USDC (6 decimals, open mint, EIP-3009) | `0x5FbDB2315678afecb367f032d93F642f64180aa3` on Anvil, deployed by `make up`; see [`contracts/`](contracts/README.md) |
 
 Checks, all run locally before a pull request:
@@ -36,11 +37,11 @@ Checks, all run locally before a pull request:
 - `make test-int` (runs `make test-contracts`, then starts Postgres in a container)
 - `make test-e2e` (runs `make up` first; run `make down` afterwards)
 
-[`env.example`](env.example) lists the variables that override the ports, the gateway's bind address and the database URL, and the one required secret.
+[`env.example`](env.example) lists the variables that override the ports, the gateway's bind address, the database URL and the chain, and the secrets and token address the gateway requires.
 
 ## The gateway
 
-At start the gateway applies its database migrations and exits if it cannot reach or migrate the database. `ALLOWANCE_JWT_KEY` and `ALLOWANCE_MASTER_KEY` are required (at least 32 bytes each, no default in code; `make up` uses local-only values). The master key seals wallet private keys and stored request replies; lose it and the wallet keys are unreadable. The REST contract is [`internal/api/openapi.yaml`](internal/api/openapi.yaml); `make gen` regenerates the server code from it.
+At start the gateway applies its database migrations and exits if it cannot reach or migrate the database. `ALLOWANCE_JWT_KEY` and `ALLOWANCE_MASTER_KEY` are required (at least 32 bytes each, no default in code; `make up` uses local-only values). `ALLOWANCE_TOKEN_ADDRESS` (the one token it pays in) is required too, and `ALLOWANCE_CHAIN_RPC_URL` and `ALLOWANCE_CHAIN_ID` default to the local Anvil; the RPC URL may hold a provider key and is never logged. The master key seals wallet private keys and stored request replies; lose it and the wallet keys are unreadable. The REST contract is [`internal/api/openapi.yaml`](internal/api/openapi.yaml); `make gen` regenerates the server code from it.
 
 | Route | What it does |
 | --- | --- |

@@ -18,8 +18,14 @@ const jwtKey = "unit-test-jwt-key-0123456789abcdef"
 // A fake master key of the minimum length.
 const masterKey = "unit-test-master-key-0123456789abc"
 
+// The local MockUSDC address, which is public. It is a constant, not a literal on a variable whose name holds "token".
+const mockUSDC = "0x5FbDB2315678afecb367f032d93F642f64180aa3"
+
 func setEnv(t *testing.T, databaseURL, httpPort string) {
 	t.Helper()
+	t.Setenv("ALLOWANCE_TOKEN_ADDRESS", mockUSDC)
+	t.Setenv("ALLOWANCE_CHAIN_RPC_URL", "")
+	t.Setenv("ALLOWANCE_CHAIN_ID", "")
 	t.Setenv("ALLOWANCE_DATABASE_URL", databaseURL)
 	t.Setenv("ALLOWANCE_HTTP_PORT", httpPort)
 	t.Setenv("ALLOWANCE_JWT_KEY", jwtKey)
@@ -217,5 +223,66 @@ func TestConfigNeverPrintsMasterKey(t *testing.T) {
 		if strings.Contains(out, masterKey) {
 			t.Errorf("%s leaks the master key: %s", name, out)
 		}
+	}
+}
+
+func TestLoadChainDefaultsAndOverrides(t *testing.T) {
+	setEnv(t, "", "")
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ChainRPCURL != "http://localhost:8546" || cfg.ChainID != 31337 || cfg.TokenAddress.Hex() != mockUSDC {
+		t.Errorf("chain = %q, %d, %s", cfg.ChainRPCURL, cfg.ChainID, cfg.TokenAddress)
+	}
+	t.Setenv("ALLOWANCE_CHAIN_RPC_URL", "http://anvil:8545")
+	t.Setenv("ALLOWANCE_CHAIN_ID", "84532")
+	t.Setenv("ALLOWANCE_TOKEN_ADDRESS", strings.ToLower(mockUSDC))
+	cfg, err = config.Load()
+	if err != nil || cfg.ChainRPCURL != "http://anvil:8545" || cfg.ChainID != 84532 || cfg.TokenAddress.Hex() != mockUSDC {
+		t.Fatalf("overrides: %+v, %v", cfg, err)
+	}
+}
+
+func TestLoadRejectsBadChainSettings(t *testing.T) {
+	for name, kv := range map[string][2]string{
+		"no token address":  {"ALLOWANCE_TOKEN_ADDRESS", ""},
+		"bad token address": {"ALLOWANCE_TOKEN_ADDRESS", "0x123"},
+		"zero token":        {"ALLOWANCE_TOKEN_ADDRESS", "0x0000000000000000000000000000000000000000"},
+		"bad chain ID":      {"ALLOWANCE_CHAIN_ID", "abc"},
+		"zero chain ID":     {"ALLOWANCE_CHAIN_ID", "0"},
+		"bad RPC URL":       {"ALLOWANCE_CHAIN_RPC_URL", "not a url"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setEnv(t, "", "")
+			t.Setenv(kv[0], kv[1])
+			if _, err := config.Load(); err == nil {
+				t.Fatalf("Load accepted %s=%q", kv[0], kv[1])
+			}
+		})
+	}
+}
+
+func TestConfigNeverPrintsChainRPCURL(t *testing.T) {
+	const provider = "rpc-provider-key-123"
+	setEnv(t, "", "")
+	t.Setenv("ALLOWANCE_CHAIN_RPC_URL", "https://rpc.example/v2/"+provider)
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	slog.New(slog.NewJSONHandler(&buf, nil)).Info("loaded", "config", cfg)
+	if out := cfg.String(); !strings.Contains(out, "chain_rpc_url=<redacted>") || !strings.Contains(out, "chain_id=31337") || !strings.Contains(out, mockUSDC) {
+		t.Errorf("String() = %s, want the redacted URL, chain ID and token", out)
+	}
+	for _, out := range []string{fmt.Sprintf("%v", cfg), fmt.Sprintf("%+v", &cfg), fmt.Sprintf("%#v", cfg), buf.String()} {
+		if strings.Contains(out, provider) {
+			t.Errorf("output leaks the RPC URL key: %s", out)
+		}
+	}
+	t.Setenv("ALLOWANCE_CHAIN_RPC_URL", "ftp://rpc.example/"+provider)
+	if _, err := config.Load(); err == nil || strings.Contains(err.Error(), provider) {
+		t.Errorf("a bad URL must be refused without echoing it: %v", err)
 	}
 }
