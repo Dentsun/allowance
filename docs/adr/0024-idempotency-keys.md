@@ -25,7 +25,7 @@ Picked by Claude on Denton's delegation, 2026-12-05.
 
 ## Consequences
 
-- Rows are kept with no sweep yet.
+- Rows are kept with no sweep yet. Stored replies are now swept after 24 hours (ADR 0026).
 - A stored reply is the reply body in plain bytes. The sign-up and profile replies hold no secret; a later route that returns a secret once must decide how its stored reply is protected. ADR 0014 settles it: every stored reply is now sealed.
 - Rotating the JWT key changes the fingerprint key, so a key used before the rotation conflicts instead of replaying.
 - A request that waits on a key held by a slow first request waits as long as that request runs.

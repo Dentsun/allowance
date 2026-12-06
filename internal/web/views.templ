@@ -1,0 +1,159 @@
+package web
+
+import (
+	"strings"
+	"time"
+
+	"github.com/Dentsun/allowance/internal/api"
+)
+
+// formPage is a sign-up or log-in form. Idem is the Idempotency-Key a sign-up submit carries.
+type formPage struct {
+	Idem  string
+	Email string
+	Error string
+}
+
+// agentsPage is the agents list with the create form. Created is set once, in the reply to the create that made it.
+type agentsPage struct {
+	Idem    string
+	Agents  []api.Agent
+	Created *api.AgentWithKey
+	Error   string
+	Form    createForm
+}
+
+type createForm struct {
+	Name, PerPurchase, Daily, Sellers string
+	AnySeller                         bool
+}
+
+templ layout(title string, signedIn bool) {
+	<!DOCTYPE html>
+	<html lang="en">
+		<head>
+			<meta charset="utf-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			<meta name="htmx-config" content='{"includeIndicatorStyles":false,"allowEval":false,"allowScriptTags":false,"historyCacheSize":0}'/>
+			<title>{ title } - Allowance</title>
+			<link rel="stylesheet" href="/static/style.css"/>
+			<script src="/static/htmx.min.js"></script>
+		</head>
+		<body hx-boost="true">
+			<header>
+				<a class="brand" href="/">Allowance</a>
+				if signedIn {
+					<a href="/agents">Agents</a>
+					<form method="post" action="/logout"><button type="submit">Log out</button></form>
+				} else {
+					<a href="/login">Log in</a>
+					<a href="/signup">Sign up</a>
+				}
+			</header>
+			<main>
+				{ children... }
+			</main>
+		</body>
+	</html>
+}
+
+templ signupPage(p formPage) {
+	@layout("Sign up", false) {
+		<h1>Sign up</h1>
+		<form class="card" method="post" action="/signup">
+			if p.Error != "" {
+				<p class="error" role="alert">{ p.Error }</p>
+			}
+			<input type="hidden" name="idem" value={ p.Idem }/>
+			<label for="email">Email</label>
+			<input id="email" type="email" name="email" value={ p.Email } autocomplete="username" required/>
+			<label for="password">Password</label>
+			<input id="password" type="password" name="password" autocomplete="new-password" minlength="8" required/>
+			<p class="hint">At least 8 characters.</p>
+			<button class="primary" type="submit">Create account</button>
+		</form>
+	}
+}
+
+templ loginPage(p formPage) {
+	@layout("Log in", false) {
+		<h1>Log in</h1>
+		<form class="card" method="post" action="/login">
+			if p.Error != "" {
+				<p class="error" role="alert">{ p.Error }</p>
+			}
+			<label for="email">Email</label>
+			<input id="email" type="email" name="email" value={ p.Email } autocomplete="username" required/>
+			<label for="password">Password</label>
+			<input id="password" type="password" name="password" autocomplete="current-password" required/>
+			<button class="primary" type="submit">Log in</button>
+		</form>
+	}
+}
+
+templ agentsView(p agentsPage) {
+	@layout("Agents", true) {
+		<h1>Agents</h1>
+		if p.Created != nil {
+			<section class="card once" hx-history="false" aria-live="polite">
+				<h2>{ p.Created.Name } is ready</h2>
+				<p>Copy the agent key now. It is shown only here and cannot be read again; rotate it to get a new one.</p>
+				<p>Agent key: <code>{ p.Created.Key }</code></p>
+				<p>Wallet address: <code>{ p.Created.WalletAddress }</code></p>
+			</section>
+		}
+		if len(p.Agents) == 0 {
+			<p>No agents yet.</p>
+		} else {
+			<table>
+				<thead>
+					<tr><th>Name</th><th>Status</th><th>Wallet</th><th>Key</th><th>Rules</th></tr>
+				</thead>
+				<tbody>
+					for _, a := range p.Agents {
+						<tr>
+							<td>{ a.Name }</td>
+							<td>{ string(a.Status) }</td>
+							<td><code>{ a.WalletAddress }</code></td>
+							<td><code>{ a.KeyPrefix }…</code></td>
+							<td>{ rulesSummary(a) }</td>
+						</tr>
+					}
+				</tbody>
+			</table>
+		}
+		<h2>Create an agent</h2>
+		<form class="card" method="post" action="/agents">
+			if p.Error != "" {
+				<p class="error" role="alert">{ p.Error }</p>
+			}
+			<input type="hidden" name="idem" value={ p.Idem }/>
+			<label for="name">Name</label>
+			<input id="name" type="text" name="name" value={ p.Form.Name } maxlength="100" required/>
+			<label for="per_purchase">Cap per purchase (USDC)</label>
+			<input id="per_purchase" type="text" name="per_purchase" value={ p.Form.PerPurchase } inputmode="decimal" placeholder="1.50" required/>
+			<label for="daily">Daily limit (USDC)</label>
+			<input id="daily" type="text" name="daily" value={ p.Form.Daily } inputmode="decimal" placeholder="10.00" required/>
+			<label for="sellers">Allowed sellers</label>
+			<input id="sellers" type="text" name="sellers" value={ p.Form.Sellers } placeholder="seller.example, other.example"/>
+			<p class="hint">Host names, separated by commas, without a port.</p>
+			<label><input type="checkbox" name="any_seller" checked?={ p.Form.AnySeller }/> Allow any seller</label>
+			<button class="primary" type="submit">Create agent</button>
+		</form>
+	}
+}
+
+func rulesSummary(a api.Agent) string {
+	sellers := "any seller"
+	if !a.Rules.AnySeller {
+		sellers = strings.Join(a.Rules.AllowedSellers, ", ")
+		if sellers == "" {
+			sellers = "no sellers"
+		}
+	}
+	s := a.Rules.PerPurchase + " per purchase, " + a.Rules.Daily + " a day, " + sellers
+	if a.ExpiresAt != nil {
+		s += ", expires " + a.ExpiresAt.UTC().Format(time.RFC3339)
+	}
+	return s
+}

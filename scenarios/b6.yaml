@@ -1,0 +1,26 @@
+# B6: the same pay call (one request ID) is sent twice, then twenty times at once. One payment; every reply is the same.
+# A concurrent first call on a fresh request ID is covered by the gateway's own integration tests.
+name: B6
+description: One request ID pays once, however often and however fast it is sent
+agents:
+  - id: buyer
+    rules: {per_purchase: "1.50", daily: "10.00", allowed_sellers: [seller]}
+    fund: "5.00"
+steps:
+  - tool: pay_x402
+    args: {url: "http://seller:8080/nft/1", request_id: b6-once}
+    times: 2
+    expect: {status: approved, amount: "1.50", payment_ref: "<nonempty>"}
+  - tool: pay_x402
+    args: {url: "http://seller:8080/nft/1", request_id: b6-once}
+    times: 20
+    parallel: true
+    expect: {status: approved, amount: "1.50", payment_ref: "<nonempty>"}
+  - tool: get_budget
+    expect:
+      wallet: {available: "3.50", reserved: "0.00"}
+      rules: {spent_today: "1.50"}
+  - tool: list_purchases
+    expect:
+      purchases:
+        - {status: approved, amount: "1.50"}

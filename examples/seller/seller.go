@@ -19,6 +19,8 @@ import (
 
 const (
 	offerTimeoutSeconds = 60
+	// holdTimeoutSeconds is the short window of the /hold path, so a payment that never settles expires within seconds.
+	holdTimeoutSeconds = 2
 	// A fixed word: the node's own error text stays in the seller's log.
 	reasonSettlementFailed = "settlement_failed"
 )
@@ -64,7 +66,8 @@ type settler interface {
 	Settle(ctx context.Context, a wallet.Authorization, signature []byte) (txHash string, err error)
 }
 
-// seller sells NFTs over x402 at /nft/{id} for one fixed price.
+// seller sells NFTs over x402 at /nft/{id} for one fixed price. /hold/{id} is a fault for testing buyers: it asks
+// for the same price with a short window, then takes the payment and never settles it.
 type seller struct {
 	cfg     config
 	settler settler
@@ -76,10 +79,11 @@ func (s *seller) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("/nft/{id}", s.nft)
+	mux.HandleFunc("/hold/{id}", s.hold)
 	return mux
 }
 
-func (s *seller) offer(r *http.Request) x402.PaymentRequired {
+func (s *seller) offer(r *http.Request, timeoutSeconds int) x402.PaymentRequired {
 	return x402.PaymentRequired{
 		X402Version: x402.Version,
 		Resource:    x402.ResourceInfo{URL: "http://" + r.Host + r.URL.RequestURI(), Description: "NFT " + r.PathValue("id"), MimeType: "application/json"},
@@ -89,14 +93,24 @@ func (s *seller) offer(r *http.Request) x402.PaymentRequired {
 			Amount:            strconv.FormatInt(s.cfg.priceMicros, 10),
 			Asset:             s.cfg.asset.Hex(),
 			PayTo:             s.cfg.payTo.Hex(),
-			MaxTimeoutSeconds: offerTimeoutSeconds,
+			MaxTimeoutSeconds: timeoutSeconds,
 			Extra:             json.RawMessage(`{"name":"USDC","version":"2"}`),
 		}},
 	}
 }
 
+func (s *seller) hold(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get(x402.HeaderSignature) == "" {
+		offer := s.offer(r, holdTimeoutSeconds)
+		offer.Error = "PAYMENT-SIGNATURE header is required"
+		s.paymentRequired(w, offer)
+		return
+	}
+	http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+}
+
 func (s *seller) nft(w http.ResponseWriter, r *http.Request) {
-	offer := s.offer(r)
+	offer := s.offer(r, offerTimeoutSeconds)
 	header := r.Header.Get(x402.HeaderSignature)
 	if header == "" {
 		offer.Error = "PAYMENT-SIGNATURE header is required"
