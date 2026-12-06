@@ -8,6 +8,7 @@ These rules apply to every change, by a person or an agent.
 4. One build task per pull request. A task is done when `make lint`, `make test`, `make test-int` and `make test-e2e` pass locally and the component README is current. CI runs only on release pull requests into `main` (ADR 0006), so the local run is the check.
 5. Every new mutating endpoint and every pay tool ships with a duplicate-request test and a concurrent-request test.
 6. No new dependency or container without an ADR in `docs/adr/`.
+7. Before writing a helper, test harness or fake, search the repo for one. A second copy goes into a shared package with the differences as parameters; never copy another package's helper.
 
 ## Safety properties
 
