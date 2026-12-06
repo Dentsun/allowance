@@ -19,14 +19,15 @@ select * from issuer_connections where owner_id = $1 and issuer = $2 and status 
 -- name: ListIssuerConnections :many
 select * from issuer_connections where owner_id = $1 and status <> 'removed' order by issuer collate "C";
 
--- name: RemoveIssuerConnection :execrows
+-- name: RemoveIssuerConnection :one
 -- The row stays, because agent_issuer_links points at it, but the sealed secret is dropped. Nothing happens while an
 -- agent is still connected through it.
 update issuer_connections c set status = 'removed', secret_enc = ''::bytea
 where c.owner_id = $1 and c.issuer = $2 and c.status <> 'removed'
   and not exists (
     select 1 from agent_issuer_links l where l.connection_id = c.id and l.status <> 'closed'
-  );
+  )
+returning *;
 
 -- name: ListActiveIssuerConnections :many
 select * from issuer_connections where status = 'active' order by checked_at nulls first, id;

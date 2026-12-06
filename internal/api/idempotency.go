@@ -40,8 +40,11 @@ func fingerprint(key []byte, r *http.Request, body []byte) []byte {
 // replyAAD binds a sealed reply to its row, so a reply copied under another key or owner does not open.
 func replyAAD(owner uuid.UUID, key string) []byte { return []byte(owner.String() + "\n" + key) }
 
-func validIdempotencyKey(k string) bool {
-	if len(k) < 1 || len(k) > 255 {
+func validIdempotencyKey(k string) bool { return visibleASCII(k, 255) }
+
+// visibleASCII reports whether s is 1 to limit characters, all in 0x21 to 0x7E.
+func visibleASCII(k string, limit int) bool {
+	if len(k) < 1 || len(k) > limit {
 		return false
 	}
 	for i := 0; i < len(k); i++ {

@@ -141,12 +141,13 @@ func (q *Queries) MarkIssuerConnectionChecked(ctx context.Context, arg MarkIssue
 	return err
 }
 
-const removeIssuerConnection = `-- name: RemoveIssuerConnection :execrows
+const removeIssuerConnection = `-- name: RemoveIssuerConnection :one
 update issuer_connections c set status = 'removed', secret_enc = ''::bytea
 where c.owner_id = $1 and c.issuer = $2 and c.status <> 'removed'
   and not exists (
     select 1 from agent_issuer_links l where l.connection_id = c.id and l.status <> 'closed'
   )
+returning id, owner_id, issuer, base_url, client_id, secret_enc, issuer_account_id, status, checked_at, created_at
 `
 
 type RemoveIssuerConnectionParams struct {
@@ -156,12 +157,22 @@ type RemoveIssuerConnectionParams struct {
 
 // The row stays, because agent_issuer_links points at it, but the sealed secret is dropped. Nothing happens while an
 // agent is still connected through it.
-func (q *Queries) RemoveIssuerConnection(ctx context.Context, arg RemoveIssuerConnectionParams) (int64, error) {
-	result, err := q.db.Exec(ctx, removeIssuerConnection, arg.OwnerID, arg.Issuer)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+func (q *Queries) RemoveIssuerConnection(ctx context.Context, arg RemoveIssuerConnectionParams) (IssuerConnection, error) {
+	row := q.db.QueryRow(ctx, removeIssuerConnection, arg.OwnerID, arg.Issuer)
+	var i IssuerConnection
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.Issuer,
+		&i.BaseUrl,
+		&i.ClientID,
+		&i.SecretEnc,
+		&i.IssuerAccountID,
+		&i.Status,
+		&i.CheckedAt,
+		&i.CreatedAt,
+	)
+	return i, err
 }
 
 const upsertIssuerConnection = `-- name: UpsertIssuerConnection :one

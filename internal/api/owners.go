@@ -25,6 +25,9 @@ type server struct {
 	tokens  *owners.Tokens
 	wallets wallet.Keystore
 	clock   clock.Clock
+	// issuers are the issuers on offer by name; issuerSecrets seals the client secret of a connection.
+	issuers       map[string]IssuerTarget
+	issuerSecrets wallet.Keystore
 }
 
 func (s *server) q(r *http.Request) *db.Queries {
