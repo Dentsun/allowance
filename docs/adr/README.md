@@ -11,6 +11,7 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 - 0005 Acceptance scenario and safety property IDs are public
 - 0006 CI runs only on release pull requests
 - 0027 Search before writing a helper, and mark generated code
+- 0039 Agent loop speed: Docker once per stream, no minor-only fix cycles, opt-in task briefs (drizzle ADR 0068)
 
 ## Build, services and contracts
 
