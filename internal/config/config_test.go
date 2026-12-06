@@ -27,6 +27,7 @@ func setEnv(t *testing.T, databaseURL, httpPort string) {
 	t.Setenv("ALLOWANCE_CHAIN_RPC_URL", "")
 	t.Setenv("ALLOWANCE_CHAIN_ID", "")
 	t.Setenv("ALLOWANCE_SELLER_HTTP_HOSTS", "")
+	t.Setenv("ALLOWANCE_ENV", "")
 	t.Setenv("ALLOWANCE_DATABASE_URL", databaseURL)
 	t.Setenv("ALLOWANCE_HTTP_PORT", httpPort)
 	t.Setenv("ALLOWANCE_JWT_KEY", jwtKey)
@@ -294,6 +295,7 @@ func TestLoadSellerHTTPHosts(t *testing.T) {
 	if err != nil || len(cfg.SellerHTTPHosts) != 0 {
 		t.Fatalf("default: %v, %v; want no hosts", cfg.SellerHTTPHosts, err)
 	}
+	t.Setenv("ALLOWANCE_ENV", "local")
 	t.Setenv("ALLOWANCE_SELLER_HTTP_HOSTS", " seller , Shop.Example ")
 	cfg, err = config.Load()
 	if err != nil || fmt.Sprint(cfg.SellerHTTPHosts) != "[seller shop.example]" {
@@ -304,9 +306,42 @@ func TestLoadSellerHTTPHosts(t *testing.T) {
 func TestLoadRejectsBadSellerHTTPHosts(t *testing.T) {
 	for _, bad := range []string{"seller:8080", "10.0.0.1", "a b", "seller,,shop", "http://seller", ","} {
 		setEnv(t, "", "")
+		t.Setenv("ALLOWANCE_ENV", "local")
 		t.Setenv("ALLOWANCE_SELLER_HTTP_HOSTS", bad)
 		if _, err := config.Load(); err == nil {
 			t.Errorf("ALLOWANCE_SELLER_HTTP_HOSTS=%q was accepted", bad)
 		}
+	}
+}
+
+// ADR 0032: plain-http seller hosts are honoured only in a local environment, and the default is not local.
+func TestDescriptor_HTTPOnlyInLocal(t *testing.T) {
+	for _, env := range []string{"", "production"} {
+		setEnv(t, "", "")
+		t.Setenv("ALLOWANCE_ENV", env)
+		t.Setenv("ALLOWANCE_SELLER_HTTP_HOSTS", "seller")
+		if _, err := config.Load(); err == nil {
+			t.Errorf("ALLOWANCE_ENV=%q with http seller hosts was accepted", env)
+		}
+	}
+	setEnv(t, "", "")
+	t.Setenv("ALLOWANCE_ENV", "local")
+	t.Setenv("ALLOWANCE_SELLER_HTTP_HOSTS", "seller")
+	cfg, err := config.Load()
+	if err != nil || cfg.Env != "local" || fmt.Sprint(cfg.SellerHTTPHosts) != "[seller]" {
+		t.Fatalf("local: env %q, hosts %v, err %v; want local and [seller]", cfg.Env, cfg.SellerHTTPHosts, err)
+	}
+	setEnv(t, "", "")
+	cfg, err = config.Load()
+	if err != nil || cfg.Env != "production" {
+		t.Fatalf("default: env %q, err %v; want production and no error", cfg.Env, err)
+	}
+}
+
+func TestLoadRejectsUnknownEnv(t *testing.T) {
+	setEnv(t, "", "")
+	t.Setenv("ALLOWANCE_ENV", "dev")
+	if _, err := config.Load(); err == nil {
+		t.Error("ALLOWANCE_ENV=dev was accepted")
 	}
 }

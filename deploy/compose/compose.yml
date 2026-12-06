@@ -58,6 +58,8 @@ services:
       ALLOWANCE_MASTER_KEY: ${ALLOWANCE_MASTER_KEY:-local-dev-only-master-key-not-a-secret-0}
       ALLOWANCE_CHAIN_RPC_URL: http://anvil:8545
       ALLOWANCE_TOKEN_ADDRESS: *mock-usdc
+      # Plain-http seller hosts are honoured only in a local environment (ADR 0032).
+      ALLOWANCE_ENV: local
       ALLOWANCE_SELLER_HTTP_HOSTS: seller
     ports:
       - "127.0.0.1:${ALLOWANCE_HTTP_PORT:-8081}:8081"
