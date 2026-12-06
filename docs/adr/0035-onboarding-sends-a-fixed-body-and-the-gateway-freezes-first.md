@@ -39,6 +39,7 @@ Connecting an agent to its owner's issuer creates an agent, a card and an openin
 ## Consequences
 
 - The issuer's agent and its opening allocation are created before the gateway commits. A gateway that dies between the two leaves an issuer agent with no link until the owner repeats the request. A committed intent row and a recovery pass would close it.
+- A hook that meets a pass of the loop holding the same link skips it, so the issuer's freeze can lag by up to 30 seconds. The gateway is frozen during that time.
 - A freeze takes the time of one issuer call before the reply when the issuer is slow (at most 10 seconds). The gateway is already frozen by then.
 - A retry whose opening allocation differs from the lost first attempt is `409 issuer_conflict`; the owner repeats the first amount.
 - A connection that is `broken` or `removed` is not synced; linking a new pair restores it, and the loop then catches up.

@@ -531,7 +531,7 @@ func TestReplaceCard_Concurrent(t *testing.T) {
 	}
 }
 
-// B11: a rule change reaches the issuer in the same request, floored to cents; with the issuer down it reaches it
+// ADR 0028 and 0035: a rule change reaches the issuer in the same request, floored to cents; with the issuer down it reaches it
 // from the loop, and the link says it is not in step until then.
 func TestSync_RuleChangeReachesTheIssuer(t *testing.T) {
 	e := newEnv(t)
@@ -587,7 +587,7 @@ func TestSync_BrokenConnectionIsLeftAlone(t *testing.T) {
 	}
 }
 
-// B12: the gateway freezes first, and the issuer is told after that is committed. A failing issuer leaves the agent
+// ADR 0035: the gateway freezes first, and the issuer is told after that is committed. A failing issuer leaves the agent
 // frozen here, and the loop freezes the card later.
 func TestFreeze_GatewayBeforeIssuer(t *testing.T) {
 	e := newEnv(t)
@@ -626,7 +626,7 @@ func TestFreeze_GatewayBeforeIssuer(t *testing.T) {
 	}
 }
 
-// B12: disconnecting marks the link closing at once and leaves it so until the issuer reports the agent closed.
+// B17: disconnecting marks the link closing at once and leaves it so until the issuer reports the agent closed.
 func TestOffboard_ClosingUntilIssuerClosed(t *testing.T) {
 	e := newEnv(t)
 	token, conn := e.connectedOwner("a@example.com", 100)
@@ -725,7 +725,7 @@ func TestOffboard_Concurrent(t *testing.T) {
 	}
 }
 
-// B12: closing an agent that has a card closes the card too, after the agent is closed here.
+// B17: closing an agent that has a card closes the card too, after the agent is closed here.
 func TestCloseAgent_OffboardsTheIssuer(t *testing.T) {
 	e := newEnv(t)
 	token, conn := e.connectedOwner("a@example.com", 100)

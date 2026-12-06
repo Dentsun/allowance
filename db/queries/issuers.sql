@@ -85,6 +85,8 @@ update agent_issuer_links set status = 'closed' where agent_id = $1;
 -- name: ListLinksToReconcile :many
 -- A link whose issuer still holds an older rule version or freeze state, or that is closing. Only through a connection
 -- that works: a broken one waits for a new pair.
+-- shortcut: the first 100 by agent ID each pass, so 100 links that keep failing starve the ones after them; page by the
+-- last ID tried when owners connect agents in the hundreds.
 select l.agent_id from agent_issuer_links l
 join agents a on a.id = l.agent_id
 join rules r on r.agent_id = l.agent_id

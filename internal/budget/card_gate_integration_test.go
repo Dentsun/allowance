@@ -54,7 +54,7 @@ func (r *rig) synced(t *testing.T, agent uuid.UUID) {
 	}
 }
 
-// B11: until the issuer holds the agent's current rules, a card payment is refused with ErrCardUnsynced, which the pay
+// ADR 0035: until the issuer holds the agent's current rules, a card payment is refused with ErrCardUnsynced, which the pay
 // flow answers as processor_unavailable. It is no decline: nothing is stored, nothing is counted, and the same request
 // ID is accepted once the sync has landed. A wallet payment is unaffected.
 func TestSync_Unsynced_RefusesCardAsProcessorUnavailable(t *testing.T) {
@@ -85,7 +85,7 @@ func TestSync_Unsynced_RefusesCardAsProcessorUnavailable(t *testing.T) {
 	r.approved(t, retry)
 }
 
-// B12: a freeze or an unfreeze does not raise the rules version, but the card still waits for the issuer to have it.
+// ADR 0035: a freeze or an unfreeze does not raise the rules version, but the card still waits for the issuer to have it.
 func TestSync_UnsyncedFreezeState_RefusesCard(t *testing.T) {
 	r := newRig(t, dbtest.New(t))
 	a := r.agent(t, agentOpts{})

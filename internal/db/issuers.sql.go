@@ -261,6 +261,8 @@ order by l.agent_id limit 100
 
 // A link whose issuer still holds an older rule version or freeze state, or that is closing. Only through a connection
 // that works: a broken one waits for a new pair.
+// shortcut: the first 100 by agent ID each pass, so 100 links that keep failing starve the ones after them; page by the
+// last ID tried when owners connect agents in the hundreds.
 func (q *Queries) ListLinksToReconcile(ctx context.Context) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, listLinksToReconcile)
 	if err != nil {
