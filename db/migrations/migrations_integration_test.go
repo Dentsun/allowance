@@ -80,7 +80,7 @@ func TestUp_Integration_ConcurrentStartsApplyEachMigrationOnce(t *testing.T) {
 func TestSchema_Integration_HasEveryTable(t *testing.T) {
 	pool := dbtest.New(t)
 	want := []string{
-		"activity", "agent_issuer_links", "agents", "allowed_sellers", "idempotency", "issuer_connections",
+		"activity", "agent_issuer_links", "agents", "allowed_sellers", "faucet_days", "faucet_grants", "idempotency", "issuer_connections",
 		"limit_usage", "owners", "purchases", "reservations", "rules", "seller_descriptors", "tasks",
 		"wallet_keys", "withdrawals",
 	}
@@ -158,6 +158,18 @@ func TestSchema_Integration_SafetyConstraints(t *testing.T) {
 			values ($1, '0x02', 1, $2, 'w1', now())`, []any{agentID, make([]byte, 31)}, "23514"},
 		{"second withdrawal with one idempotency key", `insert into withdrawals (agent_id, to_address, amount_micro, nonce, idempotency_key, valid_before)
 			values ($1, '0x02', 1, $2, 'w2', now())`, []any{agentID, make([]byte, 32)}, ""},
+		{"negative faucet day count", `insert into faucet_days (usage_date, granted) values ('2026-01-01', -1)`, nil, "23514"},
+		{"faucet grant with an unknown status", `insert into faucet_grants (id, agent_id, amount_micro, nonce, usage_date, status)
+			values (gen_random_uuid(), $1, 1, $2, current_date, 'lost')`, []any{agentID, make([]byte, 32)}, "23514"},
+		{"faucet grant of zero", `insert into faucet_grants (id, agent_id, amount_micro, nonce, usage_date)
+			values (gen_random_uuid(), $1, 0, $2, current_date)`, []any{agentID, make([]byte, 32)}, "23514"},
+		{"faucet grant with a 31-byte nonce", `insert into faucet_grants (id, agent_id, amount_micro, nonce, usage_date)
+			values (gen_random_uuid(), $1, 1, $2, current_date)`, []any{agentID, make([]byte, 31)}, "23514"},
+		{"second faucet grant for one agent", `insert into faucet_grants (id, agent_id, amount_micro, nonce, usage_date)
+			values (gen_random_uuid(), $1, 1, $2, current_date)`, []any{agentID, make([]byte, 32)}, ""},
+	}
+	if _, err := pool.Exec(ctx, `insert into faucet_days (usage_date) values (current_date)`); err != nil {
+		t.Fatal(err)
 	}
 	// A case with no code must succeed once; its second insert is the 23505 case.
 	for _, c := range checks {

@@ -41,16 +41,17 @@ func (r *Reconciler) Run(ctx context.Context) {
 			return
 		case <-tick.C:
 			if err := r.Once(ctx); err != nil && ctx.Err() == nil {
-				slog.ErrorContext(ctx, "reconciler: could not list open purchases or withdrawals", "error", err)
+				slog.ErrorContext(ctx, "reconciler: could not list open purchases, withdrawals or faucet grants", "error", err)
 			}
 		}
 	}
 }
 
-// Once settles every open purchase that is due, x402 and checkout alike, and every open withdrawal that is due, up to
-// 100 of each. One that fails is logged and the rest go on; a failure to list one kind does not skip the other.
+// Once settles every open purchase that is due, x402 and checkout alike, every open withdrawal that is due and every
+// open faucet grant, up to 100 of each. One that fails is logged and the rest go on; a failure to list one kind does
+// not skip the others.
 func (r *Reconciler) Once(ctx context.Context) error {
-	return errors.Join(r.settlePurchases(ctx), r.settleWithdrawals(ctx))
+	return errors.Join(r.settlePurchases(ctx), r.settleWithdrawals(ctx), r.settleFaucet(ctx))
 }
 
 func (r *Reconciler) settlePurchases(ctx context.Context) error {

@@ -40,6 +40,7 @@ type server struct {
 	activityPoll time.Duration
 	done         <-chan struct{}
 	withdrawals  *purchases.Service
+	faucet       *Faucet
 }
 
 func (s *server) q(r *http.Request) *db.Queries {

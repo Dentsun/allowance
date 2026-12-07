@@ -1,6 +1,7 @@
 # Rehearses the hosted demo (ADR 0053) on the local stack: the gateway runs with ALLOWANCE_HOSTED, so it refuses a model
-# key, marks the session cookie Secure and shows the demo texts and the MCP client snippet. ALLOWANCE_ENV stays local so
-# the public URL may be plain http. Layer it on compose.yml, and give make down the same value:
+# key, marks the session cookie Secure, shows the demo texts and the MCP client snippet, and grants each new agent 2.00
+# testnet USDC from the faucet pool (ADR 0055). ALLOWANCE_ENV stays local so the public URL may be plain http. Layer it
+# on compose.yml, and give make down the same value:
 #   make up COMPOSE_EXTRA=deploy/compose/compose.hosted.yml
 # Rehearsing the card rail also needs deploy/compose/compose.fake-issuer.yml layered on.
 services:
@@ -9,3 +10,7 @@ services:
       ALLOWANCE_HOSTED: "true"
       ALLOWANCE_PUBLIC_URL: http://127.0.0.1:${ALLOWANCE_HTTP_PORT:-8081}
       ALLOWANCE_ENV: local
+      # Anvil's public account 9 key (address 0xa0Ee7A142d267C1f36714E4a8F75612F20a79720), for this local rehearsal only:
+      # never set it on a real chain. The pool starts empty: mint it MockUSDC, as the hosted e2e test does. A public key,
+      # so gitleaks is told to pass it.
+      ALLOWANCE_FAUCET_KEY: "0x2a871d0798f97d79848a013d4936a73bf4cc922c825d33c1cf7073dff6d409c6" # gitleaks:allow

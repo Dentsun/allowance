@@ -50,6 +50,9 @@ func setEnv(t *testing.T, databaseURL, httpPort string) {
 	t.Setenv("ALLOWANCE_SIGNUP_PER_HOUR", "")
 	t.Setenv("ALLOWANCE_AGENT_RPS", "")
 	t.Setenv("ALLOWANCE_AGENT_BURST", "")
+	t.Setenv("ALLOWANCE_FAUCET_KEY", "")
+	t.Setenv("ALLOWANCE_FAUCET_GRANT", "")
+	t.Setenv("ALLOWANCE_FAUCET_PER_DAY", "")
 	t.Setenv("ALLOWANCE_DATABASE_URL", databaseURL)
 	t.Setenv("ALLOWANCE_HTTP_PORT", httpPort)
 	t.Setenv("ALLOWANCE_JWT_KEY", jwtKey)
@@ -724,5 +727,79 @@ func TestConfig_BadTrustedProxyCIDR_Refused(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "ALLOWANCE_TRUSTED_PROXIES") {
 			t.Errorf("ALLOWANCE_TRUSTED_PROXIES=%q: %v, want a refusal that names the variable", bad, err)
 		}
+	}
+}
+
+func TestLoad_Faucet(t *testing.T) {
+	key, raw := relayerKeyHex(t)
+	setHosted(t, "https://demo.example")
+	t.Setenv("ALLOWANCE_FAUCET_KEY", "0x"+raw)
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.FaucetOn() || !cfg.FaucetKey.Equal(key) || cfg.FaucetGrantMicro != 2_000_000 || cfg.FaucetPerDay != 50 {
+		t.Fatalf("on %v, grant %d, per day %d; want on with the key, 2.00 and 50", cfg.FaucetOn(), cfg.FaucetGrantMicro, cfg.FaucetPerDay)
+	}
+	t.Setenv("ALLOWANCE_FAUCET_GRANT", "0.10")
+	t.Setenv("ALLOWANCE_FAUCET_PER_DAY", "10000")
+	if cfg, err = config.Load(); err != nil || cfg.FaucetGrantMicro != 100_000 || cfg.FaucetPerDay != 10000 {
+		t.Fatalf("lowest grant and highest count: %d, %d, %v", cfg.FaucetGrantMicro, cfg.FaucetPerDay, err)
+	}
+	for name, c := range map[string]struct{ variable, value string }{
+		"grant below 0.10":   {"ALLOWANCE_FAUCET_GRANT", "0.09"},
+		"grant above 10.00":  {"ALLOWANCE_FAUCET_GRANT", "10.01"},
+		"grant not a number": {"ALLOWANCE_FAUCET_GRANT", "two"},
+		"zero a day":         {"ALLOWANCE_FAUCET_PER_DAY", "0"},
+		"over 10000 a day":   {"ALLOWANCE_FAUCET_PER_DAY", "10001"},
+		"key too short":      {"ALLOWANCE_FAUCET_KEY", raw[:62]},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setHosted(t, "https://demo.example")
+			t.Setenv("ALLOWANCE_FAUCET_KEY", raw)
+			t.Setenv(c.variable, c.value)
+			if _, err := config.Load(); err == nil || !strings.Contains(err.Error(), c.variable) {
+				t.Fatalf("error %v, want one naming %s", err, c.variable)
+			}
+		})
+	}
+}
+
+func TestFaucet_OffOutsideHosted(t *testing.T) {
+	_, raw := relayerKeyHex(t)
+	setEnv(t, "", "")
+	t.Setenv("ALLOWANCE_FAUCET_KEY", raw)
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.FaucetOn() {
+		t.Fatal("the faucet is on in a gateway that is not hosted")
+	}
+	setHosted(t, "https://demo.example")
+	if cfg, err = config.Load(); err != nil || cfg.FaucetOn() {
+		t.Fatalf("hosted without a key: on %v, %v; want off", cfg.FaucetOn(), err)
+	}
+}
+
+func TestConfig_FaucetKeyNeverPrinted(t *testing.T) {
+	_, raw := relayerKeyHex(t)
+	setHosted(t, "https://demo.example")
+	t.Setenv("ALLOWANCE_FAUCET_KEY", raw)
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	slog.New(slog.NewJSONHandler(&buf, nil)).Info("loaded", "config", cfg)
+	d := cfg.FaucetKey.D.Text(16)
+	for i, out := range []string{fmt.Sprintf("%v", cfg), fmt.Sprintf("%+v", &cfg), fmt.Sprintf("%#v", cfg), buf.String()} {
+		if low := strings.ToLower(out); strings.Contains(low, raw) || strings.Contains(low, d) {
+			t.Errorf("output %d leaks the faucet key", i)
+		}
+	}
+	t.Setenv("ALLOWANCE_FAUCET_KEY", raw[:60]+"zzzz")
+	if _, err := config.Load(); err == nil || strings.Contains(err.Error(), raw[:60]) {
+		t.Fatalf("a bad key's error repeats it: %v", err)
 	}
 }
