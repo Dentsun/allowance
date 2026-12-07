@@ -80,20 +80,20 @@ type CardOpener interface {
 
 // Service runs pay requests.
 type Service struct {
-	pool      *pgxpool.Pool
-	clock     clock.Clock
-	budget    *budget.Service
-	chain     Chain
-	sealer    wallet.Keystore
-	network   string
-	asset     string
-	httpHosts []string
-	providers map[string]string
-	cards     CardOpener
-	relayer   wallet.Relayer
+	pool       *pgxpool.Pool
+	clock      clock.Clock
+	budget     *budget.Service
+	chain      Chain
+	sealer     wallet.Keystore
+	network    string
+	asset      string
+	httpHosts  []string
+	providers  map[string]string
+	cards      CardOpener
+	relayer    wallet.Relayer
 	faucet     *wallet.Chain
 	faucetPool common.Address
-	client    *http.Client
+	client     *http.Client
 
 	// PollEvery is how often a waiting call looks again: for the chain to answer, or for another call's purchase.
 	PollEvery time.Duration
