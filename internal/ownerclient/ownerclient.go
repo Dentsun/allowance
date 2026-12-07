@@ -130,6 +130,12 @@ func (c *Client) PatchAgent(ctx context.Context, id uuid.UUID, in api.AgentUpdat
 	return out, c.do(ctx, http.MethodPatch, "/v1/agents/"+id.String(), in, &out)
 }
 
+// ListActivity returns the agent's newest activity rows, up to the API's limit of 200.
+func (c *Client) ListActivity(ctx context.Context, id uuid.UUID) ([]api.Activity, error) {
+	var out []api.Activity
+	return out, c.do(ctx, http.MethodGet, "/v1/agents/"+id.String()+"/activity?limit=200", nil, &out)
+}
+
 // PutIssuerConnection links the owner's account at the issuer with a key pair, or replaces the pair of a link.
 func (c *Client) PutIssuerConnection(ctx context.Context, issuerName string, in api.IssuerConnectionPut) (api.IssuerConnection, error) {
 	var out api.IssuerConnection

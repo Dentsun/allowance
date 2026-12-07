@@ -39,6 +39,7 @@ func (x *run) linkIssuer(ctx context.Context) error {
 
 func (x *run) linkPair(ctx context.Context) error {
 	id, secret := x.issuer.Pair()
+	x.Evidence.secret("issuer secret", secret)
 	_, err := x.owner.PutIssuerConnection(ctx, issuer.Drizzle, api.IssuerConnectionPut{ClientId: id, ClientSecret: secret})
 	return err
 }

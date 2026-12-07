@@ -56,3 +56,21 @@ func TestNewKey_AddressIsChecksummedAndKeysDiffer(t *testing.T) {
 		t.Fatalf("keys %s %s, private length %d", a.Address, b.Address, len(a.Private))
 	}
 }
+
+func TestOpenKey_ReturnsTheSealedKeyOnlyForItsRef(t *testing.T) {
+	ks := newKeystore(t, "wallet keys")
+	key, err := wallet.NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := wallet.SealKey(ks, "ref-1", key.Private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := wallet.OpenKey(ks, "ref-1", sealed); err != nil || !bytes.Equal(got, key.Private) {
+		t.Fatalf("OpenKey = %x, %v; want the private key", got, err)
+	}
+	if _, err := wallet.OpenKey(ks, "ref-2", sealed); err == nil {
+		t.Fatal("a key sealed for one ref opened for another")
+	}
+}

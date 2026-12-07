@@ -29,6 +29,12 @@ func SealKey(ks Keystore, ref string, private []byte) ([]byte, error) {
 	return ks.Seal(private, keyAAD(ref))
 }
 
+// OpenKey is the reverse of SealKey: it returns the private key sealed for the ref. It is for tests that must know a
+// wallet key to prove it never leaks.
+func OpenKey(ks Keystore, ref string, sealed []byte) ([]byte, error) {
+	return ks.Open(sealed, keyAAD(ref))
+}
+
 // Signer signs with the wallet key behind a reference. It takes a digest, not typed data: the EIP-712 hashing
 // belongs to the caller, and a hardware module can implement the same call.
 type Signer interface {
