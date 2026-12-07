@@ -24,7 +24,7 @@ test('the overview band totals the agents that answered', async ({ page }) => {
   await expect(band).toBeVisible();
   await expect(band.getByText('Card balance')).toBeVisible();
   // Two new wallets hold nothing, so the USDC total is zero and both agents answered.
-  await expect(band.getByText('0.00 USDC')).toBeVisible();
+  await expect(band.locator('.well-box', { hasText: 'USDC balance' }).getByText('0.00 USDC')).toBeVisible();
   await expect(band.getByText('did not answer')).toHaveCount(0);
   await expect(page.getByRole('row')).toHaveCount(3); // the header and the two agents
 });
