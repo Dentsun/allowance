@@ -13,7 +13,7 @@ values ($1, $2, $3, $4, $5, $6, $6);
 select g.*, a.wallet_address
 from faucet_grants g join agents a on a.id = g.agent_id
 where g.status in ('pending', 'sent')
-order by g.status desc, g.updated_at limit 100;
+order by g.status desc, g.updated_at, g.id limit 100;
 
 -- Claims a pending grant for its one send. 0 rows means another pass claimed it.
 -- name: MarkFaucetGrantSent :execrows

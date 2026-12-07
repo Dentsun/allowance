@@ -92,7 +92,7 @@ const listOpenFaucetGrants = `-- name: ListOpenFaucetGrants :many
 select g.id, g.agent_id, g.amount_micro, g.status, g.reason, g.nonce, g.tx_hash, g.usage_date, g.valid_before, g.created_at, g.updated_at, a.wallet_address
 from faucet_grants g join agents a on a.id = g.agent_id
 where g.status in ('pending', 'sent')
-order by g.status desc, g.updated_at limit 100
+order by g.status desc, g.updated_at, g.id limit 100
 `
 
 type ListOpenFaucetGrantsRow struct {
