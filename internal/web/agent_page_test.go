@@ -44,6 +44,7 @@ type agentAPI struct {
 	balances, tasks, purchases, activity string
 	balancesStatus                       int
 	taskBusy                             bool
+	agentStatus                          string // the agent's status in reads, "" for active
 }
 
 func (f *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -57,6 +58,10 @@ func (f *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	raw, _ := io.ReadAll(r.Body)
 	call := r.Method + " " + r.URL.Path
+	if r.Header.Get("Idempotency-Key") == "reused-key" {
+		fail(http.StatusConflict, "idempotency_conflict")
+		return
+	}
 	f.mu.Lock()
 	f.calls = append(f.calls, call)
 	f.bodies[call] = string(raw)
@@ -65,6 +70,10 @@ func (f *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	base := "/v1/agents/" + agentID
 	switch r.Method + " " + strings.TrimPrefix(r.URL.Path, base) {
 	case "GET ":
+		if f.agentStatus != "" {
+			_, _ = w.Write([]byte(strings.Replace(agentJSON, `"active"`, `"`+f.agentStatus+`"`, 1)))
+			return
+		}
 		_, _ = w.Write([]byte(agentJSON))
 	case "PATCH ":
 		_, _ = w.Write([]byte(agentJSON))
@@ -485,5 +494,35 @@ func TestAgentPage_RulesClearedSellersSendAnEmptyList(t *testing.T) {
 	body := g.api.bodies["PATCH /v1/agents/"+agentID]
 	if !strings.Contains(body, `"allowed_sellers":[]`) || !strings.Contains(body, `"any_seller":false`) {
 		t.Errorf("the API got %s, want an empty allowed_sellers list and any_seller false", body)
+	}
+}
+
+func TestAgentPage_ClosedAgentOffersNoActions(t *testing.T) {
+	g := newAgentRig(t)
+	g.api.agentStatus = "closed"
+	body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
+	if !strings.Contains(body, `<p class="label">Closed</p>`) {
+		t.Error("a closed agent says Closed, quietly")
+	}
+	for _, form := range []string{"/freeze", "/rotate", "/close", "/rules", `/tasks"`} {
+		if strings.Contains(body, `action="/agents/`+agentID+form) {
+			t.Errorf("a closed agent still offers the %s form", form)
+		}
+	}
+}
+
+func TestAgentPage_CloseNeedsASessionAndSaysAReusedKey(t *testing.T) {
+	g := newAgentRig(t)
+	if rec := g.do(http.MethodPost, "/agents/"+agentID+"/close", url.Values{"idem": {"k"}}, nil); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/login" {
+		t.Errorf("close without a session: %d %q, want a redirect to /login", rec.Code, rec.Header().Get("Location"))
+	}
+	if len(g.api.calls) != 0 {
+		t.Errorf("a request without a session reached the API: %v", g.api.calls)
+	}
+	for _, path := range []string{"/close", "/freeze", "/rotate"} {
+		rec := g.do(http.MethodPost, "/agents/"+agentID+path, url.Values{"idem": {"reused-key"}, "frozen": {"true"}}, g.cookie)
+		if !strings.Contains(rec.Body.String(), "already submitted") {
+			t.Errorf("%s with a reused key should ask for a reload: %s", path, rec.Body)
+		}
 	}
 }

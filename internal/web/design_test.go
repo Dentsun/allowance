@@ -214,9 +214,12 @@ func TestDesign_AgentPageNeverGuessesToday(t *testing.T) {
 }
 
 func TestDesign_FrozenAgentNamesTheException(t *testing.T) {
-	p := agentPage{Agent: agentFixture("NFT collector", api.AgentStatusFrozen), After: nilCursor}
+	p := agentPage{Agent: agentFixture("NFT collector", api.AgentStatusFrozen), After: nilCursor, Balances: &api.Balances{SpentToday: "0.00"}}
 	body := renderString(t, agentView(p))
 	if !strings.Contains(body, `<p class="status-warning">Frozen</p>`) || !strings.Contains(body, ">Unfreeze<") {
 		t.Errorf("a frozen agent says Frozen in words and offers Unfreeze: %s", body)
+	}
+	if !strings.Contains(body, "Frozen, so nothing can be spent until you unfreeze it") {
+		t.Error("what is left today must not read as spendable while the agent is frozen")
 	}
 }

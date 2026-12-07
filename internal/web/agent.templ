@@ -88,7 +88,7 @@ templ agentView(p agentPage) {
 						</div>
 						<form class="confirm" method="get" action={ templ.URL(agentURL(p.Agent, "")) }>
 							<label class="check"><input type="checkbox" required/> I saved the agent key</label>
-							<button class="btn primary" type="submit">Done</button>
+							<button class="btn" type="submit">Done</button>
 						</form>
 					</div>
 				</section>
@@ -176,6 +176,11 @@ templ todayPanel(p agentPage) {
 					<span class="label">Left to spend today</span>
 					<span class="t-figure-xl">{ usd(t.Left) }</span>
 					<span class="hint tabular">{ usd(t.Spent) } spent of a { usd(p.Agent.Rules.Daily) } daily limit</span>
+					if p.Agent.Status == api.AgentStatusFrozen {
+						<span class="status-warning">Frozen, so nothing can be spent until you unfreeze it</span>
+					} else if p.Agent.Status == api.AgentStatusClosed {
+						<span class="label">Closed, so nothing more can be spent</span>
+					}
 				</div>
 				<svg class="bar" viewBox="0 0 100 6" preserveAspectRatio="none" role="img" aria-label={ t.Percent + " percent of the daily limit spent" }>
 					<rect class="bar-track" width="100" height="6" rx="3"></rect>
