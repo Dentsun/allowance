@@ -2,6 +2,7 @@ package wallet
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"fmt"
 
 	"github.com/ethereum/go-ethereum/crypto"
@@ -68,4 +69,15 @@ func (s softwareSigner) SignHash(ctx context.Context, ref string, digest [32]byt
 		return nil, fmt.Errorf("wallet: stored key is not a secp256k1 key")
 	}
 	return crypto.Sign(digest[:], priv)
+}
+
+type keySigner struct{ key *ecdsa.PrivateKey }
+
+// NewKeySigner signs every digest with one key held in memory, whatever the ref: for the faucet pool, whose key comes
+// from the environment and not from a sealed wallet row (ADR 0055). Chain.SignAuthorization still checks that the key
+// is the authorization's From.
+func NewKeySigner(key *ecdsa.PrivateKey) Signer { return keySigner{key} }
+
+func (s keySigner) SignHash(_ context.Context, _ string, digest [32]byte) ([]byte, error) {
+	return crypto.Sign(digest[:], s.key)
 }

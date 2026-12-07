@@ -28,6 +28,10 @@ const (
 	maxCheckSeconds = 24 * 60 * 60
 	maxTaskSteps    = 1000
 	maxTaskSeconds  = 24 * 60 * 60
+
+	minFaucetGrant  = 100_000    // 0.10
+	maxFaucetGrant  = 10_000_000 // 10.00
+	maxFaucetPerDay = 10000
 )
 
 // Config holds what the gateway needs to start. Defaults match deploy/compose/compose.yml.
@@ -70,7 +74,15 @@ type Config struct {
 	Hosted bool
 	// PublicURL is the address visitors reach the gateway at, without a trailing slash. Required when Hosted.
 	PublicURL string
+	// FaucetKey is the testnet faucet pool's key (ADR 0055): it is never printed, logged or put in an error. Nil means unset.
+	FaucetKey *ecdsa.PrivateKey
+	// FaucetGrantMicro is what each new agent is granted, and FaucetPerDay how many grants a UTC day may make.
+	FaucetGrantMicro int64
+	FaucetPerDay     int32
 }
+
+// FaucetOn says whether new agents get a faucet grant: only a hosted gateway with a pool key has a faucet.
+func (c Config) FaucetOn() bool { return c.Hosted && c.FaucetKey != nil }
 
 var providerName = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 
@@ -90,6 +102,8 @@ var providerName = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 // shop's orders for refunds. ALLOWANCE_HOSTED (default false) makes the gateway the hosted demo, and
 // ALLOWANCE_PUBLIC_URL (default none) is its public address, checked as the issuer URL is. When hosted, Load refuses
 // to start with ALLOWANCE_MODEL_API_KEY set (only its presence is checked) or with no public URL.
+// ALLOWANCE_FAUCET_KEY (default none, parsed as the relayer key), ALLOWANCE_FAUCET_GRANT (default 2.00, 0.10-10.00) and
+// ALLOWANCE_FAUCET_PER_DAY (default 50, 1-10000) set the testnet faucet pool, which is on only when hosted.
 func Load() (Config, error) {
 	cfg := Config{
 		DatabaseURL: env("ALLOWANCE_DATABASE_URL", "postgres://allowance:allowance@localhost:5433/allowance?sslmode=disable"),
@@ -179,9 +193,21 @@ func Load() (Config, error) {
 	if cfg.TaskMaxCostMicro, err = money.Parse(env("ALLOWANCE_TASK_MAX_COST", "0.50")); err != nil || cfg.TaskMaxCostMicro <= 0 {
 		return Config{}, errors.New("config: ALLOWANCE_TASK_MAX_COST must be a decimal amount above zero, such as 0.50")
 	}
-	if cfg.RelayerKey, err = relayerKey(os.Getenv("ALLOWANCE_RELAYER_KEY")); err != nil {
+	if cfg.RelayerKey, err = hexKey("ALLOWANCE_RELAYER_KEY", os.Getenv("ALLOWANCE_RELAYER_KEY")); err != nil {
 		return Config{}, err
 	}
+	if cfg.FaucetKey, err = hexKey("ALLOWANCE_FAUCET_KEY", os.Getenv("ALLOWANCE_FAUCET_KEY")); err != nil {
+		return Config{}, err
+	}
+	cfg.FaucetGrantMicro, err = money.Parse(env("ALLOWANCE_FAUCET_GRANT", "2.00"))
+	if err != nil || cfg.FaucetGrantMicro < minFaucetGrant || cfg.FaucetGrantMicro > maxFaucetGrant {
+		return Config{}, errors.New("config: ALLOWANCE_FAUCET_GRANT must be a decimal amount from 0.10 to 10.00")
+	}
+	perDay, err := strconv.Atoi(env("ALLOWANCE_FAUCET_PER_DAY", "50"))
+	if err != nil || perDay < 1 || perDay > maxFaucetPerDay {
+		return Config{}, fmt.Errorf("config: ALLOWANCE_FAUCET_PER_DAY must be 1-%d", maxFaucetPerDay)
+	}
+	cfg.FaucetPerDay = int32(perDay) //nolint:gosec // checked to be 1 to 10000
 	secs, err = strconv.Atoi(env("ALLOWANCE_REFUND_CHECK_SECONDS", "3600"))
 	if err != nil || secs < 1 || secs > maxCheckSeconds {
 		return Config{}, fmt.Errorf("config: ALLOWANCE_REFUND_CHECK_SECONDS must be 1-%d", maxCheckSeconds)
@@ -232,23 +258,22 @@ func paymentProviders(raw string, local bool) (map[string]string, error) {
 	return out, nil
 }
 
-// relayerKey parses the relayer key. The error is fixed: the parser's own names the bad character.
-func relayerKey(raw string) (*ecdsa.PrivateKey, error) {
+// hexKey parses the secp256k1 key in the variable name. The error is fixed: the parser's own names the bad character.
+func hexKey(name, raw string) (*ecdsa.PrivateKey, error) {
 	if raw == "" {
 		return nil, nil
 	}
+	bad := fmt.Errorf("config: %s must be 32 bytes of hex", name)
 	raw = strings.TrimPrefix(raw, "0x")
 	if len(raw) != 64 {
-		return nil, errRelayerKey
+		return nil, bad
 	}
 	key, err := crypto.HexToECDSA(raw)
 	if err != nil {
-		return nil, errRelayerKey
+		return nil, bad
 	}
 	return key, nil
 }
-
-var errRelayerKey = errors.New("config: ALLOWANCE_RELAYER_KEY must be 32 bytes of hex")
 
 // ParseHosted parses ALLOWANCE_HOSTED: empty means false. The gateway and the runner share it so they never disagree.
 func ParseHosted(raw string) (bool, error) {
@@ -266,7 +291,7 @@ var errHosted = errors.New("config: ALLOWANCE_HOSTED must be true or false")
 
 // String redacts the database URL so formatting a Config never leaks the password.
 func (c Config) String() string {
-	return fmt.Sprintf("config.Config{database_url=<redacted> jwt_key=<redacted> master_key=<redacted> relayer_key=<redacted> http_port=%d chain_rpc_url=<redacted> chain_id=%d token_address=%s}", c.HTTPPort, c.ChainID, c.TokenAddress)
+	return fmt.Sprintf("config.Config{database_url=<redacted> jwt_key=<redacted> master_key=<redacted> relayer_key=<redacted> faucet_key=<redacted> http_port=%d chain_rpc_url=<redacted> chain_id=%d token_address=%s}", c.HTTPPort, c.ChainID, c.TokenAddress)
 }
 
 // GoString makes %#v redact too.
@@ -274,7 +299,7 @@ func (c Config) GoString() string { return c.String() }
 
 // LogValue makes slog redact the URL instead of encoding the struct.
 func (c Config) LogValue() slog.Value {
-	return slog.GroupValue(slog.String("database_url", "<redacted>"), slog.String("jwt_key", "<redacted>"), slog.String("master_key", "<redacted>"), slog.String("relayer_key", "<redacted>"), slog.Int("http_port", c.HTTPPort),
+	return slog.GroupValue(slog.String("database_url", "<redacted>"), slog.String("jwt_key", "<redacted>"), slog.String("master_key", "<redacted>"), slog.String("relayer_key", "<redacted>"), slog.String("faucet_key", "<redacted>"), slog.Int("http_port", c.HTTPPort),
 		slog.String("chain_rpc_url", "<redacted>"), slog.Int64("chain_id", c.ChainID), slog.String("token_address", c.TokenAddress.Hex()))
 }
 

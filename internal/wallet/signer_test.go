@@ -5,9 +5,12 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
 
+	"github.com/Dentsun/allowance/internal/clock"
 	"github.com/Dentsun/allowance/internal/wallet"
 )
 
@@ -72,5 +75,24 @@ func TestOpenKey_ReturnsTheSealedKeyOnlyForItsRef(t *testing.T) {
 	}
 	if _, err := wallet.OpenKey(ks, "ref-2", sealed); err == nil {
 		t.Fatal("a key sealed for one ref opened for another")
+	}
+}
+
+func TestKeySigner_SignsAuthorizationsFromItsOwnAddressOnly(t *testing.T) {
+	priv, address := testKey("faucet pool")
+	key, err := crypto.ToECDSA(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := wallet.NewChain(newFakeBackend(), chainID, common.HexToAddress(mockUSDC), clock.NewFake(time.Unix(1_800_000_000, 0)), wallet.NewKeySigner(key))
+	a := wallet.Authorization{From: common.HexToAddress(address), To: common.HexToAddress(mockUSDC), Value: 2_000_000, ValidBefore: 1_800_000_300}
+	sig, err := c.SignAuthorization(context.Background(), "any ref", a)
+	if err != nil || len(sig) != 65 || sig[64] < 27 {
+		t.Fatalf("signature %x, %v; want 65 bytes with v 27 or 28", sig, err)
+	}
+	_, other := testKey("someone else")
+	a.From = common.HexToAddress(other)
+	if _, err := c.SignAuthorization(context.Background(), "any ref", a); err == nil {
+		t.Fatal("the pool key signed for another address")
 	}
 }
