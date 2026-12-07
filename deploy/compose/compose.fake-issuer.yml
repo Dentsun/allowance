@@ -21,6 +21,8 @@ services:
       ALLOWANCE_ISSUER_DRIZZLE_URL: http://fake-issuer:8095
       # Every 2 seconds instead of 5 minutes, so B21 sees a revoked pair marked broken at once.
       ALLOWANCE_ISSUER_CHECK_SECONDS: "2"
+      # Every 2 seconds instead of an hour, so B19 sees a refund without waiting.
+      ALLOWANCE_REFUND_CHECK_SECONDS: "2"
     depends_on:
       fake-issuer:
         condition: service_healthy

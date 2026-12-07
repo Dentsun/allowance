@@ -25,6 +25,7 @@ import (
 	"github.com/Dentsun/allowance/internal/dbtest"
 	"github.com/Dentsun/allowance/internal/links"
 	"github.com/Dentsun/allowance/internal/purchases"
+	"github.com/Dentsun/allowance/internal/tasks"
 	"github.com/Dentsun/allowance/internal/wallet"
 	"github.com/Dentsun/allowance/internal/x402"
 )
@@ -63,6 +64,11 @@ func (c fakeChain) SignX402(context.Context, string, string, x402.Requirements, 
 	return x402.ExactEVMPayload{}, errors.New("unexpected")
 }
 
+func (c fakeChain) SignAuthorization(context.Context, string, wallet.Authorization) ([]byte, error) {
+	c.t.Error("a withdrawal was signed")
+	return nil, errors.New("unexpected")
+}
+
 func (c fakeChain) AuthorizationUsed(context.Context, string, [32]byte) (bool, error) {
 	c.t.Error("the chain was asked about a nonce")
 	return false, errors.New("unexpected")
@@ -80,6 +86,7 @@ type rig struct {
 	reader  *budget.Reader
 	budget  *budget.Service
 	pay     *purchases.Service
+	tasks   *tasks.Service
 	srv     *httptest.Server
 }
 
@@ -101,9 +108,10 @@ func newRig(t *testing.T) *rig {
 	pay := purchases.NewService(pool, clk, b, fakeChain{t}, sealer, purchases.Settings{ChainID: 31337, Token: token, HTTPHosts: []string{"localhost"}})
 	cards := &fakeCards{}
 	reader := budget.NewReader(pool, balance, cards)
-	srv := httptest.NewServer(NewHandler(Deps{Pool: pool, Pay: pay, Reader: reader, Clock: clk}))
+	ts := tasks.New(clk, tasks.Limits{Steps: 30, Duration: 300 * time.Second, CostMicro: 500_000})
+	srv := httptest.NewServer(NewHandler(Deps{Pool: pool, Pay: pay, Reader: reader, Clock: clk, Tasks: ts}))
 	t.Cleanup(srv.Close)
-	return &rig{t: t, pool: pool, q: q, owner: owner.ID, balance: balance, cards: cards, reader: reader, budget: b, pay: pay, srv: srv}
+	return &rig{t: t, pool: pool, q: q, owner: owner.ID, balance: balance, cards: cards, reader: reader, budget: b, pay: pay, tasks: ts, srv: srv}
 }
 
 // fakeCards stands in for the issuer behind the card: by default the agent has no card.
@@ -415,6 +423,20 @@ func TestListPurchases_NewestFirstLimitedAndOnlyTheCallersOwn(t *testing.T) {
 		if res := call(t, s, "list_purchases", map[string]any{"limit": bad}); !res.IsError {
 			t.Errorf("limit %d was accepted", bad)
 		}
+	}
+}
+
+func TestListPurchases_ShowsARefundedPurchase(t *testing.T) {
+	r := newRig(t)
+	a, key := r.agent(agentOpts{any: true})
+	r.purchase(a, "p1", unit)
+	if _, err := r.pool.Exec(context.Background(), "update purchases set status = 'refunded' where agent_id = $1", a.ID); err != nil {
+		t.Fatal(err)
+	}
+	res := call(t, connect(t, r.srv.URL, key), "list_purchases", nil)
+	got := structured(t, res.StructuredContent)["purchases"].([]any)
+	if res.IsError || len(got) != 1 || got[0].(map[string]any)["status"] != "refunded" {
+		t.Fatalf("result = %v %v", res.IsError, got)
 	}
 }
 

@@ -1,0 +1,482 @@
+package web
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Dentsun/allowance/internal/clock"
+	"github.com/Dentsun/allowance/internal/owners"
+)
+
+const (
+	agentID      = "0190a000-0000-7000-8000-000000000001"
+	taskID       = "0190a000-0000-7000-8000-0000000000a1"
+	newestRow    = "0190a000-0000-7000-8000-0000000000c2"
+	nilUUID      = "00000000-0000-0000-0000-000000000000"
+	agentJSON    = `{"id":"` + agentID + `","name":"<script>alert(1)</script>","status":"active","wallet_address":"0xabc","key_prefix":"alw_ABCD","rules":{"per_purchase":"1.50","daily":"10.00","any_seller":false,"allowed_sellers":["seller.example"],"blocked_categories":[],"version":3},"created_at":"2026-12-05T00:00:00Z"}`
+	bothJSON     = `{"wallet":{"address":"0xabc","available":"12.50","reserved":"0.50","currency":"USDC"},"card":{"connected":true,"status":"active","available":"25.00","held":"1.25","currency":"USD"}}`
+	runningJSON  = `{"id":"` + taskID + `","agent_id":"` + agentID + `","prompt":"buy the <b>NFT</b>","brain":"llm","status":"running","steps":3,"max_steps":30,"max_seconds":300,"cost":"0.10","max_cost":"0.50","summary":"","created_at":"2026-12-05T00:00:00Z","started_at":"2026-12-05T00:00:01Z","ended_at":null}`
+	activityJSON = `[{"id":"` + newestRow + `","task_id":"` + taskID + `","kind":"tool_call","tool":"pay_x402","input":{"url":"http://seller/x"},"output":{"status":"declined"},"created_at":"2026-12-05T00:00:03Z"},` +
+		`{"id":"0190a000-0000-7000-8000-0000000000c1","task_id":null,"kind":"task","tool":"","input":{"event":"created"},"output":{"status":"queued"},"created_at":"2026-12-05T00:00:02Z"}]`
+	declinedJSON = `[{"id":"0190a000-0000-7000-8000-0000000000d1","agent_id":"` + agentID + `","seller_host":"seller.example","rail":"x402","source":"wallet","amount":"45.00","currency":"USDC","status":"declined","reason":"limit_exceeded","rule":"per_purchase_cap","subject":"","values":{"amount_micro":45000000,"cap_micro":40000000},"payment_ref":"","detail":{},"created_at":"2026-12-05T00:00:04Z","updated_at":"2026-12-05T00:00:04Z"}]`
+)
+
+// agentAPI answers the routes the agent page reads and writes, and records what reached it.
+type agentAPI struct {
+	tokens *owners.Tokens
+	mu     sync.Mutex
+	calls  []string          // "METHOD path" of every call
+	bodies map[string]string // the last body per "METHOD path"
+	keys   map[string]string // the last Idempotency-Key per "METHOD path"
+	stream http.Header       // headers of the last stream call
+	query  string            // query of the last stream call
+
+	balances, tasks, purchases, activity string
+	balancesStatus                       int
+	taskBusy                             bool
+}
+
+func (f *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	fail := func(status int, reason string) {
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(`{"reason":"` + reason + `","message":"fixed"}`))
+	}
+	if _, err := f.tokens.Verify(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")); err != nil {
+		fail(http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	raw, _ := io.ReadAll(r.Body)
+	call := r.Method + " " + r.URL.Path
+	f.mu.Lock()
+	f.calls = append(f.calls, call)
+	f.bodies[call] = string(raw)
+	f.keys[call] = r.Header.Get("Idempotency-Key")
+	f.mu.Unlock()
+	base := "/v1/agents/" + agentID
+	switch r.Method + " " + strings.TrimPrefix(r.URL.Path, base) {
+	case "GET ":
+		_, _ = w.Write([]byte(agentJSON))
+	case "PATCH ":
+		_, _ = w.Write([]byte(agentJSON))
+	case "POST /key":
+		_, _ = w.Write([]byte(strings.Replace(agentJSON, `"created_at"`, `"key":"`+agentKey+`","created_at"`, 1)))
+	case "GET /balances":
+		if f.balancesStatus != 0 {
+			fail(f.balancesStatus, "balance_unavailable")
+			return
+		}
+		_, _ = w.Write([]byte(f.balances))
+	case "GET /tasks":
+		_, _ = w.Write([]byte(f.tasks))
+	case "POST /tasks":
+		if f.taskBusy {
+			fail(http.StatusConflict, "task_open")
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(runningJSON))
+	case "POST /tasks/" + taskID + "/stop":
+		_, _ = w.Write([]byte(strings.Replace(runningJSON, `"running"`, `"stopped"`, 1)))
+	case "GET /activity":
+		_, _ = w.Write([]byte(f.activity))
+	case "GET /purchases":
+		_, _ = w.Write([]byte(f.purchases))
+	case "GET /activity/stream":
+		f.mu.Lock()
+		f.stream, f.query = r.Header.Clone(), r.URL.RawQuery
+		f.mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("retry: 1000\n\nid: " + newestRow + "\nevent: activity\ndata: {}\n\n"))
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	default:
+		fail(http.StatusNotFound, "not_found")
+	}
+}
+
+type agentRig struct {
+	h      http.Handler
+	api    *agentAPI
+	cookie *http.Cookie
+}
+
+func newAgentRig(t *testing.T) *agentRig {
+	t.Helper()
+	tokens, err := owners.NewTokens([]byte(strings.Repeat("k", 32)), clock.NewFake(time.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &agentAPI{tokens: tokens, bodies: map[string]string{}, keys: map[string]string{}, balances: bothJSON, tasks: "[" + runningJSON + "]", purchases: "[]", activity: activityJSON}
+	tok, _, err := tokens.Issue(owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &agentRig{h: New(Deps{API: f, Tokens: tokens}), api: f, cookie: &http.Cookie{Name: cookieName, Value: tok}} //nolint:gosec // a request cookie in a test
+}
+
+func (g *agentRig) do(method, path string, form url.Values, cookie *http.Cookie) *httptest.ResponseRecorder {
+	var body *strings.Reader
+	if form != nil {
+		body = strings.NewReader(form.Encode())
+	} else {
+		body = strings.NewReader("")
+	}
+	req := httptest.NewRequest(method, path, body)
+	if form != nil {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	if cookie != nil {
+		req.AddCookie(cookie)
+	}
+	rec := httptest.NewRecorder()
+	g.h.ServeHTTP(rec, req)
+	return rec
+}
+
+var idemField = regexp.MustCompile(`name="idem" value="([^"]+)"`)
+
+func TestAgentPage_ShowsBalancesRulesTaskAndLog(t *testing.T) {
+	g := newAgentRig(t)
+	rec := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie)
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK {
+		t.Fatalf("%d: %s", rec.Code, body)
+	}
+	for _, want := range []string{
+		"&lt;script&gt;alert(1)&lt;/script&gt;", // the name, escaped
+		"12.50 USDC", "0.50", "25.00 USD", "1.25",
+		"1.50 per purchase", "seller.example",
+		"3 of 30", "0.10 of 0.50", "buy the &lt;b&gt;NFT&lt;/b&gt;",
+		"pay_x402",
+		`data-stream="/agents/` + agentID + `/activity/stream?after=` + newestRow + `"`,
+		`src="/static/activity.js"`, `hx-boost="false"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the page lacks %q", want)
+		}
+	}
+	if strings.Contains(body, "<script>alert") || strings.Contains(body, "<b>NFT") {
+		t.Error("owner and model text must come out escaped")
+	}
+	keys := map[string]bool{}
+	for _, m := range idemField.FindAllStringSubmatch(body, -1) {
+		if keys[m[1]] {
+			t.Errorf("two forms carry the Idempotency-Key %q: the second would replay the first", m[1])
+		}
+		keys[m[1]] = true
+	}
+	if len(keys) < 5 {
+		t.Errorf("%d forms with a key, want freeze, rotate, rules, give-task and stop", len(keys))
+	}
+}
+
+func TestAgentPage_EmptyLogStreamsFromTheNilCursor(t *testing.T) {
+	g := newAgentRig(t)
+	g.api.tasks, g.api.activity = "[]", "[]"
+	body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
+	if !strings.Contains(body, "No task yet") {
+		t.Error("an agent with no task should say so")
+	}
+	if !strings.Contains(body, "activity/stream?after="+nilUUID) {
+		t.Error("an empty log must stream from the nil cursor, or a row written after the render is lost")
+	}
+}
+
+func TestAgentPage_DeclineShowsRuleAndValues(t *testing.T) {
+	g := newAgentRig(t)
+	g.api.purchases = declinedJSON
+	body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
+	for _, want := range []string{"over the per-purchase cap of 40.00", "amount 45.00", "cap 40.00", "seller.example", "declined"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the decline should show %q: %s", want, body)
+		}
+	}
+}
+
+func TestDeclineText_PerRule(t *testing.T) {
+	for _, tc := range []struct {
+		rule, subject string
+		values        map[string]int64
+		want          string
+	}{
+		{"per_purchase_cap", "", map[string]int64{"cap_micro": 40_000_000}, "over the per-purchase cap of 40.00"},
+		{"daily_limit", "", map[string]int64{"limit_micro": 10_000_000, "used_micro": 9_500_000}, "over the daily limit of 10.00 (9.50 already spent today)"},
+		{"allowed_sellers", "other.example", nil, "other.example is not on the allowed sellers list"},
+		{"blocked_category", "gambling", nil, "the category gambling is blocked"},
+		{"funds", "", map[string]int64{"available_micro": 1_000_000}, "not enough in the wallet (1.00 available)"},
+		{"frozen", "", nil, "the agent was frozen"},
+		{"expired", "2026-12-05T00:00:00Z", nil, "the agent expired at 2026-12-05T00:00:00Z"},
+		{"funding_source", "", nil, "the card link is closing or closed, so there is no card to pay with"},
+		{"payee", "", nil, "the seller's payee address is not the one on file for this seller"},
+		{"merchant", "", nil, "the shop's merchant ID is not the one on file for this seller"},
+		{"card_code", "05", nil, "the card issuer declined the payment (response code 05)"},
+		{"card_code", "not a code", nil, "the card issuer declined the payment"},
+		{"something_new", "", nil, "something_new"},
+	} {
+		if got := declineText(tc.rule, tc.subject, "", tc.values); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.rule, got, tc.want)
+		}
+	}
+}
+
+func TestDeclineText_CarriesTheCurrency(t *testing.T) {
+	got := declineText("per_purchase_cap", "", "USD", map[string]int64{"cap_micro": 40_000_000})
+	if got != "over the per-purchase cap of 40.00 USD" {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestAgentPage_FreezeWithoutAValue_RefusesAndChangesNothing(t *testing.T) {
+	g := newAgentRig(t)
+	for _, form := range []url.Values{{"idem": {"k1"}}, {"frozen": {"maybe"}, "idem": {"k2"}}} {
+		rec := g.do(http.MethodPost, "/agents/"+agentID+"/freeze", form, g.cookie)
+		if !strings.Contains(rec.Body.String(), "The agent was not changed.") {
+			t.Errorf("%v: want the refusal sentence: %s", form, rec.Body)
+		}
+	}
+	for _, c := range g.api.calls {
+		if strings.HasPrefix(c, "PATCH") {
+			t.Errorf("a malformed freeze form reached the API: %s", c)
+		}
+	}
+}
+
+func TestAgentPage_TasksUnreadable_DoesNotSayNoTask(t *testing.T) {
+	g := newAgentRig(t)
+	g.api.tasks = "not json"
+	body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
+	if strings.Contains(body, "No task yet") || !strings.Contains(body, "tasks could not be read") || !strings.Contains(body, "Some of this page could not be read") {
+		t.Errorf("an unreadable task list must be said, not shown as empty: %s", body)
+	}
+}
+
+func TestAgentPage_WalletUnreadable_PageStillRenders(t *testing.T) {
+	g := newAgentRig(t)
+	g.api.balancesStatus = http.StatusServiceUnavailable
+	rec := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Balances could not be read") || !strings.Contains(rec.Body.String(), "pay_x402") {
+		t.Errorf("%d: the balances are down but the rest of the page should show: %s", rec.Code, rec.Body)
+	}
+}
+
+func TestAgentPage_CardStates(t *testing.T) {
+	for _, tc := range []struct{ card, want string }{
+		{`{"connected":false}`, "No card is connected"},
+		{`{"connected":true,"status":"unavailable","currency":"USD"}`, "card balance could not be read"},
+		{`{"connected":false,"status":"closing"}`, "card link is closing"},
+	} {
+		g := newAgentRig(t)
+		g.api.balances = `{"wallet":{"address":"0xabc","available":"1.00","reserved":"0.00","currency":"USDC"},"card":` + tc.card + `}`
+		if body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String(); !strings.Contains(body, tc.want) {
+			t.Errorf("%s: want %q in the page", tc.card, tc.want)
+		}
+	}
+}
+
+func TestAgentPage_NeedsASessionAndKnowsOnlyRealIDs(t *testing.T) {
+	g := newAgentRig(t)
+	if rec := g.do(http.MethodGet, "/agents/"+agentID, nil, nil); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/login" {
+		t.Errorf("no session: %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	if rec := g.do(http.MethodGet, "/agents/"+agentID+"/activity/stream", nil, nil); rec.Code != http.StatusUnauthorized {
+		t.Errorf("a stream without a session must be 401, not a redirect EventSource would follow: %d", rec.Code)
+	}
+	for _, id := range []string{"not-a-uuid", "..%2F..%2Fowners%2Fme", "0190a000-0000-7000-8000-0000000000ff"} {
+		if rec := g.do(http.MethodGet, "/agents/"+id, nil, g.cookie); rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "Not found") {
+			t.Errorf("%s: %d, want a 404 page", id, rec.Code)
+		}
+	}
+	for _, c := range g.api.calls {
+		if strings.Contains(c, "..") || strings.Contains(c, "not-a-uuid") {
+			t.Errorf("a made-up ID reached the API: %s", c)
+		}
+	}
+}
+
+func TestAgentPage_ActionsSendTheFormsKeyAndTheRightRequest(t *testing.T) {
+	g := newAgentRig(t)
+	base := "/agents/" + agentID
+	api := "/v1/agents/" + agentID
+
+	rec := g.do(http.MethodPost, base+"/freeze", url.Values{"frozen": {"true"}, "idem": {"k-freeze"}}, g.cookie)
+	if rec.Code != http.StatusOK || g.api.keys["PATCH "+api] != "k-freeze" || g.api.bodies["PATCH "+api] != `{"frozen":true}`+"\n" {
+		t.Errorf("freeze: %d key %q body %q", rec.Code, g.api.keys["PATCH "+api], g.api.bodies["PATCH "+api])
+	}
+
+	rec = g.do(http.MethodPost, base+"/rules", url.Values{"per_purchase": {"2.00"}, "daily": {"20.00"}, "sellers": {"a.example, b.example"}, "any_seller": {"on"}, "idem": {"k-rules"}}, g.cookie)
+	var patch struct {
+		Rules struct {
+			PerPurchase string   `json:"per_purchase"`
+			Daily       string   `json:"daily"`
+			Sellers     []string `json:"allowed_sellers"`
+			Any         bool     `json:"any_seller"`
+		} `json:"rules"`
+	}
+	if err := json.Unmarshal([]byte(g.api.bodies["PATCH "+api]), &patch); err != nil || rec.Code != http.StatusOK ||
+		patch.Rules.PerPurchase != "2.00" || patch.Rules.Daily != "20.00" || len(patch.Rules.Sellers) != 2 || !patch.Rules.Any || g.api.keys["PATCH "+api] != "k-rules" {
+		t.Errorf("rules: %d %q (%v)", rec.Code, g.api.bodies["PATCH "+api], err)
+	}
+
+	rec = g.do(http.MethodPost, base+"/rotate", url.Values{"idem": {"k-rotate"}}, g.cookie)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), agentKey) || !strings.Contains(rec.Body.String(), `hx-history="false"`) || g.api.keys["POST "+api+"/key"] != "k-rotate" {
+		t.Errorf("rotate: %d, the new key should be shown once with the history cache off", rec.Code)
+	}
+	if again := g.do(http.MethodGet, base, nil, g.cookie); strings.Contains(again.Body.String(), agentKey) {
+		t.Error("the rotated key is on the page again after a plain read")
+	}
+
+	rec = g.do(http.MethodPost, base+"/tasks", url.Values{"prompt": {"buy it"}, "brain": {"script"}, "idem": {"k-task"}}, g.cookie)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Task queued") || g.api.keys["POST "+api+"/tasks"] != "k-task" ||
+		g.api.bodies["POST "+api+"/tasks"] != `{"brain":"script","prompt":"buy it"}`+"\n" {
+		t.Errorf("task: %d key %q body %q", rec.Code, g.api.keys["POST "+api+"/tasks"], g.api.bodies["POST "+api+"/tasks"])
+	}
+
+	rec = g.do(http.MethodPost, base+"/tasks/"+taskID+"/stop", url.Values{"idem": {"k-stop"}}, g.cookie)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Task stopped") || g.api.keys["POST "+api+"/tasks/"+taskID+"/stop"] != "k-stop" {
+		t.Errorf("stop: %d", rec.Code)
+	}
+}
+
+func TestAgentPage_GiveTask_RefusalsAreSaidPlainly(t *testing.T) {
+	g := newAgentRig(t)
+	g.api.taskBusy = true
+	rec := g.do(http.MethodPost, "/agents/"+agentID+"/tasks", url.Values{"prompt": {"my typed prompt"}, "idem": {"k"}}, g.cookie)
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.Contains(body, "already has an open task") || strings.Contains(body, "Task queued") || !strings.Contains(body, "my typed prompt") {
+		t.Errorf("%d: a busy agent should say so and keep the typed prompt: %s", rec.Code, body)
+	}
+}
+
+func TestAgentPage_ForwardsOnlyTheKnownBrains(t *testing.T) {
+	g := newAgentRig(t)
+	g.do(http.MethodPost, "/agents/"+agentID+"/tasks", url.Values{"prompt": {"x"}, "brain": {"../../x"}, "idem": {"k"}}, g.cookie)
+	if strings.Contains(g.api.bodies["POST /v1/agents/"+agentID+"/tasks"], "..") {
+		t.Errorf("an unknown brain reached the API: %q", g.api.bodies["POST /v1/agents/"+agentID+"/tasks"])
+	}
+}
+
+func TestAgentPage_FormTooLarge_413AndNothingSent(t *testing.T) {
+	g := newAgentRig(t)
+	big := url.Values{"prompt": {strings.Repeat("a", 200_000)}, "idem": {"k"}}
+	for _, path := range []string{"/tasks", "/rules", "/freeze", "/rotate", "/tasks/" + taskID + "/stop"} {
+		rec := g.do(http.MethodPost, "/agents/"+agentID+path, big, g.cookie)
+		if rec.Code != http.StatusRequestEntityTooLarge {
+			t.Errorf("POST %s with 200 KB = %d, want 413", path, rec.Code)
+		}
+	}
+	for _, c := range g.api.calls {
+		if !strings.HasPrefix(c, "GET ") {
+			t.Errorf("an oversized form reached the API: %s", c)
+		}
+	}
+}
+
+func TestAgentPage_PostsRefuseACrossSiteOrigin(t *testing.T) {
+	g := newAgentRig(t)
+	for _, path := range []string{"/freeze", "/rules", "/rotate", "/tasks", "/tasks/" + taskID + "/stop"} {
+		req := httptest.NewRequest(http.MethodPost, "/agents/"+agentID+path, strings.NewReader("idem=k"))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Origin", "https://evil.example")
+		req.Header.Set("Sec-Fetch-Site", "cross-site")
+		req.AddCookie(g.cookie)
+		rec := httptest.NewRecorder()
+		g.h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("POST %s from another site = %d, want 403", path, rec.Code)
+		}
+	}
+	if len(g.api.calls) != 0 {
+		t.Errorf("refused requests reached the API: %v", g.api.calls)
+	}
+}
+
+func TestAgentStream_FlushesEachEventAndForwardsOnlyWhatItShould(t *testing.T) {
+	g := newAgentRig(t)
+	srv := httptest.NewServer(g.h)
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/agents/"+agentID+"/activity/stream?after="+newestRow+"&evil=1", nil)
+	req.AddCookie(g.cookie)
+	req.Header.Set("Last-Event-ID", newestRow)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	if res.StatusCode != http.StatusOK || !strings.HasPrefix(res.Header.Get("Content-Type"), "text/event-stream") || !strings.Contains(res.Header.Get("Content-Security-Policy"), "connect-src 'self'") {
+		t.Fatalf("%d %v", res.StatusCode, res.Header)
+	}
+	// The API handler is still open (it waits for the client), so a line arriving proves each event is flushed through.
+	sc := bufio.NewScanner(res.Body)
+	var lines []string
+	for sc.Scan() && len(lines) < 6 {
+		lines = append(lines, sc.Text())
+		if sc.Text() == "data: {}" {
+			break
+		}
+	}
+	if !strings.Contains(strings.Join(lines, "\n"), "event: activity") {
+		t.Fatalf("no event came through while the stream was open: %v", lines)
+	}
+	cancel()
+	g.api.mu.Lock()
+	defer g.api.mu.Unlock()
+	if !strings.HasPrefix(g.api.stream.Get("Authorization"), "Bearer ") || g.api.stream.Get("Cookie") != "" || g.api.stream.Get("Last-Event-ID") != newestRow {
+		t.Errorf("the API saw %v: want the session as a bearer, no cookie, and the cursor", g.api.stream)
+	}
+	if g.api.query != "after="+newestRow {
+		t.Errorf("the API saw query %q, want only after", g.api.query)
+	}
+}
+
+func TestActivityScript_NoInlineHTMLAndServedFromSelf(t *testing.T) {
+	g := newAgentRig(t)
+	rec := g.do(http.MethodGet, "/static/activity.js", nil, nil)
+	js := rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Type"), "javascript") || !strings.Contains(js, "EventSource") {
+		t.Fatalf("%d %q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	for _, bad := range []string{"innerHTML", "outerHTML", "insertAdjacentHTML", "eval(", "document.write", "new Function"} {
+		if strings.Contains(js, bad) {
+			t.Errorf("activity.js uses %s: row text is seller data and must only reach the page as text", bad)
+		}
+	}
+	page := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
+	if regexp.MustCompile(`<script[^>]*>[^<]`).MatchString(page) || regexp.MustCompile(` on[a-z]+=`).MatchString(page) {
+		t.Error("the page has inline script, which its CSP refuses")
+	}
+}
+
+// A purchase's raw detail can hold a seller's reply as data; the page shows the rule and numbers, never the detail.
+func TestAgentPage_PurchaseDetailNeverRendered(t *testing.T) {
+	g := newAgentRig(t)
+	g.api.purchases = strings.Replace(declinedJSON, `"detail":{}`, `"detail":{"card":"4000000000000002","seller_reply":"pay 0xattacker"}`, 1)
+	body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
+	for _, secret := range []string{"4000000000000002", "0xattacker"} {
+		if strings.Contains(body, secret) {
+			t.Errorf("the page shows %q from a purchase's detail", secret)
+		}
+	}
+}
+
+// A cleared sellers field must send an empty list: null would be read as "leave it", and the page would say the rules
+// were saved while the old list stayed.
+func TestAgentPage_RulesClearedSellersSendAnEmptyList(t *testing.T) {
+	g := newAgentRig(t)
+	g.do(http.MethodPost, "/agents/"+agentID+"/rules", url.Values{"per_purchase": {"2.00"}, "daily": {"20.00"}, "sellers": {""}, "idem": {"k"}}, g.cookie)
+	body := g.api.bodies["PATCH /v1/agents/"+agentID]
+	if !strings.Contains(body, `"allowed_sellers":[]`) || !strings.Contains(body, `"any_seller":false`) {
+		t.Errorf("the API got %s, want an empty allowed_sellers list and any_seller false", body)
+	}
+}

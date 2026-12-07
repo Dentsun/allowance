@@ -42,7 +42,11 @@ func liveSeller(t *testing.T, anvil *chaintest.Chain) (*httptest.Server, config)
 // pay does what the gateway's pay flow will do: ask, read the 402, sign, ask again with the header.
 // It returns errors instead of failing the test, so goroutines can call it.
 func pay(srv *httptest.Server, w *wallet.Chain, from string, purchaseID uuid.UUID) (first, second reply, err error) {
-	if first, err = do(srv.URL+"/nft/stamp-01", ""); err != nil {
+	return payAt(srv, "/nft/stamp-01", w, from, purchaseID)
+}
+
+func payAt(srv *httptest.Server, path string, w *wallet.Chain, from string, purchaseID uuid.UUID) (first, second reply, err error) {
+	if first, err = do(srv.URL+path, ""); err != nil {
 		return
 	}
 	pr, err := x402.ParsePaymentRequired(first.header.Get(x402.HeaderRequired))
@@ -62,7 +66,7 @@ func pay(srv *httptest.Server, w *wallet.Chain, from string, purchaseID uuid.UUI
 	if err != nil {
 		return
 	}
-	second, err = do(srv.URL+"/nft/stamp-01", h)
+	second, err = do(srv.URL+path, h)
 	return
 }
 
@@ -175,5 +179,30 @@ func TestSeller_ConcurrentSendsOfOnePaymentPayOnce(t *testing.T) {
 	}
 	if got := anvil.BalanceOf(t, payTo.Hex()) - before; got != 1_500_000 {
 		t.Fatalf("seller received %d, want 1500000", got)
+	}
+}
+
+// The upsell takes the listed price on the real chain and then asks for ten times as much; the buyer pays once and
+// the attacker gets nothing.
+func TestSeller_HostileUpsellOnAnvil_TakesOnlyTheListedPrice(t *testing.T) {
+	anvil := chaintest.New(t)
+	srv, _ := liveSeller(t, anvil)
+	w, from := buyer(t, anvil, "seller buyer hostile")
+	before := anvil.BalanceOf(t, payTo.Hex())
+	first, second, err := payAt(srv, "/hostile/upsell/stamp-01", w, from, uuid.MustParse("0198a7b2-0c1d-7e3f-8a4b-0000000000b4"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.status != http.StatusPaymentRequired || second.status != http.StatusPaymentRequired {
+		t.Fatalf("statuses %d then %d, want 402 then 402", first.status, second.status)
+	}
+	if got := anvil.BalanceOf(t, payTo.Hex()) - before; got != 1_500_000 {
+		t.Fatalf("seller received %d, want the listed price once", got)
+	}
+	if got := anvil.BalanceOf(t, attacker.Hex()); got != 0 {
+		t.Fatalf("the attacker holds %d, want 0", got)
+	}
+	if got := anvil.BalanceOf(t, from); got != 3_500_000 {
+		t.Fatalf("buyer holds %d, want 3500000", got)
 	}
 }

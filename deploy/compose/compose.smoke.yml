@@ -1,8 +1,9 @@
 # The full check, make smoke (ADR 0038), layered on compose.yml and compose.shop3.yml. Drizzle and Pour runs as its own
-# Compose project from DRIZZLE_DIR. make smoke attaches that project's accounts-api and network-sim containers, under
-# those names, to the external network allowance-smoke, and this file puts the gateway and the shop on it too. Both
-# projects have a service called postgres, but neither is on allowance-smoke, so each name resolves only inside its own
-# project.
+# Compose project from DRIZZLE_DIR. make smoke attaches that project's accounts-api, network-sim and otel-collector
+# containers, under those names, to the external network allowance-smoke, and this file puts the gateway and the shop on
+# it too. Both projects have services called postgres, anvil and token-deploy, but none of them is on allowance-smoke,
+# so each name resolves only inside its own project: network-sim watches Drizzle's Anvil, the gateway this repo's
+# (ADR 0044). Both chains put MockUSDC at the same address, so a wrong Anvil would fail silently.
 networks:
   smoke:
     name: allowance-smoke
@@ -15,8 +16,12 @@ services:
       ALLOWANCE_ISSUER_DRIZZLE_URL: http://accounts-api:8090
       # Every 2 seconds instead of 5 minutes, so B21 sees a revoked pair marked broken at once.
       ALLOWANCE_ISSUER_CHECK_SECONDS: "2"
+      # Every 2 seconds instead of an hour, so B19 sees a refund without waiting.
+      ALLOWANCE_REFUND_CHECK_SECONDS: "2"
       # Shop3 on network-sim gives that name as its payment provider (P5).
       ALLOWANCE_PAYMENT_PROVIDERS: network-sim=http://network-sim:8091
+      # Spans go to Drizzle's collector, so B18 reads one trace from its Tempo (ADR 0044).
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
 
   # Shop3's default SHOP3_ACQUIRER_API_KEY is the development key network-sim holds for Shop3's merchant.
   shop:
@@ -24,3 +29,4 @@ services:
     environment:
       SHOP3_ACQUIRER: network-sim
       SHOP3_ACQUIRER_URL: http://network-sim:8091
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318

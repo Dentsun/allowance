@@ -123,7 +123,7 @@ templ agentsView(p agentsPage) {
 				<tbody>
 					for _, a := range p.Agents {
 						<tr>
-							<td>{ a.Name }</td>
+							<td><a href={ templ.URL(agentURL(a, "")) } hx-boost="false">{ a.Name }</a></td>
 							<td>{ string(a.Status) }</td>
 							<td><code>{ a.WalletAddress }</code></td>
 							<td><code>{ a.KeyPrefix }…</code></td>
@@ -196,7 +196,7 @@ templ connectionsView(p connectionsPage) {
 			<input id="client_id" type="text" name="client_id" value={ p.ClientID } maxlength="255" autocomplete="off" required/>
 			<label for="client_secret">Client secret</label>
 			<input id="client_secret" type="password" name="client_secret" maxlength="512" autocomplete="off" required/>
-			<p class="hint">Create an API client with the agents scope in Drizzle and paste its ID and secret here. Linking again replaces the pair and restores a broken connection.</p>
+			<p class="hint">Create an API client with the sub-accounts scope in Drizzle and paste its ID and secret here. Linking again replaces the pair and restores a broken connection.</p>
 			<button class="primary" type="submit">Link</button>
 		</form>
 	}

@@ -76,7 +76,7 @@ services:
       timeout: 3s
       retries: 12
 
-  # Sample x402 seller (examples/seller): an NFT for 1.50 USDC at /nft/{id}. It is reachable on the Compose
+  # Sample x402 seller (examples/seller): an NFT for 1.50 USDC at /nft/{id}, and hostile paths under /hostile for B7. It is reachable on the Compose
   # network only, as http://seller:8080: no host port is published.
   seller:
     build:

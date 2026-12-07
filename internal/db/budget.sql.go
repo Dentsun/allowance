@@ -110,8 +110,8 @@ func (q *Queries) GetUsage(ctx context.Context, arg GetUsageParams) (int64, erro
 }
 
 const insertPurchase = `-- name: InsertPurchase :one
-insert into purchases (agent_id, seller_host, rail, source, dedupe_key, amount_micro, currency, status, reason, raw)
-values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) returning id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, signed_payment, raw, created_at, updated_at
+insert into purchases (agent_id, seller_host, rail, source, dedupe_key, amount_micro, currency, status, reason, raw, task_id)
+values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) returning id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, signed_payment, raw, created_at, updated_at
 `
 
 type InsertPurchaseParams struct {
@@ -125,6 +125,7 @@ type InsertPurchaseParams struct {
 	Status      string
 	Reason      string
 	Raw         []byte
+	TaskID      *uuid.UUID
 }
 
 func (q *Queries) InsertPurchase(ctx context.Context, arg InsertPurchaseParams) (Purchase, error) {
@@ -139,6 +140,7 @@ func (q *Queries) InsertPurchase(ctx context.Context, arg InsertPurchaseParams) 
 		arg.Status,
 		arg.Reason,
 		arg.Raw,
+		arg.TaskID,
 	)
 	var i Purchase
 	err := row.Scan(
@@ -236,6 +238,27 @@ func (q *Queries) LowerUsage(ctx context.Context, arg LowerUsageParams) error {
 	return err
 }
 
+const releaseCommittedReservation = `-- name: ReleaseCommittedReservation :one
+update reservations set status = 'released' where purchase_id = $1 and status = 'committed' returning id, agent_id, purchase_id, source, amount_micro, usage_date, status, created_at
+`
+
+// A refunded purchase's money came back through the issuer, so its committed reservation is let go.
+func (q *Queries) ReleaseCommittedReservation(ctx context.Context, purchaseID uuid.UUID) (Reservation, error) {
+	row := q.db.QueryRow(ctx, releaseCommittedReservation, purchaseID)
+	var i Reservation
+	err := row.Scan(
+		&i.ID,
+		&i.AgentID,
+		&i.PurchaseID,
+		&i.Source,
+		&i.AmountMicro,
+		&i.UsageDate,
+		&i.Status,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const releaseReservation = `-- name: ReleaseReservation :one
 update reservations set status = 'released' where purchase_id = $1 and status = 'reserved' returning id, agent_id, purchase_id, source, amount_micro, usage_date, status, created_at
 `
@@ -299,10 +322,13 @@ func (q *Queries) SellerAllowed(ctx context.Context, arg SellerAllowedParams) (b
 }
 
 const walletReservedTotal = `-- name: WalletReservedTotal :one
-select coalesce(sum(amount_micro), 0)::bigint from reservations
-where agent_id = $1 and source = 'wallet' and status = 'reserved'
+select ((select coalesce(sum(amount_micro), 0) from reservations
+         where agent_id = $1::uuid and source = 'wallet' and status = 'reserved')
+      + (select coalesce(sum(amount_micro), 0) from withdrawals
+         where agent_id = $1::uuid and status in ('pending', 'submitted')))::bigint
 `
 
+// Pending and submitted withdrawals hold wallet money as open reservations do (ADR 0045).
 func (q *Queries) WalletReservedTotal(ctx context.Context, agentID uuid.UUID) (int64, error) {
 	row := q.db.QueryRow(ctx, walletReservedTotal, agentID)
 	var column_1 int64

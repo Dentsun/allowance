@@ -1,0 +1,12 @@
+# make smoke-testnet only (ADR 0011): the gateway on a public testnet instead of the local Anvil. Every value comes
+# from the shell, never from this file. Anvil and the sample seller still start, unused, so the base file's
+# depends_on stays valid.
+services:
+  gateway:
+    environment:
+      ALLOWANCE_CHAIN_RPC_URL: ${ALLOWANCE_CHAIN_RPC_URL:?set ALLOWANCE_CHAIN_RPC_URL to the testnet RPC URL}
+      ALLOWANCE_CHAIN_ID: ${ALLOWANCE_CHAIN_ID:?set ALLOWANCE_CHAIN_ID to the testnet chain ID}
+      ALLOWANCE_TOKEN_ADDRESS: ${ALLOWANCE_TOKEN_ADDRESS:?set ALLOWANCE_TOKEN_ADDRESS to the testnet USDC address}
+      # Pays the gas of withdrawals; unset, withdrawals are off on a testnet (ADR 0045).
+      ALLOWANCE_RELAYER_KEY: ${ALLOWANCE_RELAYER_KEY:-}
+      ALLOWANCE_SELLER_HTTP_HOSTS: ""

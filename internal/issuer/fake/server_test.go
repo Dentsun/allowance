@@ -108,9 +108,9 @@ func TestFakeServer_HooksCreateFundAndReadBack(t *testing.T) {
 	}
 
 	_, tok := tokenFor(t, srv, p)
-	create := map[string]any{"name": "A", "external_ref": "gw-1", "per_txn_limit_minor": 1, "daily_limit_minor": 1, "opening_allocation_minor": 2_000}
-	if status := send(t, srv, http.MethodPost, "/v1/accounts/"+p.AccountID+"/agents", tok, create, nil); status != http.StatusCreated {
-		t.Fatalf("create agent = %d", status)
+	create := map[string]any{"name": "A", "reference": "gw-1", "per_txn_limit_minor": 1, "daily_limit_minor": 1, "opening_allocation_minor": 2_000}
+	if status := send(t, srv, http.MethodPost, "/v1/accounts/"+p.AccountID+"/sub-accounts", tok, create, nil); status != http.StatusCreated {
+		t.Fatalf("create sub-account = %d", status)
 	}
 	var agent struct {
 		ID             string `json:"id"`
@@ -126,7 +126,7 @@ func TestFakeServer_HooksCreateFundAndReadBack(t *testing.T) {
 		t.Fatalf("set outcome = %d", status)
 	}
 	var card struct{ Number string }
-	if status := send(t, srv, http.MethodPost, "/v1/agents/"+agent.ID+"/card", tok, nil, &card); status != http.StatusCreated || card.Number != fake.CardNotPermitted {
+	if status := send(t, srv, http.MethodPost, "/v1/sub-accounts/"+agent.ID+"/card", tok, nil, &card); status != http.StatusCreated || card.Number != fake.CardNotPermitted {
 		t.Fatalf("replace card = %d, want 201 with the code 57 card", status)
 	}
 

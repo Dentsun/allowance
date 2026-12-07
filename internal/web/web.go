@@ -53,6 +53,13 @@ func New(d Deps) http.Handler {
 	page("POST /logout", s.logout)
 	page("GET /agents", s.agents)
 	page("POST /agents", s.createAgent)
+	page("GET /agents/{id}", s.agentDetail)
+	page("GET /agents/{id}/activity/stream", s.activityStream)
+	page("POST /agents/{id}/freeze", capForm(s.freeze))
+	page("POST /agents/{id}/rotate", capForm(s.rotate))
+	page("POST /agents/{id}/rules", capForm(s.rules))
+	page("POST /agents/{id}/tasks", capForm(s.giveTask))
+	page("POST /agents/{id}/tasks/{task}/stop", capForm(s.stopTask))
 	page("GET /connections", s.connections)
 	page("POST /connections", s.link)
 	page("POST /connections/delete", s.unlink)
@@ -333,7 +340,7 @@ func linkError(status int, reason string) string {
 	case "connection_rejected":
 		return "Drizzle did not accept this client ID and secret. Check both and paste them again."
 	case "missing_scope":
-		return "That API client does not have the agents scope. Create one with that scope in Drizzle."
+		return "That API client does not have the sub-accounts scope. Create one with that scope in Drizzle."
 	case "account_not_single":
 		return "The API client's customer must have exactly one account at Drizzle."
 	case "connection_in_use":

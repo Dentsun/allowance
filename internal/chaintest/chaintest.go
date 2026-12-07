@@ -157,6 +157,14 @@ func (c *Chain) Mint(t *testing.T, to string, micros int64) {
 	}
 }
 
+// SetBalance sets an address's ETH balance in wei, so a key made in a test can pay gas.
+func (c *Chain) SetBalance(t *testing.T, addr string, wei *big.Int) {
+	t.Helper()
+	if err := c.RPC.CallContext(context.Background(), nil, "anvil_setBalance", common.HexToAddress(addr), hexutil.EncodeBig(wei)); err != nil {
+		t.Fatalf("set balance: %v", err)
+	}
+}
+
 // BalanceOf reads a token balance straight from the chain, bypassing the wallet's cache.
 func (c *Chain) BalanceOf(t *testing.T, addr string) int64 {
 	t.Helper()

@@ -94,7 +94,7 @@ func TestMatch(t *testing.T) {
 }
 
 func TestShippedScenariosParse(t *testing.T) {
-	for _, name := range []string{"b4", "b5", "b6", "b9", "nft", "b10", "b11", "b12", "b13", "b15", "b16", "b17", "b20", "b21"} {
+	for _, name := range []string{"b4", "b5", "b6", "b7", "b8", "b9", "nft", "b10", "b11", "b12", "b13", "b14", "b15", "b16", "b17", "b18", "b19", "b20", "b21"} {
 		data, err := os.ReadFile(filepath.Join("..", "..", "scenarios", name+".yaml")) //nolint:gosec // fixed names
 		if err != nil {
 			t.Fatal(err)
@@ -202,5 +202,51 @@ func TestParse_RejectsAStepWithTwoKinds(t *testing.T) {
 	noIssuer := strings.Replace(issuerDoc, "issuer: {fund: \"100.00\"}\n", "", 1)
 	if _, err := Parse([]byte(noIssuer)); err == nil {
 		t.Error("owner and issuer steps without an issuer setup: parsed")
+	}
+}
+
+const smokeHead = "name: x\nissuer: {fund: \"10.00\"}\nagents:\n  - {id: a, rules: {per_purchase: \"5.00\", daily: \"9.00\"}}\nsteps:\n"
+
+// The check kinds and the day close that only the real issuer can answer are refused unless the step says mode: smoke
+// (ADR 0007), so a gateway-only run never skips one by surprise.
+func TestScenarioCheck_SmokeKindsRefusedOutsideSmoke(t *testing.T) {
+	for name, step := range map[string]string{
+		"cleared":             "  - {agent: a, check: {cleared: \"1.00\"}}\n",
+		"settled":             "  - check: {settled: ok}\n",
+		"trace":               "  - {agent: a, check: {trace: [shop3]}}\n",
+		"close_day":           "  - issuer: {close_day: true}\n",
+		"cleared with others": "  - {agent: a, check: {available: \"1.00\", cleared: \"1.00\"}}\n",
+	} {
+		if _, err := Parse([]byte(smokeHead + step)); err == nil || !strings.Contains(err.Error(), "smoke") {
+			t.Errorf("%s without mode: smoke: error = %v, want one that says smoke", name, err)
+		}
+	}
+}
+
+func TestParse_SmokeKindsAndTheDayClose(t *testing.T) {
+	first := "  - {issuer: {close_day: true, mode: smoke}}\n"
+	doc := smokeHead + first +
+		"  - {agent: a, check: {cleared: \"1.00\", mode: smoke}}\n" +
+		"  - {check: {settled: ok, mode: smoke, within: 5s}}\n" +
+		"  - {agent: a, check: {trace: [allowance-gateway, shop3], mode: smoke}}\n"
+	sc, err := Parse([]byte(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := sc.Steps
+	if !st[0].Issuer.CloseDay || st[1].Check.Cleared != "1.00" || st[2].Check.Settled != "ok" || len(st[3].Check.Trace) != 2 {
+		t.Errorf("steps = %+v %+v %+v %+v", st[0].Issuer, st[1].Check, st[2].Check, st[3].Check)
+	}
+	for name, step := range map[string]string{
+		"settled that is not ok":    "  - {check: {settled: yes, mode: smoke}}\n",
+		"cleared without an agent":  "  - {check: {cleared: \"1.00\", mode: smoke}}\n",
+		"trace without an agent":    "  - {check: {trace: [shop3], mode: smoke}}\n",
+		"cleared that is no amount": "  - {agent: a, check: {cleared: lots, mode: smoke}}\n",
+		"an empty trace entry":      "  - {agent: a, check: {trace: [\"\"], mode: smoke}}\n",
+		"close_day with a rule":     "  - {agent: a, issuer: {close_day: true, rule: over_cap, mode: smoke}}\n",
+	} {
+		if _, err := Parse([]byte(strings.Replace(doc, first, step, 1))); err == nil {
+			t.Errorf("%s parsed without an error", name)
+		}
 	}
 }

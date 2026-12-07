@@ -421,9 +421,9 @@ func TestConnections_LinkShowsTheRowAndNeverTheSecret(t *testing.T) {
 func TestConnections_RefusedLinkKeepsTheClientIDNotTheSecret(t *testing.T) {
 	g := newRig(t)
 	c := g.login(t)
-	for secret, want := range map[string]string{
+	for secret, want := range map[string]string{ //nolint:gosec // fake secrets mapped to page text, no credential
 		"wrong-secret":     "did not accept",
-		"scopeless-secret": "agents scope",
+		"scopeless-secret": "sub-accounts scope",
 		"outage-secret":    "could not be reached",
 	} {
 		rec := g.do(http.MethodPost, "/connections", url.Values{"client_id": {"client-9"}, "client_secret": {secret}, "idem": {"k"}}, c)

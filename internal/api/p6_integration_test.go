@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -64,12 +65,19 @@ func (e *env) routesUnder(prefix string) [][2]string {
 }
 
 // checkScope calls every route under prefix as A: B's ID, an unknown ID and a malformed ID must give one
-// identical 404, and A's own ID must reach the handler (neither 404 nor 500).
+// identical 404, and A's own ID must reach the handler (neither 404 nor 500). {task} is a task of A's own ID, so only
+// the scope can refuse it. Each call has a short deadline, because the activity stream never ends on its own.
 func (e *env) checkScope(prefix, token string, own, foreign uuid.UUID) {
 	e.t.Helper()
+	task := ""
 	for _, r := range e.routesUnder(prefix) {
+		if task == "" && strings.Contains(r[1], "{task}") {
+			task = e.insertTask(own).String()
+		}
 		call := func(id string) (int, string) {
-			rec := e.call(r[0], strings.ReplaceAll(r[1], "{id}", id), token, uuid.NewString(), "")
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			rec := e.callCtx(ctx, r[0], strings.NewReplacer("{id}", id, "{task}", task).Replace(r[1]), token, uuid.NewString(), "")
 			return rec.Code, rec.Body.String()
 		}
 		code, want := call(uuid.NewString())
@@ -144,7 +152,7 @@ func TestV1_MutatingRoutesNeedAnIdempotencyKey(t *testing.T) {
 			}
 		}
 	}
-	if n != 13 {
+	if n != 16 {
 		t.Errorf("checked only %d mutating routes", n)
 	}
 }

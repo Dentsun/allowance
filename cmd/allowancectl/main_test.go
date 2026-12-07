@@ -13,6 +13,9 @@ import (
 type gateway struct {
 	*httptest.Server
 	patch map[string]any
+	// withdrawalKeys is the Idempotency-Key of every withdrawal request, in order.
+	withdrawalKeys []string
+	withdrawal     map[string]any
 }
 
 func newGateway(t *testing.T) *gateway {
@@ -41,6 +44,19 @@ func newGateway(t *testing.T) *gateway {
 	mux.HandleFunc("PATCH /v1/agents/{id}", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&g.patch)
 		_, _ = w.Write([]byte(agent + "}"))
+	})
+	const withdrawal = `{"id":"0190a000-0000-7000-8000-0000000000a1","agent_id":"0190a000-0000-7000-8000-000000000001","to_address":"0x70997970C51812dc3A010C7d01b50e0d17dc79C8","amount":"1.25","status":"STATUS","tx_hash":"TX","created_at":"2030-01-01T00:00:00Z","updated_at":"2030-01-01T00:00:00Z"}`
+	withdrawalJSON := func(status, tx string) string {
+		return strings.NewReplacer("STATUS", status, "TX", tx).Replace(withdrawal)
+	}
+	mux.HandleFunc("POST /v1/agents/{id}/wallet/withdrawals", func(w http.ResponseWriter, r *http.Request) {
+		g.withdrawalKeys = append(g.withdrawalKeys, r.Header.Get("Idempotency-Key"))
+		_ = json.NewDecoder(r.Body).Decode(&g.withdrawal)
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte(withdrawalJSON("pending", "")))
+	})
+	mux.HandleFunc("GET /v1/agents/{id}/wallet/withdrawals", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("[" + withdrawalJSON("confirmed", "0xfeed") + "]"))
 	})
 	g.Server = httptest.NewServer(mux)
 	t.Cleanup(g.Close)
@@ -94,13 +110,16 @@ func TestAgentCommands_FreezeUnfreezeAndAllowSeller(t *testing.T) {
 func TestRun_RefusesBadUse(t *testing.T) {
 	g := newGateway(t)
 	for name, args := range map[string][]string{
-		"no command":            {},
-		"an unknown command":    {"wat"},
-		"create without a name": {"agent", "create", "--per-purchase", "1", "--daily", "1"},
-		"an unknown agent verb": {"agent", "wat"},
-		"freeze without an id":  {"agent", "freeze"},
-		"a bad fund address":    {"fund", "nope", "1.00"},
-		"a bad fund amount":     {"fund", "0x70997970C51812dc3A010C7d01b50e0d17dc79C8", "1.5.5"},
+		"no command":                   {},
+		"an unknown command":           {"wat"},
+		"create without a name":        {"agent", "create", "--per-purchase", "1", "--daily", "1"},
+		"an unknown agent verb":        {"agent", "wat"},
+		"freeze without an id":         {"agent", "freeze"},
+		"a bad fund address":           {"fund", "nope", "1.00"},
+		"withdraw without an amount":   {"agent", "withdraw", "0190a000-0000-7000-8000-000000000001", "0x70997970C51812dc3A010C7d01b50e0d17dc79C8"},
+		"withdraw with a bad agent ID": {"agent", "withdraw", "nope", "0x70997970C51812dc3A010C7d01b50e0d17dc79C8", "1.00"},
+		"withdrawals without an ID":    {"agent", "withdrawals"},
+		"a bad fund amount":            {"fund", "0x70997970C51812dc3A010C7d01b50e0d17dc79C8", "1.5.5"},
 	} {
 		if _, err := do(g, args...); err == nil {
 			t.Errorf("%s: no error", name)
@@ -110,5 +129,64 @@ func TestRun_RefusesBadUse(t *testing.T) {
 	noCreds := func(k string) string { return map[string]string{"ALLOWANCE_GATEWAY_URL": g.URL}[k] }
 	if err := run(context.Background(), []string{"agent", "list"}, noCreds, &out); err == nil || !strings.Contains(err.Error(), "ALLOWANCE_OWNER_EMAIL") {
 		t.Errorf("without credentials: %v", err)
+	}
+}
+
+const (
+	agentID = "0190a000-0000-7000-8000-000000000001"
+	toAddr  = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8"
+)
+
+func TestWithdraw_SendsTheGivenKey(t *testing.T) {
+	g := newGateway(t)
+	for range 2 {
+		out, err := do(g, "agent", "withdraw", agentID, toAddr, "1.25", "--key", "k1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"0190a000-0000-7000-8000-0000000000a1", "pending", "1.25", toAddr} {
+			if !strings.Contains(out, want) {
+				t.Errorf("output %q lacks %q", out, want)
+			}
+		}
+		if strings.Contains(out, "repeat with --key") {
+			t.Errorf("output %q offers a key although one was given", out)
+		}
+	}
+	if _, err := do(g, "agent", "withdraw", "--key", "k2", agentID, toAddr, "1.25"); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(g.withdrawalKeys, ","); got != "k1,k1,k2" {
+		t.Fatalf("keys sent %q, want k1,k1,k2", got)
+	}
+	if g.withdrawal["to_address"] != toAddr || g.withdrawal["amount"] != "1.25" {
+		t.Fatalf("body %v", g.withdrawal)
+	}
+}
+
+func TestWithdraw_PrintsAFreshKey(t *testing.T) {
+	g := newGateway(t)
+	out, err := do(g, "agent", "withdraw", agentID, toAddr, "1.25")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(g.withdrawalKeys) != 1 || g.withdrawalKeys[0] == "" {
+		t.Fatalf("keys sent %q", g.withdrawalKeys)
+	}
+	if !strings.Contains(out, "repeat with --key "+g.withdrawalKeys[0]+" to retry safely") {
+		t.Fatalf("output %q does not show the key that was sent", out)
+	}
+}
+
+func TestWithdrawals_ListsThem(t *testing.T) {
+	g := newGateway(t)
+	out, err := do(g, "agent", "withdrawals", agentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"ID", "STATUS", "AMOUNT", "TO", "TX", "confirmed", "1.25", toAddr, "0xfeed"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output %q lacks %q", out, want)
+		}
 	}
 }

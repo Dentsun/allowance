@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/ethclient"
+	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Dentsun/allowance/db/migrations"
@@ -31,6 +32,8 @@ import (
 	"github.com/Dentsun/allowance/internal/mcp"
 	"github.com/Dentsun/allowance/internal/owners"
 	"github.com/Dentsun/allowance/internal/purchases"
+	"github.com/Dentsun/allowance/internal/tasks"
+	"github.com/Dentsun/allowance/internal/telemetry"
 	"github.com/Dentsun/allowance/internal/wallet"
 	"github.com/Dentsun/allowance/internal/web"
 )
@@ -76,6 +79,16 @@ func run() error {
 		return err
 	}
 	owners.WarmUp()
+	// Before any outbound client is built: they read the tracer provider and propagator as they are made (ADR 0043).
+	shutdownTraces, err := telemetry.Setup(context.Background(), "allowance-gateway")
+	if err != nil {
+		return fmt.Errorf("set up tracing: %w", err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = shutdownTraces(ctx)
+	}()
 	pool, err := pgxpool.New(context.Background(), cfg.DatabaseURL)
 	if err != nil {
 		return fmt.Errorf("open database pool: %w", err)
@@ -91,10 +104,11 @@ func run() error {
 
 	// The dial does not connect, so a wrong URL shows up at the first payment. Its error repeats the URL, which may
 	// hold a provider key, so it is replaced.
-	eth, err := ethclient.DialContext(context.Background(), cfg.ChainRPCURL)
+	rpcClient, err := rpc.DialOptions(context.Background(), cfg.ChainRPCURL, rpc.WithHTTPClient(&http.Client{Transport: telemetry.RPCTransport(http.DefaultTransport)}))
 	if err != nil {
 		return errors.New("dial the chain RPC: ALLOWANCE_CHAIN_RPC_URL is not usable")
 	}
+	eth := ethclient.NewClient(rpcClient)
 	defer eth.Close()
 	signer := wallet.NewSoftwareSigner(wallets, func(ctx context.Context, ref string) ([]byte, error) {
 		return db.New(pool).GetWalletKey(ctx, ref)
@@ -113,25 +127,38 @@ func run() error {
 		cardIssuers[issuer.Drizzle] = client
 	}
 	agentLinks := links.New(pool, clock.System{}, cardIssuers, issuerSecrets, issuerCards)
+	// Never log the key or its address: the mode is enough to tell which relayer runs.
+	relayer := wallet.NewRelayer(eth, cfg.ChainID, cfg.TokenAddress, cfg.RelayerKey)
+	if relayer == nil {
+		slog.Info("withdrawals off: no relayer key and the chain is not Anvil")
+	} else {
+		slog.Info("withdrawals on", "relayer_mode", relayer.Mode())
+	}
 	pay := purchases.NewService(pool, clock.System{}, budget.NewService(pool, clock.System{}, chain), chain, signedPayments,
-		purchases.Settings{ChainID: cfg.ChainID, Token: cfg.TokenAddress, HTTPHosts: cfg.SellerHTTPHosts, PaymentProviders: cfg.PaymentProviders, Cards: agentLinks})
+		purchases.Settings{ChainID: cfg.ChainID, Token: cfg.TokenAddress, HTTPHosts: cfg.SellerHTTPHosts, PaymentProviders: cfg.PaymentProviders, Cards: agentLinks, Relayer: relayer})
 
+	balances := budget.NewReader(pool, chain, agentLinks)
+	taskSvc := tasks.New(clock.System{}, tasks.Limits{Steps: cfg.TaskMaxSteps, Duration: cfg.TaskMaxDuration, CostMicro: cfg.TaskMaxCostMicro})
+
+	// Before the router, so the activity streams end on shutdown instead of holding srv.Shutdown to its deadline.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	router := api.NewRouter(api.Deps{Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: api.DeriveFingerprintKey(cfg.JWTKey), Replies: replies, Wallets: wallets,
-		Issuers: issuers, IssuerSecrets: issuerSecrets, Links: agentLinks,
-		MCP: mcp.NewHandler(mcp.Deps{Pool: pool, Pay: pay, Reader: budget.NewReader(pool, chain, agentLinks)})})
+		Issuers: issuers, IssuerSecrets: issuerSecrets, Links: agentLinks, Tasks: taskSvc, Balances: balances, Done: ctx.Done(), Withdrawals: pay,
+		MCP: mcp.NewHandler(mcp.Deps{Pool: pool, Pay: pay, Reader: balances, Tasks: taskSvc})})
 	srv := &http.Server{
 		Addr:              net.JoinHostPort(cfg.HTTPHost, strconv.Itoa(cfg.HTTPPort)),
 		Handler:           web.New(web.Deps{API: router, Tokens: tokens}),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	// The background jobs write to the pool, so they must have stopped before the deferred pool.Close runs.
 	jobsCtx, stopJobs := context.WithCancel(ctx)
 	var jobs sync.WaitGroup
 	jobs.Go(func() { purchases.NewReconciler(pay).Run(jobsCtx) })
+	jobs.Go(func() { purchases.NewReconciler(pay).RunRefunds(jobsCtx, cfg.RefundCheckInterval) })
 	jobs.Go(func() { api.RunIdempotencySweep(jobsCtx, pool, clock.System{}, time.Hour) })
+	jobs.Go(func() { tasks.RunSweep(jobsCtx, pool, taskSvc, time.Minute) })
 	jobs.Go(func() {
 		connections.NewChecker(pool, issuerSecrets, verifiers, clock.System{}, cfg.IssuerCheckInterval).Run(jobsCtx)
 	})

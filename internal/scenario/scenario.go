@@ -68,7 +68,7 @@ type Rules struct {
 	AllowedSellers []string `yaml:"allowed_sellers"`
 }
 
-// Step is one thing the harness does. Exactly one of Tool, Fault, Wait, Owner, Issuer and Check is set.
+// Step is one thing the harness does. Exactly one of Tool, Fault, Wait, Owner, Issuer, Check and Shop is set.
 type Step struct {
 	// Agent names who makes the call, or whom an issuer step or a check is about; a call defaults to the first agent.
 	Agent string         `yaml:"agent"`
@@ -87,6 +87,16 @@ type Step struct {
 	Owner   *OwnerAction  `yaml:"owner"`
 	Issuer  *IssuerAction `yaml:"issuer"`
 	Check   *IssuerCheck  `yaml:"check"`
+	Shop    *ShopAction   `yaml:"shop"`
+}
+
+// ShopAction is an admin step at Shop3 on the order a pay_checkout session made, which the shop's operator would do
+// out of the gateway's sight. Exactly one field is set, naming the session.
+type ShopAction struct {
+	// Ship has the shop capture the order's payment (it also ships by itself after a short delay).
+	Ship string `yaml:"ship"`
+	// Refund has the shop refund the order: the gateway learns of it from the shop's order, not from this step.
+	Refund string `yaml:"refund"`
 }
 
 // OwnerAction is one owner call about the issuer. Exactly one field is set (Allocation goes with Connect).
@@ -105,6 +115,10 @@ type IssuerAction struct {
 	Rule string `yaml:"rule"`
 	// Revoke revokes the owner's current key pair.
 	Revoke bool `yaml:"revoke"`
+	// CloseDay closes the issuer's business day as its operator does (drizzlectl close-day): clearing is cut and netted,
+	// and the settlement is sent. Only the real issuer has a day to close, so it needs mode: smoke.
+	CloseDay bool   `yaml:"close_day"`
+	Mode     string `yaml:"mode"`
 }
 
 // IssuerCheck reads what the gateway's replies do not show. Every fact set must hold, and the check polls until they
@@ -120,8 +134,16 @@ type IssuerCheck struct {
 	Connection string `yaml:"connection"`
 	// TrialBalance ok means the issuer's books balance.
 	TrialBalance string `yaml:"trial_balance"`
-	// Mode smoke marks a check only the real issuer can answer (held money, the trial balance). Against the fake it is
-	// logged and not run (ADR 0007).
+	// Cleared is the USD of the agent's allocations that have cleared: what the issuer posted against its sub-account, as
+	// the allocations less its posted balance. It shows after the issuer's day close.
+	Cleared string `yaml:"cleared"`
+	// Settled ok means the last day close ended with the day's settlement confirmed.
+	Settled string `yaml:"settled"`
+	// Trace lists the services that must have spans in the trace of the agent's last tool call, read from the issuer's
+	// trace store by trace ID (ADR 0043).
+	Trace []string `yaml:"trace"`
+	// Mode smoke marks a check only the real issuer can answer (held money, the trial balance, a cleared capture, a
+	// settlement, a trace). Against the fake it is logged and not run (ADR 0007).
 	Mode   string `yaml:"mode"`
 	Within string `yaml:"within"`
 }
@@ -174,8 +196,8 @@ func Parse(data []byte) (*Scenario, error) {
 }
 
 func (s Step) check(ids map[string]bool, hasIssuer bool) error {
-	if count(s.Tool != "", s.Fault != nil, s.Wait != "", s.Owner != nil, s.Issuer != nil, s.Check != nil) != 1 {
-		return errors.New("set exactly one of tool, fault, wait, owner, issuer and check")
+	if count(s.Tool != "", s.Fault != nil, s.Wait != "", s.Owner != nil, s.Issuer != nil, s.Check != nil, s.Shop != nil) != 1 {
+		return errors.New("set exactly one of tool, fault, wait, owner, issuer, check and shop")
 	}
 	if s.Agent != "" && !ids[s.Agent] {
 		return fmt.Errorf("agent %q is not declared", s.Agent)
@@ -187,6 +209,10 @@ func (s Step) check(ids map[string]bool, hasIssuer bool) error {
 		return errors.New("session goes only with pay_checkout")
 	}
 	switch {
+	case s.Shop != nil:
+		if (s.Shop.Ship == "") == (s.Shop.Refund == "") {
+			return errors.New("shop needs exactly one of ship and refund, each naming a session")
+		}
 	case s.Owner != nil:
 		return s.Owner.check(ids)
 	case s.Issuer != nil:
@@ -243,8 +269,12 @@ func (o OwnerAction) check(ids map[string]bool) error {
 
 func (a IssuerAction) check(agent string) error {
 	switch {
-	case (a.Rule == "") == !a.Revoke:
-		return errors.New("issuer needs exactly one of rule and revoke")
+	case count(a.Rule != "", a.Revoke, a.CloseDay) != 1:
+		return errors.New("issuer needs exactly one of rule, revoke and close_day")
+	case a.Mode != "" && a.Mode != "smoke":
+		return errors.New("mode can only be smoke")
+	case a.CloseDay && a.Mode != "smoke":
+		return errors.New("close_day is done only at the real issuer: mark the step mode: smoke")
 	case a.Rule != "" && !slices.Contains(issuerRules, a.Rule):
 		return fmt.Errorf("unknown issuer rule %q", a.Rule)
 	case a.Rule != "" && agent == "":
@@ -254,10 +284,11 @@ func (a IssuerAction) check(agent string) error {
 }
 
 func (c IssuerCheck) check(agent string) error {
-	if count(c.MainBalance != "", c.Available != "", c.Held != "", c.Link != "", c.Connection != "", c.TrialBalance != "") == 0 {
+	if count(c.MainBalance != "", c.Available != "", c.Held != "", c.Link != "", c.Connection != "", c.TrialBalance != "",
+		c.Cleared != "", c.Settled != "", len(c.Trace) > 0) == 0 {
 		return errors.New("check needs at least one fact")
 	}
-	for _, amount := range []string{c.MainBalance, c.Available, c.Held} {
+	for _, amount := range []string{c.MainBalance, c.Available, c.Held, c.Cleared} {
 		if amount == "" {
 			continue
 		}
@@ -266,8 +297,8 @@ func (c IssuerCheck) check(agent string) error {
 		}
 	}
 	switch {
-	case (c.Available != "" || c.Held != "" || c.Link != "") && agent == "":
-		return errors.New("available, held and link checks need the step's agent")
+	case (c.Available != "" || c.Held != "" || c.Link != "" || c.Cleared != "" || len(c.Trace) > 0) && agent == "":
+		return errors.New("available, held, link, cleared and trace checks need the step's agent")
 	case c.Link != "" && c.Link != "closed":
 		return errors.New("link can only be checked for closed")
 	case c.Connection != "" && c.Connection != "active" && c.Connection != "broken":
@@ -276,8 +307,12 @@ func (c IssuerCheck) check(agent string) error {
 		return errors.New("trial_balance can only be ok")
 	case c.Mode != "" && c.Mode != "smoke":
 		return errors.New("mode can only be smoke")
-	case (c.Held != "" || c.TrialBalance != "") && c.Mode != "smoke":
-		return errors.New("held and trial_balance are seen only by the real issuer: mark the check mode: smoke")
+	case c.Settled != "" && c.Settled != "ok":
+		return errors.New("settled can only be ok")
+	case slices.Contains(c.Trace, ""):
+		return errors.New("trace names services, and none may be empty")
+	case (c.Held != "" || c.TrialBalance != "" || c.Cleared != "" || c.Settled != "" || len(c.Trace) > 0) && c.Mode != "smoke":
+		return errors.New("held, trial_balance, cleared, settled and trace are seen only by the real issuer: mark the check mode: smoke")
 	}
 	if c.Within != "" {
 		if _, err := time.ParseDuration(c.Within); err != nil {

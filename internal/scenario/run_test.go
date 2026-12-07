@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,6 +26,12 @@ type payIn struct {
 type payOut struct {
 	Status     string `json:"status"`
 	PaymentRef string `json:"payment_ref,omitempty"`
+	OrderID    string `json:"order_id,omitempty"`
+}
+
+type checkoutIn struct {
+	ShopURL           string `json:"shop_url"`
+	CheckoutSessionID string `json:"checkout_session_id"`
 }
 
 // fakeGateway serves the few owner routes, one MCP tool and a JSON-RPC node, and records what the runner did.
@@ -43,6 +50,8 @@ type fakeGateway struct {
 	deletes  atomic.Int32
 	// issuerCalls records the issuer routes: method, path and, for a connect or a link, the body.
 	issuerCalls []string
+	// traceparents is the traceparent header of every request to /mcp that carried one.
+	traceparents []string
 }
 
 func (g *fakeGateway) record(r *http.Request) {
@@ -128,6 +137,12 @@ func newFakeGateway(t *testing.T, opts ...func(*fakeGateway)) *fakeGateway {
 		}
 		return nil, payOut{Status: "approved", PaymentRef: "0xabc"}, nil
 	})
+	sdk.AddTool(server, &sdk.Tool{Name: "pay_checkout"}, func(_ context.Context, _ *sdk.CallToolRequest, in checkoutIn) (*sdk.CallToolResult, payOut, error) {
+		if in.CheckoutSessionID == "cs_declined" {
+			return nil, payOut{Status: "declined"}, nil
+		}
+		return nil, payOut{Status: "approved", OrderID: "ord_" + in.CheckoutSessionID}, nil
+	})
 	mcpHandler := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return server }, &sdk.StreamableHTTPOptions{Stateless: !g.stateful, JSONResponse: true})
 	mux.Handle("/mcp", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodDelete {
@@ -135,6 +150,9 @@ func newFakeGateway(t *testing.T, opts ...func(*fakeGateway)) *fakeGateway {
 		}
 		g.mu.Lock()
 		g.payAuth = append(g.payAuth, r.Header.Get("Authorization"))
+		if tp := r.Header.Get("traceparent"); tp != "" {
+			g.traceparents = append(g.traceparents, tp)
+		}
 		g.mu.Unlock()
 		mcpHandler.ServeHTTP(w, r)
 	}))
@@ -283,6 +301,9 @@ type stubIssuer struct {
 	smoke bool
 	calls []string
 	main  int64
+	// dayStatus is the batch status CloseDay reports, and services what TraceServices finds in a trace.
+	dayStatus string
+	services  []string
 }
 
 func (s *stubIssuer) Smoke() bool { return s.smoke }
@@ -315,7 +336,15 @@ func (s *stubIssuer) SetCard(_ context.Context, agent, outcome string) (bool, er
 func (s *stubIssuer) MainBalance(context.Context) (int64, error) { return s.main, nil }
 func (s *stubIssuer) Agent(_ context.Context, agent string) (AgentFunds, error) {
 	s.calls = append(s.calls, "read agent "+agent)
-	return AgentFunds{AvailableMicros: 50_000_000}, nil
+	return AgentFunds{AvailableMicros: 50_000_000, PostedMicros: 15_000_000}, nil
+}
+func (s *stubIssuer) CloseDay(context.Context) (string, error) {
+	s.calls = append(s.calls, "close day")
+	return s.dayStatus, nil
+}
+func (s *stubIssuer) TraceServices(_ context.Context, traceID string) ([]string, error) {
+	s.calls = append(s.calls, "trace "+traceID)
+	return s.services, nil
 }
 
 const issuerRunDoc = `
@@ -386,5 +415,238 @@ func TestRun_SmokeOnlyCheckIsNotRunInFakeMode(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(iss.calls, ","), "read agent") {
 		t.Errorf("issuer calls = %v: against the real issuer the smoke-only check must run", iss.calls)
+	}
+}
+
+func TestRun_EvidenceHoldsEveryReplyAndTheKeysMade(t *testing.T) {
+	g := newFakeGateway(t)
+	sc, err := Parse([]byte(runDoc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runner(g, io.Discard, &recordedFaults{})
+	r.Evidence = &Evidence{}
+	if err := r.Run(context.Background(), sc); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(r.Evidence.Replies()); got != 7 {
+		t.Errorf("%d replies, want 7 (1 + 5 parallel + 1)", got)
+	}
+	for _, s := range r.Evidence.Replies() {
+		if !strings.Contains(s.Text, `"status"`) || !strings.Contains(s.Name, "pay_x402") {
+			t.Errorf("reply %+v does not read as a pay reply", s)
+		}
+	}
+	var keys []string
+	for _, k := range r.Evidence.Known() {
+		keys = append(keys, k.Label+"="+k.Value)
+	}
+	if strings.Join(keys, " ") != "agent key=alw_key1 agent key=alw_key2" || len(r.Evidence.AgentIDs()) != 2 {
+		t.Errorf("known %v, agents %v; want both agents' keys and IDs", keys, r.Evidence.AgentIDs())
+	}
+}
+
+func TestRun_EvidenceHoldsTheIssuerSecret(t *testing.T) {
+	g := newFakeGateway(t)
+	sc, err := Parse([]byte(issuerRunDoc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runner(g, io.Discard, nil)
+	r.Issuer, r.Evidence = &stubIssuer{}, &Evidence{}
+	if err := r.Run(context.Background(), sc); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, k := range r.Evidence.Known() {
+		found = found || (k.Label == "issuer secret" && k.Value == "stub-secret")
+	}
+	if !found {
+		t.Errorf("known = %v, want the issuer's pair secret", r.Evidence.Known())
+	}
+}
+
+const smokeRunDoc = `
+name: smoke
+issuer: {fund: "100.00"}
+agents:
+  - id: a
+    rules: {per_purchase: "50.00", daily: "100.00"}
+steps:
+  - owner: {connect: a, allocation: "50.00"}
+  - {agent: a, tool: pay_x402, args: {url: "http://seller:8080/nft/1", request_id: r1}, expect: {status: approved}}
+  - issuer: {close_day: true, mode: smoke}
+  - {agent: a, check: {cleared: "35.00", mode: smoke}}
+  - {check: {settled: ok, mode: smoke}}
+  - {agent: a, check: {trace: [allowance-gateway, shop3], mode: smoke, within: 1s}}
+`
+
+func TestRun_SmokeKindsAreSkippedAgainstTheFake(t *testing.T) {
+	g := newFakeGateway(t)
+	sc, err := Parse([]byte(smokeRunDoc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	iss := &stubIssuer{}
+	var out bytes.Buffer
+	r := runner(g, &out, nil)
+	r.Issuer = iss
+	if err := r.Run(context.Background(), sc); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	if got := strings.Join(iss.calls, ","); strings.Contains(got, "close day") || strings.Contains(got, "read agent") || strings.Contains(got, "trace ") {
+		t.Errorf("issuer calls = %s: a smoke-only step reached the fake", got)
+	}
+	if n := strings.Count(out.String(), "smoke only"); n != 4 {
+		t.Errorf("%d steps skipped as smoke only, want 4:\n%s", n, out.String())
+	}
+}
+
+// The runner sends a traceparent on a tool call and, in a trace check, asks the issuer's trace store for that call's
+// trace ID: one trace crosses the gateway, the shop and the issuer (ADR 0043).
+func TestRun_SmokeKindsRunAgainstTheRealIssuer(t *testing.T) {
+	g := newFakeGateway(t)
+	sc, err := Parse([]byte(smokeRunDoc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	iss := &stubIssuer{smoke: true, dayStatus: "settled", services: []string{"allowance-gateway", "shop3", "card-auth"}}
+	r := runner(g, io.Discard, nil)
+	r.Issuer = iss
+	if err := r.Run(context.Background(), sc); err != nil {
+		t.Fatal(err)
+	}
+	if len(g.traceparents) == 0 {
+		t.Fatal("no tool call carried a traceparent")
+	}
+	m := regexp.MustCompile(`^00-([0-9a-f]{32})-[0-9a-f]{16}-01$`).FindStringSubmatch(g.traceparents[len(g.traceparents)-1])
+	if m == nil {
+		t.Fatalf("traceparent %q is not a sampled W3C one", g.traceparents[len(g.traceparents)-1])
+	}
+	if got := strings.Join(iss.calls, ","); !strings.Contains(got, "close day") || !strings.HasSuffix(got, "trace "+m[1]) {
+		t.Errorf("issuer calls = %s, want the close and then the trace of the tool call's ID %s", got, m[1])
+	}
+}
+
+func TestRun_TheCheckNamesWhatIsNotYetTrue(t *testing.T) {
+	for name, tc := range map[string]struct {
+		iss  *stubIssuer
+		want string
+	}{
+		"a service missing from the trace": {&stubIssuer{smoke: true, dayStatus: "settled", services: []string{"allowance-gateway"}}, "shop3"},
+		"a day that is not settled":        {&stubIssuer{smoke: true, dayStatus: "computed", services: []string{"allowance-gateway", "shop3"}}, "computed"},
+	} {
+		g := newFakeGateway(t)
+		sc, err := Parse([]byte(strings.Replace(smokeRunDoc, "{check: {settled: ok, mode: smoke}}", "{check: {settled: ok, mode: smoke, within: 1s}}", 1)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := runner(g, io.Discard, nil)
+		r.Issuer = tc.iss
+		if err := r.Run(context.Background(), sc); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: error = %v, want one that names %q", name, err, tc.want)
+		}
+	}
+}
+
+// recordingShop serves the checkout-session create route and the admin routes, and records each admin call.
+type recordingShop struct {
+	*httptest.Server
+	mu    sync.Mutex
+	calls []string
+	keys  []string
+}
+
+func newRecordingShop(t *testing.T) *recordingShop {
+	t.Helper()
+	s := &recordingShop{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /checkout_sessions", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":"s1"}`))
+	})
+	mux.HandleFunc("POST /v1/orders/{id}/{verb}", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.calls = append(s.calls, r.URL.Path+" "+r.Header.Get("Authorization"))
+		s.keys = append(s.keys, r.Header.Get("Idempotency-Key"))
+		if r.Header.Get("Authorization") != "Bearer shop-admin" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`{}`))
+	})
+	s.Server = httptest.NewServer(mux)
+	t.Cleanup(s.Close)
+	return s
+}
+
+const shopRunDoc = `
+name: shop
+agents:
+  - id: a
+    rules: {per_purchase: "50.00", daily: "100.00"}
+steps:
+  - {tool: pay_checkout, session: tee, args: {shop_url: "http://shop:8082"}, expect: {status: approved, order_id: "<nonempty>"}}
+  - {shop: {ship: tee}}
+  - {shop: {refund: tee}}
+`
+
+func TestRun_ShopStepsShipThenRefundTheOrderOfTheSession(t *testing.T) {
+	g, shop := newFakeGateway(t), newRecordingShop(t)
+	sc, err := Parse([]byte(shopRunDoc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runner(g, io.Discard, nil)
+	r.Shop, r.ShopAdminKey = shop.URL, "shop-admin"
+	if err := r.Run(context.Background(), sc); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"/v1/orders/ord_s1/ship Bearer shop-admin", "/v1/orders/ord_s1/refund Bearer shop-admin"}
+	if strings.Join(shop.calls, ",") != strings.Join(want, ",") {
+		t.Errorf("shop calls %v, want %v", shop.calls, want)
+	}
+	if len(shop.keys) != 2 || shop.keys[0] == "" || shop.keys[0] == shop.keys[1] {
+		t.Errorf("idempotency keys %v: want one fresh key per call", shop.keys)
+	}
+}
+
+func TestRun_ShopStepNeedsAnApprovedOrderAndTheAdminKey(t *testing.T) {
+	g, shop := newFakeGateway(t), newRecordingShop(t)
+	plain := strings.Replace(shopRunDoc, `expect: {status: approved, order_id: "<nonempty>"}`, `expect: {status: approved}`, 1)
+	cases := map[string]struct {
+		doc, key string
+	}{
+		"no order":     {strings.Replace(shopRunDoc, "{shop: {ship: tee}}", "{shop: {ship: other}}", 1), "shop-admin"},
+		"no admin key": {plain, ""},
+	}
+	for name, c := range cases {
+		sc, err := Parse([]byte(c.doc))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := runner(g, io.Discard, nil)
+		r.Shop, r.ShopAdminKey = shop.URL, c.key
+		if err := r.Run(context.Background(), sc); err == nil || !strings.Contains(err.Error(), "step 2") {
+			t.Errorf("%s: error = %v, want one naming step 2", name, err)
+		}
+	}
+	if len(shop.calls) != 0 {
+		t.Errorf("shop calls %v, want none", shop.calls)
+	}
+}
+
+func TestRun_ShopStepShowsTheShopsStatusNotItsBody(t *testing.T) {
+	g, shop := newFakeGateway(t), newRecordingShop(t)
+	sc, err := Parse([]byte(shopRunDoc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runner(g, io.Discard, nil)
+	r.Shop, r.ShopAdminKey = shop.URL, "wrong-key"
+	err = r.Run(context.Background(), sc)
+	if err == nil || !strings.Contains(err.Error(), "answered 401") || strings.Contains(err.Error(), "wrong-key") {
+		t.Fatalf("error = %v, want the status and no key", err)
 	}
 }
