@@ -107,7 +107,7 @@ func TestAgentsList_IncludeBalances_AnswersWithinOverallBound(t *testing.T) {
 	e := newEnv(t)
 	token, _ := e.connectedOwner("bound@example.com", 200)
 	ids := e.onboardedAgents(token, 20)
-	e.reader.Timeout = 400 * time.Millisecond
+	e.reader.Timeout = time.Second
 	e.hangCards(ids[0], ids[7], ids[13])
 
 	start := time.Now()
