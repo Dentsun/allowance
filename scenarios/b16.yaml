@@ -1,0 +1,25 @@
+# B16: in one run an agent reads both balances, buys a $35 item by card and a $2 NFT from its wallet, and the one daily
+# counter holds both. Against Drizzle the $35 is a hold on the sub-account (the card's own amounts are not asserted
+# after it: the fake issuer does not hold money).
+name: B16
+description: get_budget shows both balances; the goods go through the card, the NFT through the wallet, and the daily counter counts both
+issuer: {fund: "100.00"}
+agents:
+  - id: a
+    rules: {per_purchase: "50.00", daily: "100.00", allowed_sellers: [shop]}
+    fund: "5.00"
+steps:
+  - owner: {connect: a, allocation: "50.00"}
+  # The issuer's card and rules reach its authorizer through its event stream.
+  - wait: 3s
+  - {tool: get_budget, expect: {wallet: {available: "5.00"}, card: {connected: true, status: active, available: "50.00", held: "0.00"}, rules: {spent_today: "0.00"}}}
+  - tool: pay_checkout
+    session: tee
+    args: {shop_url: "http://shop:8082"}
+    expect: {status: approved, source: card, amount: "35.00", order_id: "<nonempty>"}
+  - tool: pay_x402
+    args: {url: "http://shop:8082/v1/nfts/stamp-04/purchase", method: POST, request_id: b16-nft}
+    expect: {status: approved, amount: "2.00", currency: USDC, source: wallet, payment_ref: "<txhash>"}
+  - {tool: get_budget, expect: {wallet: {available: "3.00", reserved: "0.00"}, card: {connected: true, status: active}, rules: {spent_today: "37.00"}}}
+  - {agent: a, check: {available: "15.00", held: "35.00", mode: smoke}}
+  - check: {main_balance: "50.00"}

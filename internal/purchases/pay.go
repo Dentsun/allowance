@@ -107,6 +107,7 @@ type Input struct {
 	RequestID string
 	Method    string // empty means GET
 	Body      string
+	TaskID    *uuid.UUID // the agent's open task, nil when it has none
 }
 
 // request is an Input that passed validation, or one call the gateway makes to a seller.
@@ -218,13 +219,18 @@ func (s *Service) Pay(ctx context.Context, agent db.Agent, in Input) (Result, er
 	if err != nil {
 		return unrecorded(reasons.SellerError), nil
 	}
-	// The domain read warms the chain client, so an outage shows here, before anything is stored.
-	if _, err := s.chain.Domain(ctx); err != nil {
+	// The domain read warms the chain client, so an outage shows here, before anything is stored. A node that hangs
+	// is cut off at the bound, so the caller hears processor_unavailable and not its own timeout.
+	domainCtx, cancelDomain := context.WithTimeout(ctx, dbTimeout)
+	_, err = s.chain.Domain(domainCtx)
+	cancelDomain()
+	if err != nil {
 		return s.chainDown(ctx, "domain", err)
 	}
 
 	out, err := s.budget.Reserve(ctx, budget.Request{
 		AgentID: agent.ID, DedupeKey: r.id, Rail: "x402", Source: "wallet", SellerHost: r.host, Category: desc.Category, Currency: "USDC", AmountMicro: amount,
+		TaskID: in.TaskID,
 	})
 	switch {
 	case errors.Is(err, budget.ErrBalanceUnavailable):

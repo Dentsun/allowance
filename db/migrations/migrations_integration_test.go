@@ -149,6 +149,9 @@ func TestSchema_Integration_SafetyConstraints(t *testing.T) {
 		{"negative usage", `insert into limit_usage (agent_id, usage_date, used_micro) values ($1, current_date, -1)`, []any{agentID}, "23514"},
 		{"duplicate owner email", `insert into owners (email, password_hash) values ('a@b.co', 'x')`, nil, "23505"},
 		{"uppercase owner email", `insert into owners (email, password_hash) values ('C@B.CO', 'x')`, nil, "23514"},
+		// ADR 0040: one open task per agent.
+		{"second open task for one agent", `insert into tasks (agent_id, prompt, brain) values ($1, 'p', 'llm')`, []any{agentID}, ""},
+		{"unknown brain", `insert into tasks (agent_id, prompt, brain, status) values ($1, 'p', 'gpt', 'done')`, []any{agentID}, "23514"},
 	}
 	// The first reservation must succeed; the second is the 23505 case.
 	for _, c := range checks {

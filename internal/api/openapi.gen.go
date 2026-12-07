@@ -14,6 +14,24 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
+// Defines values for ActivityKind.
+const (
+	ActivityKindTask     ActivityKind = "task"
+	ActivityKindToolCall ActivityKind = "tool_call"
+)
+
+// Valid indicates whether the value is a known member of the ActivityKind enum.
+func (e ActivityKind) Valid() bool {
+	switch e {
+	case ActivityKindTask:
+		return true
+	case ActivityKindToolCall:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AgentStatus.
 const (
 	AgentStatusActive AgentStatus = "active"
@@ -188,6 +206,100 @@ func (e PurchaseStatus) Valid() bool {
 	}
 }
 
+// Defines values for TaskBrain.
+const (
+	TaskBrainLlm     TaskBrain = "llm"
+	TaskBrainOutside TaskBrain = "outside"
+	TaskBrainScript  TaskBrain = "script"
+)
+
+// Valid indicates whether the value is a known member of the TaskBrain enum.
+func (e TaskBrain) Valid() bool {
+	switch e {
+	case TaskBrainLlm:
+		return true
+	case TaskBrainOutside:
+		return true
+	case TaskBrainScript:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TaskStatus.
+const (
+	Done         TaskStatus = "done"
+	Failed       TaskStatus = "failed"
+	LimitReached TaskStatus = "limit_reached"
+	Queued       TaskStatus = "queued"
+	Running      TaskStatus = "running"
+	Stopped      TaskStatus = "stopped"
+)
+
+// Valid indicates whether the value is a known member of the TaskStatus enum.
+func (e TaskStatus) Valid() bool {
+	switch e {
+	case Done:
+		return true
+	case Failed:
+		return true
+	case LimitReached:
+		return true
+	case Queued:
+		return true
+	case Running:
+		return true
+	case Stopped:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TaskCreateBrain.
+const (
+	TaskCreateBrainLlm     TaskCreateBrain = "llm"
+	TaskCreateBrainOutside TaskCreateBrain = "outside"
+	TaskCreateBrainScript  TaskCreateBrain = "script"
+)
+
+// Valid indicates whether the value is a known member of the TaskCreateBrain enum.
+func (e TaskCreateBrain) Valid() bool {
+	switch e {
+	case TaskCreateBrainLlm:
+		return true
+	case TaskCreateBrainOutside:
+		return true
+	case TaskCreateBrainScript:
+		return true
+	default:
+		return false
+	}
+}
+
+// Activity defines model for Activity.
+type Activity struct {
+	CreatedAt time.Time          `json:"created_at"`
+	Id        openapi_types.UUID `json:"id"`
+
+	// Input The tool's arguments, or what happened to the task, with secrets redacted.
+	Input any          `json:"input"`
+	Kind  ActivityKind `json:"kind"`
+
+	// Output What the tool returned, or the task's state after the change, with secrets redacted.
+	Output any `json:"output"`
+
+	// TaskId The task the row belongs to, or null for a tool call made with no task.
+	TaskId *openapi_types.UUID `json:"task_id"`
+
+	// Tool The tool called, or empty for a task row.
+	Tool string `json:"tool"`
+}
+
+// ActivityKind defines model for Activity.Kind.
+type ActivityKind string
+
 // Agent defines model for Agent.
 type Agent struct {
 	CreatedAt time.Time          `json:"created_at"`
@@ -277,6 +389,27 @@ type AgentWithKey struct {
 // AgentWithKeyStatus defines model for AgentWithKey.Status.
 type AgentWithKeyStatus string
 
+// Balances defines model for Balances.
+type Balances struct {
+	// Card Connected is false and everything else is left out for an agent with no card.
+	Card   CardBalance   `json:"card"`
+	Wallet WalletBalance `json:"wallet"`
+}
+
+// CardBalance Connected is false and everything else is left out for an agent with no card.
+type CardBalance struct {
+	// Available USD. Only when the status is active.
+	Available *string `json:"available,omitempty"`
+	Connected bool    `json:"connected"`
+	Currency  *string `json:"currency,omitempty"`
+
+	// Held USD held by the issuer for payments in flight. Only when the status is active.
+	Held *string `json:"held,omitempty"`
+
+	// Status The card link status (active, closing, closed), or unavailable when the issuer did not answer in time.
+	Status *string `json:"status,omitempty"`
+}
+
 // Credentials defines model for Credentials.
 type Credentials struct {
 	Email    string `json:"email"`
@@ -287,7 +420,7 @@ type Credentials struct {
 type Error struct {
 	Message string `json:"message"`
 
-	// Reason One of invalid_request, unauthorized, invalid_credentials, not_found, method_not_allowed, email_taken, agent_closed, idempotency_conflict, request_too_large, connection_rejected, missing_scope, account_not_single, connection_in_use, issuer_unavailable, no_connection, already_connected, not_connected, issuer_conflict, insufficient_funds, internal_error.
+	// Reason One of invalid_request, unauthorized, invalid_credentials, not_found, method_not_allowed, email_taken, agent_closed, idempotency_conflict, request_too_large, connection_rejected, missing_scope, account_not_single, connection_in_use, issuer_unavailable, no_connection, already_connected, not_connected, issuer_conflict, insufficient_funds, task_open, task_not_open, balance_unavailable, internal_error.
 	Reason string `json:"reason"`
 }
 
@@ -428,6 +561,67 @@ type Session struct {
 	Token     string    `json:"token"`
 }
 
+// Task defines model for Task.
+type Task struct {
+	AgentId openapi_types.UUID `json:"agent_id"`
+	Brain   TaskBrain          `json:"brain"`
+
+	// Cost Model cost the runner reported, in USD.
+	Cost       string             `json:"cost"`
+	CreatedAt  time.Time          `json:"created_at"`
+	EndedAt    *time.Time         `json:"ended_at"`
+	Id         openapi_types.UUID `json:"id"`
+	MaxCost    string             `json:"max_cost"`
+	MaxSeconds int32              `json:"max_seconds"`
+	MaxSteps   int32              `json:"max_steps"`
+	Prompt     string             `json:"prompt"`
+	StartedAt  *time.Time         `json:"started_at"`
+	Status     TaskStatus         `json:"status"`
+	Steps      int32              `json:"steps"`
+
+	// Summary What the agent said it did, set by finish_task.
+	Summary string `json:"summary"`
+}
+
+// TaskBrain defines model for Task.Brain.
+type TaskBrain string
+
+// TaskStatus defines model for Task.Status.
+type TaskStatus string
+
+// TaskCreate defines model for TaskCreate.
+type TaskCreate struct {
+	// Brain A label for who drives the task. Defaults to llm.
+	Brain *TaskCreateBrain `json:"brain,omitempty"`
+
+	// MaxCost Model cost in USD, a decimal string above zero and at most the gateway's maximum (the default).
+	MaxCost *string `json:"max_cost,omitempty"`
+
+	// MaxSeconds Seconds from the task's first call, from 1 to the gateway's maximum (the default).
+	MaxSeconds *int32 `json:"max_seconds,omitempty"`
+
+	// MaxSteps Tool calls the task may make, from 1 to the gateway's maximum (the default).
+	MaxSteps *int32 `json:"max_steps,omitempty"`
+
+	// Prompt What the agent is to do, 1 to 4000 characters.
+	Prompt string `json:"prompt"`
+}
+
+// TaskCreateBrain A label for who drives the task. Defaults to llm.
+type TaskCreateBrain string
+
+// WalletBalance defines model for WalletBalance.
+type WalletBalance struct {
+	Address string `json:"address"`
+
+	// Available What the wallet can still pay, USDC, a decimal string with at least 2 decimals.
+	Available string `json:"available"`
+	Currency  string `json:"currency"`
+
+	// Reserved What open reservations and pending withdrawals have already promised.
+	Reserved string `json:"reserved"`
+}
+
 // Id defines model for Id.
 type Id = openapi_types.UUID
 
@@ -439,6 +633,9 @@ type IdempotencyKeyOptional = string
 
 // Issuer defines model for Issuer.
 type Issuer = string
+
+// TaskId defines model for TaskId.
+type TaskId = openapi_types.UUID
 
 // ConflictAgentOrKey defines model for ConflictAgentOrKey.
 type ConflictAgentOrKey = Error
@@ -485,6 +682,21 @@ type UpdateAgentParams struct {
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
 }
 
+// ListActivityParams defines parameters for ListActivity.
+type ListActivityParams struct {
+	// Limit How many rows to return, 1 to 200. Defaults to 50.
+	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// StreamActivityParams defines parameters for StreamActivity.
+type StreamActivityParams struct {
+	// After Start after this activity row.
+	After *openapi_types.UUID `form:"after,omitempty" json:"after,omitempty"`
+
+	// LastEventID The last event the client saw; it wins over `after`.
+	LastEventID *openapi_types.UUID `json:"Last-Event-ID,omitempty"`
+}
+
 // DisconnectAgentIssuerParams defines parameters for DisconnectAgentIssuer.
 type DisconnectAgentIssuerParams struct {
 	// IdempotencyKey 1 to 255 visible ASCII characters (0x21 to 0x7E, no spaces). Sign-up keys share one namespace, so send a random key such as a UUID. The same key with the same request replays the first reply.
@@ -525,6 +737,24 @@ type RotateAgentKeyParams struct {
 type ListAgentPurchasesParams struct {
 	// Limit How many purchases to return, 1 to 100. Defaults to 50.
 	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// ListTasksParams defines parameters for ListTasks.
+type ListTasksParams struct {
+	// Limit How many tasks to return, 1 to 100. Defaults to 50.
+	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// CreateTaskParams defines parameters for CreateTask.
+type CreateTaskParams struct {
+	// IdempotencyKey 1 to 255 visible ASCII characters (0x21 to 0x7E, no spaces). Sign-up keys share one namespace, so send a random key such as a UUID. The same key with the same request replays the first reply.
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
+// StopTaskParams defines parameters for StopTask.
+type StopTaskParams struct {
+	// IdempotencyKey 1 to 255 visible ASCII characters (0x21 to 0x7E, no spaces). Sign-up keys share one namespace, so send a random key such as a UUID. The same key with the same request replays the first reply.
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
 }
 
 // DeleteIssuerConnectionParams defines parameters for DeleteIssuerConnection.
@@ -572,6 +802,9 @@ type AllocateAgentIssuerJSONRequestBody = IssuerAmount
 // ReturnAgentIssuerJSONRequestBody defines body for ReturnAgentIssuer for application/json ContentType.
 type ReturnAgentIssuerJSONRequestBody = IssuerAmount
 
+// CreateTaskJSONRequestBody defines body for CreateTask for application/json ContentType.
+type CreateTaskJSONRequestBody = TaskCreate
+
 // PutIssuerConnectionJSONRequestBody defines body for PutIssuerConnection for application/json ContentType.
 type PutIssuerConnectionJSONRequestBody = IssuerConnectionPut
 
@@ -601,6 +834,15 @@ type ServerInterface interface {
 	// UpdateAgent Change one agent's rules or freeze it
 	// (PATCH /v1/agents/{id})
 	UpdateAgent(w http.ResponseWriter, r *http.Request, id Id, params UpdateAgentParams)
+	// ListActivity List one agent's activity
+	// (GET /v1/agents/{id}/activity)
+	ListActivity(w http.ResponseWriter, r *http.Request, id Id, params ListActivityParams)
+	// StreamActivity Watch one agent's activity live
+	// (GET /v1/agents/{id}/activity/stream)
+	StreamActivity(w http.ResponseWriter, r *http.Request, id Id, params StreamActivityParams)
+	// GetAgentBalances Read one agent's wallet and card balances
+	// (GET /v1/agents/{id}/balances)
+	GetAgentBalances(w http.ResponseWriter, r *http.Request, id Id)
 	// DisconnectAgentIssuer Disconnect the agent from the issuer
 	// (DELETE /v1/agents/{id}/issuer)
 	DisconnectAgentIssuer(w http.ResponseWriter, r *http.Request, id Id, params DisconnectAgentIssuerParams)
@@ -622,6 +864,18 @@ type ServerInterface interface {
 	// ListAgentPurchases List one agent's purchases
 	// (GET /v1/agents/{id}/purchases)
 	ListAgentPurchases(w http.ResponseWriter, r *http.Request, id Id, params ListAgentPurchasesParams)
+	// ListTasks List one agent's tasks
+	// (GET /v1/agents/{id}/tasks)
+	ListTasks(w http.ResponseWriter, r *http.Request, id Id, params ListTasksParams)
+	// CreateTask Give the agent a task
+	// (POST /v1/agents/{id}/tasks)
+	CreateTask(w http.ResponseWriter, r *http.Request, id Id, params CreateTaskParams)
+	// GetTask Read one of the agent's tasks
+	// (GET /v1/agents/{id}/tasks/{task})
+	GetTask(w http.ResponseWriter, r *http.Request, id Id, task TaskId)
+	// StopTask Stop the agent's open task
+	// (POST /v1/agents/{id}/tasks/{task}/stop)
+	StopTask(w http.ResponseWriter, r *http.Request, id Id, task TaskId, params StopTaskParams)
 	// ListIssuerConnections List the owner's issuer connections
 	// (GET /v1/issuer-connections)
 	ListIssuerConnections(w http.ResponseWriter, r *http.Request)
@@ -684,6 +938,24 @@ func (_ Unimplemented) UpdateAgent(w http.ResponseWriter, r *http.Request, id Id
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
+// ListActivity List one agent's activity
+// (GET /v1/agents/{id}/activity)
+func (_ Unimplemented) ListActivity(w http.ResponseWriter, r *http.Request, id Id, params ListActivityParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// StreamActivity Watch one agent's activity live
+// (GET /v1/agents/{id}/activity/stream)
+func (_ Unimplemented) StreamActivity(w http.ResponseWriter, r *http.Request, id Id, params StreamActivityParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetAgentBalances Read one agent's wallet and card balances
+// (GET /v1/agents/{id}/balances)
+func (_ Unimplemented) GetAgentBalances(w http.ResponseWriter, r *http.Request, id Id) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
 // DisconnectAgentIssuer Disconnect the agent from the issuer
 // (DELETE /v1/agents/{id}/issuer)
 func (_ Unimplemented) DisconnectAgentIssuer(w http.ResponseWriter, r *http.Request, id Id, params DisconnectAgentIssuerParams) {
@@ -723,6 +995,30 @@ func (_ Unimplemented) RotateAgentKey(w http.ResponseWriter, r *http.Request, id
 // ListAgentPurchases List one agent's purchases
 // (GET /v1/agents/{id}/purchases)
 func (_ Unimplemented) ListAgentPurchases(w http.ResponseWriter, r *http.Request, id Id, params ListAgentPurchasesParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ListTasks List one agent's tasks
+// (GET /v1/agents/{id}/tasks)
+func (_ Unimplemented) ListTasks(w http.ResponseWriter, r *http.Request, id Id, params ListTasksParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// CreateTask Give the agent a task
+// (POST /v1/agents/{id}/tasks)
+func (_ Unimplemented) CreateTask(w http.ResponseWriter, r *http.Request, id Id, params CreateTaskParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetTask Read one of the agent's tasks
+// (GET /v1/agents/{id}/tasks/{task})
+func (_ Unimplemented) GetTask(w http.ResponseWriter, r *http.Request, id Id, task TaskId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// StopTask Stop the agent's open task
+// (POST /v1/agents/{id}/tasks/{task}/stop)
+func (_ Unimplemented) StopTask(w http.ResponseWriter, r *http.Request, id Id, task TaskId, params StopTaskParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -973,6 +1269,137 @@ func (siw *ServerInterfaceWrapper) UpdateAgent(w http.ResponseWriter, r *http.Re
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.UpdateAgent(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListActivity operation middleware
+func (siw *ServerInterfaceWrapper) ListActivity(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id Id
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListActivityParams
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListActivity(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// StreamActivity operation middleware
+func (siw *ServerInterfaceWrapper) StreamActivity(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id Id
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params StreamActivityParams
+
+	// ------------- Optional query parameter "after" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "after", r.URL.Query(), &params.After, runtime.BindQueryParameterOptions{Type: "string", Format: "uuid"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "after"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "after", Err: err})
+		}
+		return
+	}
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Last-Event-ID" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Last-Event-ID")]; found {
+		var LastEventID openapi_types.UUID
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Last-Event-ID", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Last-Event-ID", valueList[0], &LastEventID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: "uuid"})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Last-Event-ID", Err: err})
+			return
+		}
+
+		params.LastEventID = &LastEventID
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.StreamActivity(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetAgentBalances operation middleware
+func (siw *ServerInterfaceWrapper) GetAgentBalances(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id Id
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetAgentBalances(w, r, id)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -1339,6 +1766,200 @@ func (siw *ServerInterfaceWrapper) ListAgentPurchases(w http.ResponseWriter, r *
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ListAgentPurchases(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListTasks operation middleware
+func (siw *ServerInterfaceWrapper) ListTasks(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id Id
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListTasksParams
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListTasks(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CreateTask operation middleware
+func (siw *ServerInterfaceWrapper) CreateTask(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id Id
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params CreateTaskParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = IdempotencyKey
+
+	} else {
+		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateTask(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetTask operation middleware
+func (siw *ServerInterfaceWrapper) GetTask(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id Id
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "task" -------------
+	var task TaskId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "task", chi.URLParam(r, "task"), &task, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "task", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetTask(w, r, id, task)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// StopTask operation middleware
+func (siw *ServerInterfaceWrapper) StopTask(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id Id
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "task" -------------
+	var task TaskId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "task", chi.URLParam(r, "task"), &task, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "task", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params StopTaskParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = IdempotencyKey
+
+	} else {
+		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.StopTask(w, r, id, task, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -1827,7 +2448,28 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 		r.Post(options.BaseURL+"/v1/agents/{id}/issuer/card", wrapper.ReplaceAgentIssuerCard)
 	})
 	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/v1/agents/{id}/balances", wrapper.GetAgentBalances)
+	})
+	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/v1/agents/{id}/purchases", wrapper.ListAgentPurchases)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/v1/agents/{id}/tasks", wrapper.ListTasks)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/v1/agents/{id}/tasks", wrapper.CreateTask)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/v1/agents/{id}/tasks/{task}", wrapper.GetTask)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/v1/agents/{id}/tasks/{task}/stop", wrapper.StopTask)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/v1/agents/{id}/activity", wrapper.ListActivity)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/v1/agents/{id}/activity/stream", wrapper.StreamActivity)
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/v1/purchases/{id}", wrapper.GetPurchase)

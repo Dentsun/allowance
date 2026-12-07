@@ -38,7 +38,6 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 - 0018 Amounts, payees and the token come from the seller's offer and the owner's record, never the tool input
 - 0019 The agent tools are served by the official MCP Go SDK over stateless Streamable HTTP, one agent key per request
 - 0020 Allowance ships an API, a CLI and plain pages (templ, htmx); the combined dashboard lives in Drizzle and Pour
-- 0040 The pages use the shared design tokens and bundled fonts, with no inline style or script (amends 0020)
 - 0021 REST API skeleton and the generator runtime pin
 - 0022 Migrations run by the gateway at start
 - 0023 Owner sign-in: argon2id and HS256 tokens
@@ -55,6 +54,21 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 - 0036 Card checkout: one open purchase per session, tied to it by the purchase key (amends 0029 for an unclear complete)
 - 0037 The Drizzle adapter, a Drizzle-shaped fake server for the gateway check, and three issuer-suite adjustments
 - 0038 make smoke runs Drizzle and Pour as its own Compose project, joined by one network (amends 0031)
+
+## Sprint 3 decisions
+
+- 0040 Tasks without MCP sessions: one open task per agent, opened by the owner or by `start_task`
+- 0041 The activity log: insert-only by a trigger, redacted before insert, live by a polled event stream
+- 0042 The LLM runner: a `Model` interface, Anthropic as the first provider, a fake for tests, a $0.50 cap per task
+- 0043 Trace context on every outbound client, export off by default, and B14 built before Drizzle's settlement
+- 0044 The sprint-3 combined smoke runs two local chains (amends 0031 and 0038)
+- 0045 Withdrawals: owner-only, under the wallet lock, signed by the agent wallet and sent by a relayer
+- 0046 Refunds: the reconciler reads the shop's order hourly and releases the reservation once
+- 0047 The Drizzle adapter follows Drizzle's sub-account contract (drizzle ADR 0077)
+- 0048 Two balances: one shared read, and every chain or issuer read bounded at 5 seconds
+- 0049 The task gate is one SDK middleware with a conditional step; runners claim and report cost by agent key
+- 0051 The agent page: a balances route, a cookie-carried live stream and a form-size cap on its own routes
+- 0052 The design system: shared tokens and bundled fonts, a new stylesheet, server-rendered fragments for the interactions (amends 0020)
 
 ## Adding one
 

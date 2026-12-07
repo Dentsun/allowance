@@ -84,6 +84,16 @@ func open(t *testing.T, url string) *pgxpool.Pool {
 	return pool
 }
 
+// Count runs a query that selects one integer, such as a count(*), and fails the test on an error.
+func Count(t *testing.T, pool *pgxpool.Pool, query string, args ...any) int {
+	t.Helper()
+	var n int
+	if err := pool.QueryRow(context.Background(), query, args...).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
 // URL returns the connection string of a new migrated database, for tests that open their own pools.
 func URL(t *testing.T) string {
 	t.Helper()

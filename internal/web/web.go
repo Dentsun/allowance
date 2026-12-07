@@ -53,10 +53,14 @@ func New(d Deps) http.Handler {
 	page("POST /logout", s.logout)
 	page("GET /agents", s.agents)
 	page("POST /agents", s.createAgent)
-	page("GET /agents/{id}", s.agent)
-	page("POST /agents/{id}/freeze", s.freezeAgent)
-	page("POST /agents/{id}/key", s.rotateKey)
-	page("POST /agents/{id}/close", s.closeAgent)
+	page("GET /agents/{id}", s.agentDetail)
+	page("GET /agents/{id}/activity/stream", s.activityStream)
+	page("POST /agents/{id}/freeze", capForm(s.freeze))
+	page("POST /agents/{id}/rotate", capForm(s.rotate))
+	page("POST /agents/{id}/rules", capForm(s.rules))
+	page("POST /agents/{id}/tasks", capForm(s.giveTask))
+	page("POST /agents/{id}/close", capForm(s.closeAgent))
+	page("POST /agents/{id}/tasks/{task}/stop", capForm(s.stopTask))
 	page("GET /connections", s.connections)
 	page("POST /connections", s.link)
 	page("POST /connections/delete", s.unlink)
@@ -377,111 +381,6 @@ func (s *server) unlink(w http.ResponseWriter, r *http.Request) {
 	default:
 		s.showConnections(w, r, token, connectionsPage{Error: "That connection was not found."})
 	}
-}
-
-// agentPath is the API path of the agent named in the page URL. The ID is parsed first so nothing else in the URL
-// reaches the API path.
-func agentPath(r *http.Request) (string, bool) {
-	id, err := uuid.Parse(r.PathValue("id"))
-	if err != nil {
-		return "", false
-	}
-	return "/v1/agents/" + id.String(), true
-}
-
-func (s *server) agent(w http.ResponseWriter, r *http.Request) {
-	token, ok := s.session(w, r)
-	if !ok {
-		http.Redirect(w, r, "/login", http.StatusSeeOther)
-		return
-	}
-	s.showAgent(w, r, token, agentPage{})
-}
-
-// showAgent renders one agent with p's message over a fresh read of the agent and its purchases.
-func (s *server) showAgent(w http.ResponseWriter, r *http.Request, token string, p agentPage) {
-	path, ok := agentPath(r)
-	status, body := http.StatusNotFound, []byte(nil)
-	if ok {
-		status, body = s.call(r, http.MethodGet, path, token, "", nil)
-	}
-	switch {
-	case status == http.StatusUnauthorized:
-		s.clearSession(w, r)
-		http.Redirect(w, r, "/login", http.StatusSeeOther)
-		return
-	case status == http.StatusNotFound:
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.WriteHeader(http.StatusNotFound)
-		_ = agentMissingView("That agent was not found.").Render(r.Context(), w)
-		return
-	case status != http.StatusOK || json.Unmarshal(body, &p.Agent) != nil:
-		render(w, r, agentMissingView(serverTrouble))
-		return
-	}
-	status, body = s.call(r, http.MethodGet, path+"/purchases?limit=20", token, "", nil)
-	if status != http.StatusOK || json.Unmarshal(body, &p.Purchases) != nil {
-		p.Purchases, p.Error = nil, "The purchases could not be read. "+serverTrouble
-	}
-	p.Idem = newKey()
-	render(w, r, agentView(p))
-}
-
-// agentAction sends one owner action on the agent in the URL with the form's Idempotency-Key. done renders a
-// success; a failure re-renders the agent page with a message.
-func (s *server) agentAction(w http.ResponseWriter, r *http.Request, method, suffix string, in any, done func(token string, body []byte)) {
-	token, ok := s.session(w, r)
-	if !ok {
-		http.Redirect(w, r, "/login", http.StatusSeeOther)
-		return
-	}
-	path, ok := agentPath(r)
-	if !ok {
-		s.showAgent(w, r, token, agentPage{})
-		return
-	}
-	status, body := s.call(r, method, path+suffix, token, formKey(r), in)
-	switch {
-	case status == http.StatusOK:
-		done(token, body)
-	case status == http.StatusUnauthorized:
-		s.clearSession(w, r)
-		http.Redirect(w, r, "/login", http.StatusSeeOther)
-	case reasonOf(body) == "agent_closed":
-		s.showAgent(w, r, token, agentPage{Error: "This agent is closed, so it cannot change."})
-	case reasonOf(body) == "idempotency_conflict":
-		s.showAgent(w, r, token, agentPage{Error: "This form was already submitted. Reload the page and try again."})
-	default:
-		s.showAgent(w, r, token, agentPage{Error: serverTrouble})
-	}
-}
-
-func (s *server) freezeAgent(w http.ResponseWriter, r *http.Request) {
-	frozen := r.PostFormValue("frozen") == "true"
-	notice := "Unfrozen. The agent can spend again."
-	if frozen {
-		notice = "Frozen. The agent cannot spend until you unfreeze it."
-	}
-	s.agentAction(w, r, http.MethodPatch, "", api.AgentUpdate{Frozen: &frozen}, func(token string, _ []byte) {
-		s.showAgent(w, r, token, agentPage{Notice: notice})
-	})
-}
-
-func (s *server) rotateKey(w http.ResponseWriter, r *http.Request) {
-	s.agentAction(w, r, http.MethodPost, "/key", nil, func(token string, body []byte) {
-		var rotated api.AgentWithKey
-		if json.Unmarshal(body, &rotated) != nil {
-			s.showAgent(w, r, token, agentPage{Error: serverTrouble})
-			return
-		}
-		render(w, r, keyView(keyPage{Title: "Key rotated", Intro: "The old key of " + rotated.Name + " stopped working. Save the new one before you leave this page.", Agent: rotated}))
-	})
-}
-
-func (s *server) closeAgent(w http.ResponseWriter, r *http.Request) {
-	s.agentAction(w, r, http.MethodDelete, "", nil, func(token string, _ []byte) {
-		s.showAgent(w, r, token, agentPage{Notice: "Closed. Its key no longer works."})
-	})
 }
 
 // splitHosts splits on commas and white space; the API normalises and validates each host.

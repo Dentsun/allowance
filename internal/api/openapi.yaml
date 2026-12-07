@@ -395,6 +395,32 @@ paths:
           $ref: '#/components/responses/IssuerRefused'
         '502':
           $ref: '#/components/responses/IssuerUnavailable'
+  /v1/agents/{id}/balances:
+    get:
+      operationId: getAgentBalances
+      summary: Read one agent's wallet and card balances
+      description: >
+        The same read get_budget gives the agent, bounded at 5 seconds per source. A card that cannot be read shows the
+        status "unavailable" and no amounts, and the wallet part still answers. A wallet that cannot be read is a 503.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: The balances.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Balances'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          description: The wallet balance could not be read from the chain in time (reason balance_unavailable). Repeat the request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /v1/agents/{id}/purchases:
     get:
       operationId: listAgentPurchases
@@ -420,6 +446,189 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/Purchase'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/agents/{id}/tasks:
+    post:
+      operationId: createTask
+      summary: Give the agent a task
+      description: >
+        Queues a task for a runner to claim, or for the agent to take with start_task. An agent has at most one open
+        (queued or running) task. Each limit is optional and from 1 up to the gateway's maximum, which is also its default.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskCreate'
+      responses:
+        '201':
+          description: The queued task.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Task'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: The agent already has an open task (reason task_open), the agent is closed (reason agent_closed), or the Idempotency-Key was used for a different request (reason idempotency_conflict).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          $ref: '#/components/responses/RequestTooLarge'
+    get:
+      operationId: listTasks
+      summary: List one agent's tasks
+      description: Newest first by ID.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - name: limit
+          in: query
+          required: false
+          description: How many tasks to return, 1 to 100. Defaults to 50.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+      responses:
+        '200':
+          description: The agent's tasks.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Task'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/agents/{id}/tasks/{task}:
+    get:
+      operationId: getTask
+      summary: Read one of the agent's tasks
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/TaskId'
+      responses:
+        '200':
+          description: The task.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Task'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/agents/{id}/tasks/{task}/stop:
+    post:
+      operationId: stopTask
+      summary: Stop the agent's open task
+      description: The task ends stopped. Its next tool call fails, and the agent cannot open a new task itself.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/TaskId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: The stopped task.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Task'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: The task has already ended (reason task_not_open), or the Idempotency-Key was used for a different request (reason idempotency_conflict).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /v1/agents/{id}/activity:
+    get:
+      operationId: listActivity
+      summary: List one agent's activity
+      description: Newest first by ID. One row per tool call and per change to a task, with secrets redacted.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - name: limit
+          in: query
+          required: false
+          description: How many rows to return, 1 to 200. Defaults to 50.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+      responses:
+        '200':
+          description: The agent's activity.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Activity'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/agents/{id}/activity/stream:
+    get:
+      operationId: streamActivity
+      summary: Watch one agent's activity live
+      description: >
+        Server-sent events, oldest first, polled about once a second. Each event is "activity" with the row's ID as its
+        id and an Activity as its data. The stream starts after Last-Event-ID, else after the `after` row, else with the
+        rows that come after it opens. It ends after five minutes; EventSource reconnects with Last-Event-ID.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - name: after
+          in: query
+          required: false
+          description: Start after this activity row.
+          schema:
+            type: string
+            format: uuid
+        - name: Last-Event-ID
+          in: header
+          required: false
+          description: The last event the client saw; it wins over `after`.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The event stream.
+          content:
+            text/event-stream:
+              schema:
+                type: string
         '400':
           $ref: '#/components/responses/InvalidRequest'
         '401':
@@ -565,6 +774,13 @@ components:
         type: string
     Id:
       name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    TaskId:
+      name: task
       in: path
       required: true
       schema:
@@ -799,6 +1015,46 @@ components:
         amount:
           type: string
           description: USD, a decimal string in whole cents, above zero.
+    Balances:
+      type: object
+      required: [wallet, card]
+      properties:
+        wallet:
+          $ref: '#/components/schemas/WalletBalance'
+        card:
+          $ref: '#/components/schemas/CardBalance'
+    WalletBalance:
+      type: object
+      required: [address, available, reserved, currency]
+      properties:
+        address:
+          type: string
+        available:
+          type: string
+          description: What the wallet can still pay, USDC, a decimal string with at least 2 decimals.
+        reserved:
+          type: string
+          description: What open reservations and pending withdrawals have already promised.
+        currency:
+          type: string
+    CardBalance:
+      type: object
+      required: [connected]
+      description: Connected is false and everything else is left out for an agent with no card.
+      properties:
+        connected:
+          type: boolean
+        status:
+          type: string
+          description: The card link status (active, closing, closed), or unavailable when the issuer did not answer in time.
+        available:
+          type: string
+          description: USD. Only when the status is active.
+        held:
+          type: string
+          description: USD held by the issuer for payments in flight. Only when the status is active.
+        currency:
+          type: string
     AgentIssuer:
       type: object
       required: [issuer, status, card, synced, onboarded_at]
@@ -882,6 +1138,99 @@ components:
         updated_at:
           type: string
           format: date-time
+    TaskCreate:
+      type: object
+      required: [prompt]
+      properties:
+        prompt:
+          type: string
+          description: What the agent is to do, 1 to 4000 characters.
+        brain:
+          type: string
+          enum: [llm, script, outside]
+          description: A label for who drives the task. Defaults to llm.
+        max_steps:
+          type: integer
+          format: int32
+          description: Tool calls the task may make, from 1 to the gateway's maximum (the default).
+        max_seconds:
+          type: integer
+          format: int32
+          description: Seconds from the task's first call, from 1 to the gateway's maximum (the default).
+        max_cost:
+          type: string
+          description: Model cost in USD, a decimal string above zero and at most the gateway's maximum (the default).
+    Task:
+      type: object
+      required: [id, agent_id, prompt, brain, status, steps, max_steps, max_seconds, cost, max_cost, summary, created_at, started_at, ended_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        agent_id:
+          type: string
+          format: uuid
+        prompt:
+          type: string
+        brain:
+          type: string
+          enum: [llm, script, outside]
+        status:
+          type: string
+          enum: [queued, running, done, stopped, failed, limit_reached]
+        steps:
+          type: integer
+          format: int32
+        max_steps:
+          type: integer
+          format: int32
+        max_seconds:
+          type: integer
+          format: int32
+        cost:
+          type: string
+          description: Model cost the runner reported, in USD.
+        max_cost:
+          type: string
+        summary:
+          type: string
+          description: What the agent said it did, set by finish_task.
+        created_at:
+          type: string
+          format: date-time
+        started_at:
+          type: string
+          format: date-time
+          nullable: true
+        ended_at:
+          type: string
+          format: date-time
+          nullable: true
+    Activity:
+      type: object
+      required: [id, task_id, kind, tool, input, output, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        task_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The task the row belongs to, or null for a tool call made with no task.
+        kind:
+          type: string
+          enum: [tool_call, task]
+        tool:
+          type: string
+          description: The tool called, or empty for a task row.
+        input:
+          description: The tool's arguments, or what happened to the task, with secrets redacted.
+        output:
+          description: What the tool returned, or the task's state after the change, with secrets redacted.
+        created_at:
+          type: string
+          format: date-time
     Error:
       type: object
       required: [reason, message]
@@ -891,7 +1240,7 @@ components:
           description: >
             One of invalid_request, unauthorized, invalid_credentials, not_found, method_not_allowed,
             email_taken, agent_closed, idempotency_conflict, request_too_large, connection_rejected, missing_scope,
-            account_not_single, connection_in_use, issuer_unavailable, no_connection, already_connected, not_connected, issuer_conflict, insufficient_funds, internal_error.
+            account_not_single, connection_in_use, issuer_unavailable, no_connection, already_connected, not_connected, issuer_conflict, insufficient_funds, task_open, task_not_open, balance_unavailable, internal_error.
         message:
           type: string
   responses:

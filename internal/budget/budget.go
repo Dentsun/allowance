@@ -82,6 +82,7 @@ type Request struct {
 	Currency    string
 	Category    string // empty when the seller gave none
 	AmountMicro int64
+	TaskID      *uuid.UUID // the agent's open task, nil when it has none
 }
 
 // Decline says which rule refused a payment and with what numbers. It holds no floats so it stores as stable JSON.
@@ -274,18 +275,9 @@ func (s *Service) checkFunds(ctx context.Context, q *db.Queries, agent db.Agent,
 	if err != nil {
 		return nil, err
 	}
-	timeout := s.BalanceTimeout
-	if timeout <= 0 {
-		timeout = defaultBalanceTimeout
-	}
-	bctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	balance, err := s.balances.Balance(bctx, agent.WalletAddress)
+	balance, err := readBalance(ctx, s.balances, agent.WalletAddress, s.BalanceTimeout)
 	if err != nil {
-		if ctx.Err() != nil { // the caller left; the processor did not fail
-			return nil, ctx.Err()
-		}
-		return nil, fmt.Errorf("%w: %w", ErrBalanceUnavailable, err)
+		return nil, err
 	}
 	available := balance - reserved
 	if req.AmountMicro <= available {
@@ -299,7 +291,7 @@ func (s *Service) checkFunds(ctx context.Context, q *db.Queries, agent db.Agent,
 func record(ctx context.Context, q *db.Queries, req Request, day time.Time, d *Decline) (Outcome, error) {
 	p := db.InsertPurchaseParams{
 		AgentID: req.AgentID, SellerHost: req.SellerHost, Rail: req.Rail, Source: req.Source, DedupeKey: req.DedupeKey,
-		AmountMicro: req.AmountMicro, Currency: req.Currency, Status: "reserved", Raw: []byte("{}"),
+		AmountMicro: req.AmountMicro, Currency: req.Currency, Status: "reserved", Raw: []byte("{}"), TaskID: req.TaskID,
 	}
 	if d != nil {
 		raw, err := json.Marshal(map[string]*Decline{"decline": d})

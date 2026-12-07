@@ -12,9 +12,12 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Dentsun/allowance/internal/agents"
+	"github.com/Dentsun/allowance/internal/budget"
 	"github.com/Dentsun/allowance/internal/db"
+	"github.com/Dentsun/allowance/internal/links"
 	"github.com/Dentsun/allowance/internal/money"
 	"github.com/Dentsun/allowance/internal/purchases"
+	"github.com/Dentsun/allowance/internal/tasks"
 )
 
 const (
@@ -32,12 +35,21 @@ const (
 	msgBadCheckout     = "The request is not valid. The shop_url must be https (or a configured seller host) with a host name and nothing after it, and the checkout_session_id 1 to 128 letters, digits, underscores or hyphens."
 	msgBadLimit        = "The limit must be a whole number from 1 to 50."
 	msgNoBalance       = "The wallet balance could not be read right now. Try again later."
+	msgTaskStopped     = "Your owner stopped this task. No tool works until your owner gives you a new task."
+	msgTaskLimit       = "This task reached its step, time or cost limit. No tool works until your owner gives you a new task."
+	msgTaskFailed      = "This task failed. No tool works until your owner gives you a new task."
+	msgStartRefused    = "Your last task was stopped or reached a limit, so only your owner can give you a new task."
+	msgNoOpenTask      = "You have no open task to finish."
+	msgBadGoal         = "The goal must be 1 to 4000 characters."
+	msgBadSummary      = "The summary must be at most 4000 characters."
 )
+
+const maxTaskText = 4000
 
 func addTools(s *sdk.Server, d Deps) {
 	sdk.AddTool(s, &sdk.Tool{
 		Name:        "get_budget",
-		Description: "Show your wallet address and balance, how much of it is reserved for payments in progress, and your owner's rules: the per-purchase cap, the daily limit, what you have spent today, where you may pay (any_seller says whether any seller is allowed; otherwise allowed_sellers lists the hosts) and the blocked categories.",
+		Description: "Show your two balances and your owner's rules. The wallet (USDC) has its address, its balance and how much of it is reserved for payments in progress; it pays x402 sellers. The card, if your owner connected one, has what is available and held; it pays card checkouts, and its status is unavailable when the issuer did not answer. The rules are the per-purchase cap, the daily limit (both balances count against it), what you have spent today, where you may pay (any_seller says whether any seller is allowed; otherwise allowed_sellers lists the hosts) and the blocked categories.",
 	}, d.getBudget)
 	sdk.AddTool(s, &sdk.Tool{
 		Name: "pay_x402",
@@ -59,6 +71,80 @@ func addTools(s *sdk.Server, d Deps) {
 		Name:        "list_purchases",
 		Description: "List your recent purchases, newest first, with their statuses.",
 	}, d.listPurchases)
+	sdk.AddTool(s, &sdk.Tool{
+		Name: "start_task",
+		Description: "Start working on a task before your other tool calls, so your owner sees them grouped under it. " +
+			"If your owner has given you a task, you get that task and its prompt instead of your goal. Calling again returns the same task. " +
+			"Every other tool call counts as one step of the task, and the task ends when its step, time or cost limit is spent.",
+	}, d.startTask)
+	sdk.AddTool(s, &sdk.Tool{
+		Name:        "finish_task",
+		Description: "End your open task as done, with a short summary of what you did for your owner.",
+	}, d.finishTask)
+}
+
+type startInput struct {
+	Goal string `json:"goal" jsonschema:"what you are about to do, 1 to 4000 characters"`
+}
+
+type finishInput struct {
+	Summary string `json:"summary" jsonschema:"what you did, at most 4000 characters"`
+}
+
+type taskOutput struct {
+	TaskID     string `json:"task_id"`
+	Prompt     string `json:"prompt"`
+	Status     string `json:"status"`
+	Steps      int32  `json:"steps"`
+	MaxSteps   int32  `json:"max_steps"`
+	MaxSeconds int32  `json:"max_seconds"`
+	MaxCost    string `json:"max_cost"`
+}
+
+func taskResult(t db.Task) taskOutput {
+	return taskOutput{TaskID: t.ID.String(), Prompt: t.Prompt, Status: t.Status, Steps: t.Steps, MaxSteps: t.MaxSteps, MaxSeconds: t.MaxSeconds, MaxCost: money.Format(t.MaxCostMicro)}
+}
+
+// startTask opens the agent's task or returns the open one. The gate logs the call against the task it names.
+func (d Deps) startTask(ctx context.Context, req *sdk.CallToolRequest, in startInput) (*sdk.CallToolResult, taskOutput, error) {
+	agent, ok := agentFrom(req)
+	if !ok {
+		return toolError(msgUnauthenticated), taskOutput{}, nil
+	}
+	if n := utf8.RuneCountInString(in.Goal); n < 1 || n > maxTaskText {
+		return toolError(msgBadGoal), taskOutput{}, nil
+	}
+	t, err := d.Tasks.Start(ctx, db.New(d.Pool), agent.ID, in.Goal)
+	if ct, ok := ctx.Value(callTaskKey{}).(*callTask); ok && t.ID != uuid.Nil {
+		ct.id = &t.ID
+	}
+	switch {
+	case errors.Is(err, tasks.ErrStartRefused):
+		return toolError(msgStartRefused), taskOutput{}, nil
+	case err != nil:
+		slog.ErrorContext(ctx, "mcp: start_task", "agent_id", agent.ID, "error", err)
+		return toolError(msgInternal), taskOutput{}, nil
+	}
+	return nil, taskResult(t), nil
+}
+
+func (d Deps) finishTask(ctx context.Context, req *sdk.CallToolRequest, in finishInput) (*sdk.CallToolResult, taskOutput, error) {
+	agent, ok := agentFrom(req)
+	if !ok {
+		return toolError(msgUnauthenticated), taskOutput{}, nil
+	}
+	if utf8.RuneCountInString(in.Summary) > maxTaskText {
+		return toolError(msgBadSummary), taskOutput{}, nil
+	}
+	t, err := d.Tasks.Finish(ctx, db.New(d.Pool), agent.ID, in.Summary)
+	switch {
+	case errors.Is(err, tasks.ErrNotOpen):
+		return toolError(msgNoOpenTask), taskOutput{}, nil
+	case err != nil:
+		slog.ErrorContext(ctx, "mcp: finish_task", "agent_id", agent.ID, "error", err)
+		return toolError(msgInternal), taskOutput{}, nil
+	}
+	return nil, taskResult(t), nil
 }
 
 func toolError(msg string) *sdk.CallToolResult {
@@ -75,8 +161,27 @@ type walletInfo struct {
 	Pays      string `json:"pays"`
 }
 
+// cardInfo is `{"connected": false}` for an agent with no card. Status is the card link's status, or "unavailable" when
+// the issuer did not answer in time, and then there are no amounts.
 type cardInfo struct {
-	Connected bool `json:"connected"`
+	Connected bool    `json:"connected"`
+	Status    string  `json:"status,omitempty"`
+	Available *string `json:"available,omitempty"`
+	Held      *string `json:"held,omitempty"`
+	Currency  string  `json:"currency,omitempty"`
+	Pays      string  `json:"pays,omitempty"`
+}
+
+func cardSection(c budget.CardBalance) cardInfo {
+	out := cardInfo{Connected: c.Connected, Status: c.Status}
+	if c.Connected {
+		out.Currency, out.Pays = "USD", "any card checkout"
+	}
+	if c.Status == links.StatusActive {
+		available, held := money.Format(c.Available), money.Format(c.Held)
+		out.Available, out.Held = &available, &held
+	}
+	return out
 }
 
 type rulesInfo struct {
@@ -119,22 +224,20 @@ func (d Deps) getBudget(ctx context.Context, req *sdk.CallToolRequest, _ budgetI
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return fail("usage", err)
 	}
-	// Reserved is read before the balance, as check-and-reserve does: a payment settling between the two reads
-	// can then only make the figure lower, never show money that is already promised.
-	reserved, err := q.WalletReservedTotal(ctx, agent.ID)
-	if err != nil {
-		return fail("reservations", err)
-	}
-	balance, err := d.Balances.Balance(ctx, agent.WalletAddress)
-	if err != nil {
+	balances, err := d.Reader.Read(ctx, agent)
+	if errors.Is(err, budget.ErrBalanceUnavailable) {
 		slog.ErrorContext(ctx, "mcp: get_budget wallet balance", "agent_id", agent.ID, "error", err)
 		return toolError(msgNoBalance), budgetOutput{}, nil
 	}
+	if err != nil {
+		return fail("balances", err)
+	}
 	out := budgetOutput{
 		Wallet: walletInfo{
-			Address: agent.WalletAddress, Available: money.Format(max(balance-reserved, 0)), Reserved: money.Format(reserved),
+			Address: agent.WalletAddress, Available: money.Format(balances.Wallet.Available()), Reserved: money.Format(balances.Wallet.Reserved),
 			Currency: currency, Pays: "sellers that accept USDC (x402)",
 		},
+		Card: cardSection(balances.Card),
 		Rules: rulesInfo{
 			PerPurchase: money.Format(rules.PerPurchaseMicro), Daily: money.Format(rules.DailyMicro), SpentToday: money.Format(spent),
 			AnySeller: rules.AnySeller, AllowedSellers: nonNil(sellers), BlockedCategories: nonNil(rules.BlockedCategories),
@@ -189,7 +292,7 @@ func (d Deps) payX402(ctx context.Context, req *sdk.CallToolRequest, in payInput
 	if !ok {
 		return toolError(msgUnauthenticated), payOutput{}, nil
 	}
-	res, err := d.Pay.Pay(ctx, agent, purchases.Input{URL: in.URL, RequestID: in.RequestID, Method: in.Method, Body: in.Body})
+	res, err := d.Pay.Pay(ctx, agent, purchases.Input{URL: in.URL, RequestID: in.RequestID, Method: in.Method, Body: in.Body, TaskID: taskFrom(ctx)})
 	switch {
 	case errors.Is(err, purchases.ErrInvalidInput):
 		return toolError(msgBadPay), payOutput{}, nil
@@ -212,7 +315,7 @@ func (d Deps) payCheckout(ctx context.Context, req *sdk.CallToolRequest, in chec
 	if !ok {
 		return toolError(msgUnauthenticated), payOutput{}, nil
 	}
-	res, err := d.Pay.Checkout(ctx, agent, purchases.CheckoutInput{ShopURL: in.ShopURL, SessionID: in.CheckoutSessionID})
+	res, err := d.Pay.Checkout(ctx, agent, purchases.CheckoutInput{ShopURL: in.ShopURL, SessionID: in.CheckoutSessionID, TaskID: taskFrom(ctx)})
 	switch {
 	case errors.Is(err, purchases.ErrInvalidInput):
 		return toolError(msgBadCheckout), payOutput{}, nil

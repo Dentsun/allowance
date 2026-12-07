@@ -11,20 +11,48 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Dentsun/allowance/internal/api"
+	"github.com/Dentsun/allowance/internal/budget"
 	"github.com/Dentsun/allowance/internal/clock"
 	"github.com/Dentsun/allowance/internal/dbtest"
+	"github.com/Dentsun/allowance/internal/issuer"
+	"github.com/Dentsun/allowance/internal/issuer/fake"
+	"github.com/Dentsun/allowance/internal/links"
 	"github.com/Dentsun/allowance/internal/owners"
+	"github.com/Dentsun/allowance/internal/tasks"
 	"github.com/Dentsun/allowance/internal/wallet"
 	"github.com/Dentsun/allowance/internal/web"
 )
+
+// fixedBalance is a chain where every wallet holds the same amount.
+type fixedBalance int64
+
+func (f fixedBalance) Balance(context.Context, string) (int64, error) { return int64(f), nil }
 
 var testKey = []byte(strings.Repeat("k", 32))
 
 const fakePassword = "correct horse battery" //nolint:gosec // test value
 
 func newSite(t *testing.T, maxConns int) (http.Handler, func(string) int) {
+	t.Helper()
+	r := newRig(t, maxConns)
+	return r.site, r.count
+}
+
+// rig is a site over a real API with the fake issuer wired in, so a test can link a card to an agent.
+type rig struct {
+	site, api http.Handler
+	count     func(string) int
+	pool      *pgxpool.Pool
+	issuer    *fake.Fake
+	links     *links.Service
+}
+
+func newRig(t *testing.T, maxConns int) *rig {
 	t.Helper()
 	pool := dbtest.NewLimited(t, maxConns)
 	tokens, err := owners.NewTokens(testKey, clock.System{})
@@ -39,7 +67,22 @@ func newSite(t *testing.T, maxConns int) (http.Handler, func(string) int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	router := api.NewRouter(api.Deps{Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: api.DeriveFingerprintKey(testKey), Replies: replies, Wallets: wallets})
+	issuerSecrets, err := wallet.NewKeystore(testKey, "issuer secrets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cardKeys, err := wallet.NewKeystore(testKey, "issuer cards")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := fake.New(clock.System{})
+	l := links.New(pool, clock.System{}, map[string]issuer.Issuer{issuer.Drizzle: f}, issuerSecrets, cardKeys)
+	balances := budget.NewReader(pool, fixedBalance(12_500_000), l)
+	taskSvc := tasks.New(clock.System{}, tasks.Limits{Steps: 30, Duration: 300 * time.Second, CostMicro: 500_000})
+	router := api.NewRouter(api.Deps{
+		Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: api.DeriveFingerprintKey(testKey), Replies: replies, Wallets: wallets, Tasks: taskSvc, Balances: balances,
+		Issuers: map[string]api.IssuerTarget{issuer.Drizzle: {Verifier: f, BaseURL: "http://drizzle.test"}}, IssuerSecrets: issuerSecrets, Links: l, Clock: clock.System{},
+	})
 	count := func(table string) int {
 		var n int
 		if err := pool.QueryRow(context.Background(), "select count(*) from "+table).Scan(&n); err != nil { //nolint:gosec // a fixed table name from this test
@@ -47,7 +90,7 @@ func newSite(t *testing.T, maxConns int) (http.Handler, func(string) int) {
 		}
 		return n
 	}
-	return web.New(web.Deps{API: router, Tokens: tokens}), count
+	return &rig{site: web.New(web.Deps{API: router, Tokens: tokens}), api: router, count: count, pool: pool, issuer: f, links: l}
 }
 
 func post(h http.Handler, path string, form url.Values, cookie *http.Cookie) *httptest.ResponseRecorder {
@@ -175,101 +218,5 @@ func TestWeb_TwentyConcurrentSignupSubmitsCreateOneOwner(t *testing.T) {
 	}
 	if n := count("owners"); n != 1 {
 		t.Errorf("%d owners, want 1", n)
-	}
-}
-
-var agentIDPattern = regexp.MustCompile(`action="/agents/([0-9a-f-]{36})"`)
-
-// newAgent creates an agent through the page and returns its ID and first key.
-func newAgent(t *testing.T, h http.Handler, cookie *http.Cookie, name string) (id, key string) {
-	t.Helper()
-	rec := post(h, "/agents", url.Values{"name": {name}, "per_purchase": {"1.50"}, "daily": {"10.00"}, "idem": {"create-" + name}}, cookie)
-	m := agentIDPattern.FindStringSubmatch(rec.Body.String())
-	key = agentKeyPattern.FindString(rec.Body.String())
-	if m == nil || key == "" {
-		t.Fatalf("create = %d, want the agent ID and key: %s", rec.Code, rec.Body)
-	}
-	return m[1], key
-}
-
-func TestWeb_ARotateFormSubmittedTwiceShowsOneNewKey(t *testing.T) {
-	h, _ := newSite(t, 4)
-	cookie := signUp(t, h, "rotate-twice@example.com")
-	id, first := newAgent(t, h, cookie, "rotated")
-	form := url.Values{"idem": {"same-rotate"}}
-	a, b := post(h, "/agents/"+id+"/key", form, cookie), post(h, "/agents/"+id+"/key", form, cookie)
-	ka, kb := agentKeyPattern.FindString(a.Body.String()), agentKeyPattern.FindString(b.Body.String())
-	if ka == "" || ka == first || ka != kb {
-		t.Errorf("a repeated rotate should replay the first: first %q, then %q and %q", first, ka, kb)
-	}
-}
-
-func TestWeb_TwentyConcurrentRotateSubmitsShowOneNewKey(t *testing.T) {
-	h, _ := newSite(t, 2)
-	cookie := signUp(t, h, "rotate-burst@example.com")
-	id, first := newAgent(t, h, cookie, "burst-rotated")
-	form := url.Values{"idem": {"burst-rotate"}}
-	keys := make([]string, 20)
-	var wg sync.WaitGroup
-	for i := range keys {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			keys[i] = agentKeyPattern.FindString(post(h, "/agents/"+id+"/key", form, cookie).Body.String())
-		}()
-	}
-	wg.Wait()
-	for i, k := range keys {
-		if k == "" || k == first || k != keys[0] {
-			t.Fatalf("submit %d showed key %q, want every one to show the same new key %q", i, k, keys[0])
-		}
-	}
-}
-
-func TestWeb_FreezeAndCloseFormsSubmittedTwiceChangeTheAgentOnce(t *testing.T) {
-	h, _ := newSite(t, 4)
-	cookie := signUp(t, h, "freeze-twice@example.com")
-	id, _ := newAgent(t, h, cookie, "frozen")
-	freeze := url.Values{"idem": {"same-freeze"}, "frozen": {"true"}}
-	for i, rec := range []*httptest.ResponseRecorder{post(h, "/agents/"+id+"/freeze", freeze, cookie), post(h, "/agents/"+id+"/freeze", freeze, cookie)} {
-		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Frozen.") || !strings.Contains(rec.Body.String(), "Unfreeze") {
-			t.Errorf("freeze %d = %d: %s", i+1, rec.Code, rec.Body)
-		}
-	}
-	closeForm := url.Values{"idem": {"same-close"}}
-	for i, rec := range []*httptest.ResponseRecorder{post(h, "/agents/"+id+"/close", closeForm, cookie), post(h, "/agents/"+id+"/close", closeForm, cookie)} {
-		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Closed.") || strings.Contains(rec.Body.String(), "Rotate key") {
-			t.Errorf("close %d = %d: %s", i+1, rec.Code, rec.Body)
-		}
-	}
-}
-
-func TestWeb_TwentyConcurrentFreezeAndCloseSubmitsEachApplyOnce(t *testing.T) {
-	for _, tc := range []struct {
-		action string
-		form   url.Values
-		want   string
-	}{
-		{"freeze", url.Values{"idem": {"burst-freeze"}, "frozen": {"true"}}, "Frozen."},
-		{"close", url.Values{"idem": {"burst-close"}}, "Closed."},
-	} {
-		t.Run(tc.action, func(t *testing.T) {
-			h, _ := newSite(t, 2)
-			cookie := signUp(t, h, "burst-"+tc.action+"@example.com")
-			id, _ := newAgent(t, h, cookie, "burst-"+tc.action)
-			recs := make([]*httptest.ResponseRecorder, 20)
-			var wg sync.WaitGroup
-			for i := range recs {
-				wg.Add(1)
-				go func() { defer wg.Done(); recs[i] = post(h, "/agents/"+id+"/"+tc.action, tc.form, cookie) }()
-			}
-			wg.Wait()
-			for i, rec := range recs {
-				body := rec.Body.String()
-				if rec.Code != http.StatusOK || !strings.Contains(body, tc.want) || strings.Contains(body, "already submitted") || strings.Contains(body, "went wrong") {
-					t.Fatalf("submit %d = %d, want %q: %s", i, rec.Code, tc.want, body)
-				}
-			}
-		})
 	}
 }

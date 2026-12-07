@@ -34,15 +34,6 @@ type keyPage struct {
 	Agent        api.AgentWithKey
 }
 
-// agentPage is one agent with its rules and purchases. Idem keys the action forms on it.
-type agentPage struct {
-	Idem      string
-	Agent     api.Agent
-	Purchases []api.Purchase
-	Error     string
-	Notice    string
-}
-
 // connectionsPage is the issuer connections with the link form. The secret is never a field here: a failed submit
 // shows the client ID the owner typed and asks for the secret again.
 type connectionsPage struct {
@@ -189,7 +180,7 @@ templ agentsView(p agentsPage) {
 									<td>
 										<div class="cell">
 											<span class="title-line">
-												<a class="name" href={ templ.URL("/agents/" + a.Id.String()) }>{ a.Name }</a>
+												<a class="name" href={ templ.URL(agentURL(a, "")) } hx-boost="false">{ a.Name }</a>
 												if w := statusWord(a.Status); w != "" {
 													<span class="status-warning">{ w }</span>
 												}
@@ -265,124 +256,10 @@ templ keyView(p keyPage) {
 				</div>
 			</div>
 		</section>
-		<form class="confirm" method="get" action={ templ.URL("/agents/" + p.Agent.Id.String()) }>
+		<form class="confirm" method="get" action={ templ.URL("/agents/" + p.Agent.Id.String()) } hx-boost="false">
 			<label class="check"><input type="checkbox" required/> I saved the agent key</label>
 			<button class="btn primary" type="submit">Continue to agent</button>
 		</form>
-	}
-}
-
-templ agentView(p agentPage) {
-	@layout(p.Agent.Name, true, "agents") {
-		<div class="stack">
-			<a class="back" href="/agents">Agents</a>
-			<div class="page-head">
-				<div class="page-title">
-					<h1>{ p.Agent.Name }</h1>
-					if w := statusWord(p.Agent.Status); w != "" {
-						<p class="status-warning">{ w }</p>
-					}
-				</div>
-				if p.Agent.Status != api.AgentStatusClosed {
-					<div class="actions">
-						<form method="post" action={ templ.URL("/agents/" + p.Agent.Id.String() + "/freeze") }>
-							<input type="hidden" name="idem" value={ p.Idem }/>
-							if p.Agent.Status == api.AgentStatusFrozen {
-								<input type="hidden" name="frozen" value="false"/>
-								<button class="btn" type="submit">Unfreeze</button>
-							} else {
-								<input type="hidden" name="frozen" value="true"/>
-								<button class="btn" type="submit">Freeze</button>
-							}
-						</form>
-						<form method="post" action={ templ.URL("/agents/" + p.Agent.Id.String() + "/key") }>
-							<input type="hidden" name="idem" value={ p.Idem }/>
-							<button class="btn" type="submit">Rotate key</button>
-						</form>
-						<details class="confirm-close">
-							<summary class="btn danger">Close agent</summary>
-							<form class="popover" method="post" action={ templ.URL("/agents/" + p.Agent.Id.String() + "/close") }>
-								<input type="hidden" name="idem" value={ p.Idem }/>
-								<p>Closing stops the key for good. The wallet and its USDC stay.</p>
-								<button class="btn danger" type="submit">Close for good</button>
-							</form>
-						</details>
-					</div>
-				}
-			</div>
-		</div>
-		@message(p.Error, p.Notice)
-		<div class="two-up">
-			<section class="panel">
-				@panelHead("Funding", "", iconWallet())
-				<div class="panel-body">
-					<div class="well-box">
-						<div class="well-head"><span>USDC wallet</span><span>Testnet</span></div>
-						<div class="copy-row">
-							<span class="mono" id="wallet-address">{ p.Agent.WalletAddress }</span>
-							<button class="link-button" type="button" data-copy="wallet-address">Copy</button>
-						</div>
-						<p class="hint">Pays sellers directly. The wallet never needs gas.</p>
-					</div>
-				</div>
-			</section>
-			<section class="panel">
-				@panelHead("Rules", "", iconSliders())
-				<dl class="rows">
-					<div><dt>Per purchase</dt><dd class="tabular">Up to { usd(p.Agent.Rules.PerPurchase) }</dd></div>
-					<div><dt>Per day</dt><dd class="tabular">Up to { usd(p.Agent.Rules.Daily) }, card and USDC together</dd></div>
-					<div><dt>Sellers</dt><dd>{ sellers(p.Agent.Rules) }</dd></div>
-					if len(p.Agent.Rules.BlockedCategories) > 0 {
-						<div><dt>Blocked categories</dt><dd>{ strings.Join(p.Agent.Rules.BlockedCategories, ", ") }</dd></div>
-					}
-					if p.Agent.ExpiresAt != nil {
-						<div><dt>Expires</dt><dd>{ day(*p.Agent.ExpiresAt) }</dd></div>
-					}
-					<div><dt>Key</dt><dd class="code">{ p.Agent.KeyPrefix }…</dd></div>
-				</dl>
-			</section>
-		</div>
-		<section class="panel">
-			@panelHead("Purchases", "Most recent first", iconList())
-			if len(p.Purchases) == 0 {
-				<p class="panel-body empty">No purchases yet.</p>
-			} else {
-				<div class="table-wrap">
-					<table class="list">
-						<thead>
-							<tr><th>Purchase</th><th>Paid from</th><th class="num">Amount</th></tr>
-						</thead>
-						<tbody>
-							for _, pu := range p.Purchases {
-								<tr>
-									<td>
-										<div class="cell">
-											<span class="name">At { pu.SellerHost }</span>
-											<span class="meta">{ purchaseMeta(pu) }</span>
-										</div>
-									</td>
-									<td>{ railName(pu.Rail) }</td>
-									<td class="num">
-										<div class="cell end">
-											<span class="name tabular">{ amount(pu.Amount, pu.Currency) }</span>
-											<span class={ "label", templ.KV("negative", pu.Status == api.Declined) }>{ purchaseStatus(pu.Status) }</span>
-										</div>
-									</td>
-								</tr>
-							}
-						</tbody>
-					</table>
-				</div>
-			}
-		</section>
-	}
-}
-
-templ agentMissingView(msg string) {
-	@layout("Agent", true, "agents") {
-		<a class="back" href="/agents">Agents</a>
-		@pageHead("Agent", "")
-		<p class="error" role="alert">{ msg }</p>
 	}
 }
 

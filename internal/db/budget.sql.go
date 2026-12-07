@@ -110,8 +110,8 @@ func (q *Queries) GetUsage(ctx context.Context, arg GetUsageParams) (int64, erro
 }
 
 const insertPurchase = `-- name: InsertPurchase :one
-insert into purchases (agent_id, seller_host, rail, source, dedupe_key, amount_micro, currency, status, reason, raw)
-values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) returning id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, signed_payment, raw, created_at, updated_at
+insert into purchases (agent_id, seller_host, rail, source, dedupe_key, amount_micro, currency, status, reason, raw, task_id)
+values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) returning id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, signed_payment, raw, created_at, updated_at
 `
 
 type InsertPurchaseParams struct {
@@ -125,6 +125,7 @@ type InsertPurchaseParams struct {
 	Status      string
 	Reason      string
 	Raw         []byte
+	TaskID      *uuid.UUID
 }
 
 func (q *Queries) InsertPurchase(ctx context.Context, arg InsertPurchaseParams) (Purchase, error) {
@@ -139,6 +140,7 @@ func (q *Queries) InsertPurchase(ctx context.Context, arg InsertPurchaseParams) 
 		arg.Status,
 		arg.Reason,
 		arg.Raw,
+		arg.TaskID,
 	)
 	var i Purchase
 	err := row.Scan(
