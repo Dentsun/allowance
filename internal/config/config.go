@@ -274,8 +274,8 @@ func relayerKey(raw string) (*ecdsa.PrivateKey, error) {
 
 var errRelayerKey = errors.New("config: ALLOWANCE_RELAYER_KEY must be 32 bytes of hex")
 
-// trustedProxies parses ALLOWANCE_TRUSTED_PROXIES. A bare address is refused, so a mistaken entry cannot trust more or
-// less than the operator wrote.
+// trustedProxies parses ALLOWANCE_TRUSTED_PROXIES. Every entry must be a CIDR; a bare address or an empty entry is
+// refused rather than guessed at, since a guess could trust a peer the operator did not name.
 func trustedProxies(raw string) ([]netip.Prefix, error) {
 	if raw == "" {
 		return nil, nil
