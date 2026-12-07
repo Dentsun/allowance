@@ -3,7 +3,6 @@
 package e2e_test
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -11,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Dentsun/allowance/internal/devchain"
 	"github.com/Dentsun/allowance/internal/secretscan"
 )
 
@@ -35,9 +33,7 @@ func balanceOf(t *testing.T, address string) int64 {
 // TestHosted_FaucetGrantLandsOnAgentWallet runs against make up COMPOSE_EXTRA=deploy/compose/compose.hosted.yml: a new
 // agent's wallet receives one grant from the pool, and the pool key is nowhere in the gateway's log (ADR 0055).
 func TestHosted_FaucetGrantLandsOnAgentWallet(t *testing.T) {
-	if err := devchain.Mint(context.Background(), anvilURL(), devchain.LocalMockUSDC, faucetPool, 10*faucetGrant); err != nil {
-		t.Fatal(err)
-	}
+	fundFaucetPool(t)
 	email := fmt.Sprintf("e2e-faucet-%d@example.com", time.Now().UnixNano())
 	if status, body := send(t, http.MethodPost, "/v1/owners", "", "signup-"+email, map[string]string{"email": email, "password": e2ePassword}); status != http.StatusCreated {
 		t.Fatalf("sign-up = %d %s", status, body)

@@ -1,8 +1,8 @@
 // Command runner is an agent brain for tests and demos. With --brain=script it creates the agents a scenario
 // file describes, funds them on the local chain (never when ALLOWANCE_HOSTED is set), and makes the file's MCP tool
-// calls against the gateway, failing when a result is not the one the file expects. With --brain=llm it claims the task the owner queued for
-// one agent and lets a language model drive it (ADR 0042); that brain runs only on a local machine, never in CI and
-// never against a hosted gateway (ADR 0053).
+// calls against the gateway, failing when a result is not the one the file expects. With --brain=llm it claims the
+// task the owner queued for one agent and lets a language model drive it (ADR 0042); that brain runs only on a local
+// machine, never in CI and never against a hosted gateway (ADR 0053).
 package main
 
 import (
