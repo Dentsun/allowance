@@ -118,7 +118,7 @@ func run() error {
 
 	router := api.NewRouter(api.Deps{Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: api.DeriveFingerprintKey(cfg.JWTKey), Replies: replies, Wallets: wallets,
 		Issuers: issuers, IssuerSecrets: issuerSecrets, Links: agentLinks,
-		MCP: mcp.NewHandler(mcp.Deps{Pool: pool, Pay: pay, Balances: chain})})
+		MCP: mcp.NewHandler(mcp.Deps{Pool: pool, Pay: pay, Reader: budget.NewReader(pool, chain, agentLinks)})})
 	srv := &http.Server{
 		Addr:              net.JoinHostPort(cfg.HTTPHost, strconv.Itoa(cfg.HTTPPort)),
 		Handler:           web.New(web.Deps{API: router, Tokens: tokens}),

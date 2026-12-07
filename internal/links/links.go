@@ -189,6 +189,50 @@ func (s *Service) Move(ctx context.Context, row db.IssuerConnection, link db.Age
 	return sess.Issuer.Return(callCtx, sess.Conn, link.IssuerAgentID, micros, key)
 }
 
+// ErrNotLinked is an agent that has no card link, or one whose onboarding never finished.
+var ErrNotLinked = errors.New("links: the agent has no card link")
+
+// CardView is an agent's card as its issuer reports it now. Status is the link's status; the amounts are set only for
+// an active link, whose issuer was asked.
+type CardView struct {
+	Status          string
+	AvailableMicros int64
+	HeldMicros      int64
+}
+
+// CardBalance reads the agent's card balance at its issuer. Whenever the link is readable the view carries its
+// status, even when the issuer call then fails, so a caller can tell a card that is down from one that is not there.
+func (s *Service) CardBalance(ctx context.Context, agentID uuid.UUID) (CardView, error) {
+	q := db.New(s.pool)
+	link, err := q.GetAgentIssuerLink(ctx, agentID)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && link.OnboardedAt == nil) {
+		return CardView{}, ErrNotLinked
+	}
+	if err != nil {
+		return CardView{}, err
+	}
+	view := CardView{Status: link.Status}
+	if link.Status != StatusActive {
+		return view, nil
+	}
+	row, err := q.GetIssuerConnectionByID(ctx, link.ConnectionID)
+	if err != nil {
+		return view, err
+	}
+	sess, err := s.Dial(row)
+	if err != nil {
+		return view, err
+	}
+	callCtx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	bal, err := sess.Issuer.Balance(callCtx, sess.Conn, link.IssuerAgentID)
+	if err != nil {
+		return view, err
+	}
+	view.AvailableMicros, view.HeldMicros = bal.AvailableMicros, bal.HeldMicros
+	return view, nil
+}
+
 // Synced reports whether the issuer holds the rules version and the freeze state the gateway holds now.
 func Synced(link db.AgentIssuerLink, agent db.Agent, rules db.Rule) bool {
 	return link.RulesSyncedVersion == rules.Version && link.IssuerFrozen == (agent.Status == agents.StatusFrozen)
