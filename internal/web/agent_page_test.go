@@ -2,6 +2,7 @@ package web
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"io"
@@ -44,8 +45,9 @@ type agentAPI struct {
 	balances, tasks, purchases, activity string
 	balancesStatus                       int
 	taskBusy                             bool
-	moveRefusal                          string // a 422 body allocations and returns answer with, "" for success
-	agentStatus                         string // the agent's status in reads, "" for active
+	moveRefusal                          string // a body allocations and returns answer with, "" for success
+	moveStatus                           int    // the refusal's status, 0 for 422
+	agentStatus                          string // the agent's status in reads, "" for active
 }
 
 func (f *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -101,7 +103,7 @@ func (f *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(strings.Replace(runningJSON, `"running"`, `"stopped"`, 1)))
 	case "POST /issuer/allocations", "POST /issuer/returns":
 		if f.moveRefusal != "" {
-			w.WriteHeader(http.StatusUnprocessableEntity)
+			w.WriteHeader(cmp.Or(f.moveStatus, http.StatusUnprocessableEntity))
 			_, _ = w.Write([]byte(f.moveRefusal))
 			return
 		}
@@ -596,6 +598,36 @@ func TestAgentPage_CardForms_RefusalsAreTheAPIsSentence(t *testing.T) {
 	rec := g.do(http.MethodPost, "/agents/"+agentID+"/card/return", url.Values{"amount": {"1.00"}, "idem": {"reused-key"}}, g.cookie)
 	if !strings.Contains(rec.Body.String(), "already submitted") {
 		t.Errorf("a reused key should ask for a reload: %s", rec.Body)
+	}
+}
+
+// A move whose outcome is unknown re-renders its form with the same key and amount, so a retry the issuer already
+// applied moves nothing twice; a plain refusal gets a new key, since the owner will change the amount.
+func TestAgentPage_CardForms_UnknownOutcome_RetryKeepsTheKey(t *testing.T) {
+	idem := regexp.MustCompile(`name="idem" value="([^"]*)"`)
+	for _, tc := range []struct {
+		name, body string
+		status     int
+		keep       bool
+	}{
+		{"issuer unavailable", `{"reason":"issuer_unavailable","message":"The issuer could not be reached or answered with an error. Try again."}`, http.StatusBadGateway, true},
+		{"issuer conflict", `{"reason":"issuer_conflict","message":"Repeat the original request."}`, http.StatusConflict, true},
+		{"server error", `{"reason":"internal_error","message":"Something went wrong on the server."}`, http.StatusInternalServerError, true},
+		{"insufficient funds", `{"reason":"insufficient_funds","message":"There is not enough money at the issuer for this move."}`, 0, false},
+		{"invalid amount", `{"reason":"invalid_request","message":"The request is not valid."}`, http.StatusBadRequest, false},
+	} {
+		g := newAgentRig(t)
+		g.api.moveRefusal, g.api.moveStatus = tc.body, tc.status
+		body := g.do(http.MethodPost, "/agents/"+agentID+"/card/allocate", url.Values{"amount": {"7.25"}, "idem": {"move-key"}}, g.cookie).Body.String()
+		form := body[strings.Index(body, `action="/agents/`+agentID+`/card/allocate"`):]
+		key := idem.FindStringSubmatch(form)
+		kept := key != nil && key[1] == "move-key"
+		if kept != tc.keep || strings.Contains(form[:strings.Index(form, "</form>")], `value="7.25"`) != tc.keep {
+			t.Errorf("%s: allocate form kept key and amount = %v, want %v", tc.name, kept, tc.keep)
+		}
+		if ret := idem.FindStringSubmatch(body[strings.Index(body, `action="/agents/`+agentID+`/card/return"`):]); ret == nil || ret[1] == "move-key" {
+			t.Errorf("%s: the return form must carry its own new key", tc.name)
+		}
 	}
 }
 
