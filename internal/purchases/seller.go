@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Dentsun/allowance/internal/telemetry"
 	"github.com/Dentsun/allowance/internal/x402"
 )
 
@@ -26,7 +27,7 @@ func newSellerClient() *http.Client {
 	t.Proxy = nil
 	t.MaxResponseHeaderBytes = maxHeaderBytes
 	return &http.Client{
-		Transport:     t,
+		Transport:     telemetry.Transport(t),
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 }

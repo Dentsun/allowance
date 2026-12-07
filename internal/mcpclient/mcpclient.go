@@ -25,6 +25,11 @@ func Connect(ctx context.Context, endpoint, key string, timeout time.Duration) (
 	if key != "" {
 		client.Transport = bearer{key}
 	}
+	return ConnectClient(ctx, endpoint, client)
+}
+
+// ConnectClient opens a session on the MCP endpoint through the caller's HTTP client, which adds its own headers.
+func ConnectClient(ctx context.Context, endpoint string, client *http.Client) (*sdk.ClientSession, error) {
 	transport := &sdk.StreamableClientTransport{Endpoint: endpoint, HTTPClient: client, DisableStandaloneSSE: true}
 	return sdk.NewClient(&sdk.Implementation{Name: "allowance-runner", Version: "v0"}, nil).Connect(ctx, transport, nil)
 }

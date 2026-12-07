@@ -26,6 +26,11 @@ type IssuerDriver interface {
 	NewOwner(ctx context.Context, micros int64) (IssuerOwner, error)
 	// TrialBalance fails unless the issuer's books balance after every movement so far.
 	TrialBalance(ctx context.Context) error
+	// CloseDay closes the issuer's business day, as its operator does, and returns the status its batch ended in: settled
+	// once the settlement transfer is confirmed.
+	CloseDay(ctx context.Context) (batchStatus string, err error)
+	// TraceServices lists the services that have spans in the trace with that ID in the issuer's trace store.
+	TraceServices(ctx context.Context, traceID string) ([]string, error)
 }
 
 // IssuerOwner is one owner's account at the issuer. An agent is named by its gateway ID, which is the issuer's
@@ -48,9 +53,10 @@ type IssuerOwner interface {
 	Agent(ctx context.Context, agent string) (AgentFunds, error)
 }
 
-// AgentFunds is an agent's sub-account at the issuer.
+// AgentFunds is an agent's sub-account at the issuer. PostedMicros is what the issuer has posted to it, which a cleared
+// capture lowers; the fake does not track it, so it reads zero there.
 type AgentFunds struct {
-	AvailableMicros, HeldMicros int64
+	AvailableMicros, HeldMicros, PostedMicros int64
 }
 
 const microsPerCent = 10_000
@@ -70,6 +76,16 @@ func (FakeIssuer) Smoke() bool { return false }
 // TrialBalance is never called for the fake: the checks that need it are smoke only.
 func (FakeIssuer) TrialBalance(context.Context) error {
 	return errors.New("the fake issuer has no ledger")
+}
+
+// CloseDay is never called for the fake: the steps that need it are smoke only.
+func (FakeIssuer) CloseDay(context.Context) (string, error) {
+	return "", errors.New("the fake issuer has no business day")
+}
+
+// TraceServices is never called for the fake: the checks that need it are smoke only.
+func (FakeIssuer) TraceServices(context.Context, string) ([]string, error) {
+	return nil, errors.New("the fake issuer has no trace store")
 }
 
 type fakePair struct {
@@ -174,6 +190,8 @@ type DrizzleIssuer struct {
 	AccountsURL, MetricsURL string
 	// Drizzlectl is the path of the drizzlectl binary, its extension included on Windows.
 	Drizzlectl string
+	// TempoURL is Drizzle's trace store, such as http://127.0.0.1:3200.
+	TempoURL string
 }
 
 // invariantWait is two of the ledger's invariant intervals as make smoke sets them (5 seconds) and a margin, so a
@@ -227,6 +245,18 @@ func (d DrizzleIssuer) TrialBalance(ctx context.Context) error {
 	return nil
 }
 
+// CloseDay runs drizzlectl close-day, which cuts network-sim's clearing file for the open date and has pour close it.
+// shortcut: close-day returns when the batch is computed on Drizzle's dev tip, so the status is settled only once its
+// settlement task makes the command wait for the confirmed transfer; A5.5 checks that against Drizzle's 5.4.
+func (d DrizzleIssuer) CloseDay(ctx context.Context) (string, error) {
+	return operator.New(d.AccountsURL, d.Drizzlectl).CloseDay(ctx)
+}
+
+// TraceServices reads the trace from Tempo by its ID.
+func (d DrizzleIssuer) TraceServices(ctx context.Context, traceID string) ([]string, error) {
+	return operator.TraceServices(ctx, d.TempoURL, traceID)
+}
+
 type drizzleOwner struct {
 	customer         *operator.Customer
 	clientID, secret string
@@ -265,5 +295,6 @@ func (o *drizzleOwner) MainBalance(ctx context.Context) (int64, error) {
 
 func (o *drizzleOwner) Agent(ctx context.Context, agent string) (AgentFunds, error) {
 	a, err := o.customer.SubAccountByRef(ctx, agent)
-	return AgentFunds{AvailableMicros: a.Balance.AvailableMinor * microsPerCent, HeldMicros: a.Balance.HeldMinor * microsPerCent}, err
+	return AgentFunds{AvailableMicros: a.Balance.AvailableMinor * microsPerCent, HeldMicros: a.Balance.HeldMinor * microsPerCent,
+		PostedMicros: a.Balance.PostedMinor * microsPerCent}, err
 }

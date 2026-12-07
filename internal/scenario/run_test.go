@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -43,6 +44,8 @@ type fakeGateway struct {
 	deletes  atomic.Int32
 	// issuerCalls records the issuer routes: method, path and, for a connect or a link, the body.
 	issuerCalls []string
+	// traceparents is the traceparent header of every request to /mcp that carried one.
+	traceparents []string
 }
 
 func (g *fakeGateway) record(r *http.Request) {
@@ -135,6 +138,9 @@ func newFakeGateway(t *testing.T, opts ...func(*fakeGateway)) *fakeGateway {
 		}
 		g.mu.Lock()
 		g.payAuth = append(g.payAuth, r.Header.Get("Authorization"))
+		if tp := r.Header.Get("traceparent"); tp != "" {
+			g.traceparents = append(g.traceparents, tp)
+		}
 		g.mu.Unlock()
 		mcpHandler.ServeHTTP(w, r)
 	}))
@@ -283,6 +289,9 @@ type stubIssuer struct {
 	smoke bool
 	calls []string
 	main  int64
+	// dayStatus is the batch status CloseDay reports, and services what TraceServices finds in a trace.
+	dayStatus string
+	services  []string
 }
 
 func (s *stubIssuer) Smoke() bool { return s.smoke }
@@ -315,7 +324,15 @@ func (s *stubIssuer) SetCard(_ context.Context, agent, outcome string) (bool, er
 func (s *stubIssuer) MainBalance(context.Context) (int64, error) { return s.main, nil }
 func (s *stubIssuer) Agent(_ context.Context, agent string) (AgentFunds, error) {
 	s.calls = append(s.calls, "read agent "+agent)
-	return AgentFunds{AvailableMicros: 50_000_000}, nil
+	return AgentFunds{AvailableMicros: 50_000_000, PostedMicros: 15_000_000}, nil
+}
+func (s *stubIssuer) CloseDay(context.Context) (string, error) {
+	s.calls = append(s.calls, "close day")
+	return s.dayStatus, nil
+}
+func (s *stubIssuer) TraceServices(_ context.Context, traceID string) ([]string, error) {
+	s.calls = append(s.calls, "trace "+traceID)
+	return s.services, nil
 }
 
 const issuerRunDoc = `
@@ -434,5 +451,88 @@ func TestRun_EvidenceHoldsTheIssuerSecret(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("known = %v, want the issuer's pair secret", r.Evidence.Known())
+	}
+}
+
+const smokeRunDoc = `
+name: smoke
+issuer: {fund: "100.00"}
+agents:
+  - id: a
+    rules: {per_purchase: "50.00", daily: "100.00"}
+steps:
+  - owner: {connect: a, allocation: "50.00"}
+  - {agent: a, tool: pay_x402, args: {url: "http://seller:8080/nft/1", request_id: r1}, expect: {status: approved}}
+  - issuer: {close_day: true, mode: smoke}
+  - {agent: a, check: {cleared: "35.00", mode: smoke}}
+  - {check: {settled: ok, mode: smoke}}
+  - {agent: a, check: {trace: [allowance-gateway, shop3], mode: smoke, within: 1s}}
+`
+
+func TestRun_SmokeKindsAreSkippedAgainstTheFake(t *testing.T) {
+	g := newFakeGateway(t)
+	sc, err := Parse([]byte(smokeRunDoc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	iss := &stubIssuer{}
+	var out bytes.Buffer
+	r := runner(g, &out, nil)
+	r.Issuer = iss
+	if err := r.Run(context.Background(), sc); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	if got := strings.Join(iss.calls, ","); strings.Contains(got, "close day") || strings.Contains(got, "read agent") || strings.Contains(got, "trace ") {
+		t.Errorf("issuer calls = %s: a smoke-only step reached the fake", got)
+	}
+	if n := strings.Count(out.String(), "smoke only"); n != 4 {
+		t.Errorf("%d steps skipped as smoke only, want 4:\n%s", n, out.String())
+	}
+}
+
+// The runner sends a traceparent on a tool call and, in a trace check, asks the issuer's trace store for that call's
+// trace ID: one trace crosses the gateway, the shop and the issuer (ADR 0043).
+func TestRun_SmokeKindsRunAgainstTheRealIssuer(t *testing.T) {
+	g := newFakeGateway(t)
+	sc, err := Parse([]byte(smokeRunDoc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	iss := &stubIssuer{smoke: true, dayStatus: "settled", services: []string{"allowance-gateway", "shop3", "card-auth"}}
+	r := runner(g, io.Discard, nil)
+	r.Issuer = iss
+	if err := r.Run(context.Background(), sc); err != nil {
+		t.Fatal(err)
+	}
+	if len(g.traceparents) == 0 {
+		t.Fatal("no tool call carried a traceparent")
+	}
+	m := regexp.MustCompile(`^00-([0-9a-f]{32})-[0-9a-f]{16}-01$`).FindStringSubmatch(g.traceparents[len(g.traceparents)-1])
+	if m == nil {
+		t.Fatalf("traceparent %q is not a sampled W3C one", g.traceparents[len(g.traceparents)-1])
+	}
+	if got := strings.Join(iss.calls, ","); !strings.Contains(got, "close day") || !strings.HasSuffix(got, "trace "+m[1]) {
+		t.Errorf("issuer calls = %s, want the close and then the trace of the tool call's ID %s", got, m[1])
+	}
+}
+
+func TestRun_TheCheckNamesWhatIsNotYetTrue(t *testing.T) {
+	for name, tc := range map[string]struct {
+		iss  *stubIssuer
+		want string
+	}{
+		"a service missing from the trace": {&stubIssuer{smoke: true, dayStatus: "settled", services: []string{"allowance-gateway"}}, "shop3"},
+		"a day that is not settled":        {&stubIssuer{smoke: true, dayStatus: "computed", services: []string{"allowance-gateway", "shop3"}}, "computed"},
+	} {
+		g := newFakeGateway(t)
+		sc, err := Parse([]byte(strings.Replace(smokeRunDoc, "{check: {settled: ok, mode: smoke}}", "{check: {settled: ok, mode: smoke, within: 1s}}", 1)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := runner(g, io.Discard, nil)
+		r.Issuer = tc.iss
+		if err := r.Run(context.Background(), sc); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: error = %v, want one that names %q", name, err, tc.want)
+		}
 	}
 }

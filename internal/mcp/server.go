@@ -12,6 +12,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/Dentsun/allowance/internal/budget"
 	"github.com/Dentsun/allowance/internal/clock"
@@ -59,11 +63,33 @@ func newHandler(d Deps, verify auth.TokenVerifier) http.Handler {
 	}
 	srv := sdk.NewServer(&sdk.Implementation{Name: "allowance", Version: "v1"}, &sdk.ServerOptions{Instructions: instructions})
 	addTools(srv, d)
-	srv.AddReceivingMiddleware(d.gate)
+	srv.AddReceivingMiddleware(toolSpan, d.gate)
 	h := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return srv }, &sdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
 	// A key has no expiry of its own, so the middleware must not demand one from the token.
 	bearer := auth.RequireBearerToken(verify, &auth.RequireBearerTokenOptions{AllowMissingExpiration: true})(h)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { bearer.ServeHTTP(challengeWriter{w}, r) })
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The caller's traceparent, when it sends one, is the parent of the tool call's span (ADR 0043).
+		r = r.WithContext(otel.GetTextMapPropagator().Extract(r.Context(), propagation.HeaderCarrier(r.Header)))
+		bearer.ServeHTTP(challengeWriter{w}, r)
+	})
+}
+
+// toolSpan makes each tool call one server span named after the tool. The span holds the name and the outcome, never
+// the arguments or the result (P4).
+func toolSpan(next sdk.MethodHandler) sdk.MethodHandler {
+	return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
+		call, ok := req.(*sdk.CallToolRequest)
+		if method != "tools/call" || !ok {
+			return next(ctx, method, req)
+		}
+		ctx, span := otel.Tracer("allowance/mcp").Start(ctx, call.Params.Name, trace.WithSpanKind(trace.SpanKindServer))
+		defer span.End()
+		res, err := next(ctx, method, req)
+		if r, isResult := res.(*sdk.CallToolResult); err != nil || (isResult && r.IsError) {
+			span.SetStatus(codes.Error, "")
+		}
+		return res, err
+	}
 }
 
 // challengeWriter adds the Bearer challenge the SDK leaves out when the header is missing or malformed, so every 401

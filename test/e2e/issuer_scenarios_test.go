@@ -28,7 +28,11 @@ func TestScenario_B12_InsufficientFundsOnTheCard(t *testing.T) { runIssuerScenar
 
 func TestScenario_B13_IssuerSideRulesDecline(t *testing.T) { runIssuerScenario(t, "b13.yaml") }
 
+func TestScenario_B14_PurchaseStaysApproved(t *testing.T) { runIssuerScenario(t, "b14.yaml") }
+
 func TestScenario_B17_DisconnectReturnsTheAllocation(t *testing.T) { runIssuerScenario(t, "b17.yaml") }
+
+func TestScenario_B18_OneTraceAcrossTheGatewayShopAndIssuer(t *testing.T) { runIssuerScenario(t, "b18.yaml") }
 
 func TestScenario_B20_CardCheckoutWithoutIssuer(t *testing.T) { runIssuerScenario(t, "b20.yaml") }
 

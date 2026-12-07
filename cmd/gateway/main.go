@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/ethclient"
+	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Dentsun/allowance/db/migrations"
@@ -32,6 +33,7 @@ import (
 	"github.com/Dentsun/allowance/internal/owners"
 	"github.com/Dentsun/allowance/internal/purchases"
 	"github.com/Dentsun/allowance/internal/tasks"
+	"github.com/Dentsun/allowance/internal/telemetry"
 	"github.com/Dentsun/allowance/internal/wallet"
 	"github.com/Dentsun/allowance/internal/web"
 )
@@ -77,6 +79,16 @@ func run() error {
 		return err
 	}
 	owners.WarmUp()
+	// Before any outbound client is built: they read the tracer provider and propagator as they are made (ADR 0043).
+	shutdownTraces, err := telemetry.Setup(context.Background(), "allowance-gateway")
+	if err != nil {
+		return fmt.Errorf("set up tracing: %w", err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = shutdownTraces(ctx)
+	}()
 	pool, err := pgxpool.New(context.Background(), cfg.DatabaseURL)
 	if err != nil {
 		return fmt.Errorf("open database pool: %w", err)
@@ -92,10 +104,11 @@ func run() error {
 
 	// The dial does not connect, so a wrong URL shows up at the first payment. Its error repeats the URL, which may
 	// hold a provider key, so it is replaced.
-	eth, err := ethclient.DialContext(context.Background(), cfg.ChainRPCURL)
+	rpcClient, err := rpc.DialOptions(context.Background(), cfg.ChainRPCURL, rpc.WithHTTPClient(&http.Client{Transport: telemetry.RPCTransport(http.DefaultTransport)}))
 	if err != nil {
 		return errors.New("dial the chain RPC: ALLOWANCE_CHAIN_RPC_URL is not usable")
 	}
+	eth := ethclient.NewClient(rpcClient)
 	defer eth.Close()
 	signer := wallet.NewSoftwareSigner(wallets, func(ctx context.Context, ref string) ([]byte, error) {
 		return db.New(pool).GetWalletKey(ctx, ref)

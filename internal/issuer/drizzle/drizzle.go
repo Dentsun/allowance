@@ -21,6 +21,7 @@ import (
 
 	"github.com/Dentsun/allowance/internal/clock"
 	"github.com/Dentsun/allowance/internal/issuer"
+	"github.com/Dentsun/allowance/internal/telemetry"
 )
 
 const (
@@ -62,7 +63,7 @@ func New(clk clock.Clock) *Client {
 	t.Proxy = nil
 	return &Client{
 		http: &http.Client{
-			Transport:     t,
+			Transport:     telemetry.Transport(t),
 			Timeout:       callTimeout,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
