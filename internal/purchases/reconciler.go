@@ -2,8 +2,12 @@ package purchases
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/Dentsun/allowance/internal/db"
@@ -14,6 +18,11 @@ const (
 	reconcileEvery  = 30 * time.Second
 	reconcileAfter  = 10 * time.Second // a purchase younger than this is still with the call that made it
 	reservedTimeout = 2 * time.Minute  // a reserved purchase this old will never be signed
+
+	// RefundCheckEvery is how often the shop's orders are read for refunds, and refundWindow how long after its
+	// approval a purchase is still read (ADR 0046).
+	RefundCheckEvery = time.Hour
+	refundWindow     = 7 * 24 * time.Hour
 )
 
 // Reconciler settles the purchases that a crash, a timeout or a cancelled caller left open. It never sends a new
@@ -113,4 +122,62 @@ func (r *Reconciler) settleCheckout(ctx context.Context, p db.GetPurchaseRow) er
 	// A code 14 this late is never a card still opening: the token came after onboarding and has been dead a minute.
 	_, err = s.settleCheckout(ctx, p.ID, *rec, o, nil, "reconciler")
 	return err
+}
+
+// RunRefunds calls CheckRefunds every interval until ctx ends, starting with one pass at once.
+func (r *Reconciler) RunRefunds(ctx context.Context, every time.Duration) {
+	tick := time.NewTicker(every)
+	defer tick.Stop()
+	for {
+		if err := r.CheckRefunds(ctx); err != nil && ctx.Err() == nil {
+			slog.ErrorContext(ctx, "reconciler: could not list card purchases to check for refunds", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+// CheckRefunds reads the shop's order of every card purchase approved in the last 7 days. An order the shop says is
+// refunded moves its purchase from approved to refunded and releases the reservation and its day's share of the daily
+// counter, in one transaction that only the first pass wins (ADR 0046). The gateway moves no money: it returns through
+// the issuer. A shop that does not answer leaves its purchases as they are for the next pass.
+func (r *Reconciler) CheckRefunds(ctx context.Context) error {
+	s := r.s
+	rows, err := db.New(s.pool).ListRefundCandidates(ctx, s.clock.Now().Add(-refundWindow))
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err := r.refundOne(ctx, row); err != nil && ctx.Err() == nil {
+			slog.WarnContext(ctx, "reconciler: could not check a purchase for a refund", "purchase_id", row.ID, "error", err)
+		}
+	}
+	return nil
+}
+
+func (r *Reconciler) refundOne(ctx context.Context, c db.ListRefundCandidatesRow) error {
+	s := r.s
+	reply, err := s.call(ctx, request{method: http.MethodGet, url: c.Origin + "/v1/orders/" + url.PathEscape(c.OrderID)}, "", firstCallTimeout)
+	if err != nil {
+		return err
+	}
+	if reply.status != http.StatusOK {
+		return fmt.Errorf("the shop answered %d", reply.status) // the status only: the body is the shop's text
+	}
+	var order struct{ ID, Status string }
+	if json.Unmarshal(reply.body, &order) != nil || order.ID != c.OrderID || order.Status != "refunded" {
+		return nil
+	}
+	raw, err := json.Marshal(map[string]any{"refund": map[string]string{"seen_at": s.clock.Now().UTC().Format(time.RFC3339)}})
+	if err != nil {
+		return err
+	}
+	// FinishPurchase writes every column it names, so the ref and the order go back in as they were.
+	return s.transition(ctx, c.ID, transition{from: "approved", to: "refunded", ref: c.PaymentRef, order: c.OrderID, refund: true, raw: raw})
 }

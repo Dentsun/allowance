@@ -46,6 +46,9 @@ type testShop struct {
 	tokenReplies map[string]tokenReplied // idempotency key to the request and the token it got
 	stored       map[string]storedReply  // complete's idempotency key to its stored 200
 	orders       int
+	refunded     map[string]bool // order IDs the shop has refunded
+	orderReads   []string        // order IDs read through GET /v1/orders/{id}
+	ordersDown   bool            // the order route answers 503
 	tokenKeys    []string
 	tokenBodies  []tokenBody
 	completeKeys []string
@@ -116,7 +119,7 @@ func newTestShop(t *testing.T, clk *clock.Fake) *testShop {
 	t.Helper()
 	s := &testShop{
 		t: t, clk: clk, descMerchant: shopMerchant, sessions: map[string]*shopSessionState{}, minted: map[string]mintedToken{},
-		tokenReplies: map[string]tokenReplied{}, stored: map[string]storedReply{},
+		tokenReplies: map[string]tokenReplied{}, stored: map[string]storedReply{}, refunded: map[string]bool{},
 	}
 	s.srv = httptest.NewServer(s)
 	t.Cleanup(s.srv.Close)
@@ -234,6 +237,8 @@ func (s *testShop) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		})
 	case r.Method == http.MethodPost && r.URL.Path == "/mock-acquirer/v1/acquirer/payment_tokens":
 		s.paymentToken(w, r)
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/orders/"):
+		s.getOrder(w, strings.TrimPrefix(r.URL.Path, "/v1/orders/"))
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/checkout_sessions/"):
 		s.getSession(w, r, strings.TrimPrefix(r.URL.Path, "/checkout_sessions/"))
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/checkout_sessions/") && strings.HasSuffix(r.URL.Path, "/complete"):
@@ -241,6 +246,40 @@ func (s *testShop) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+// refundOrder is the shop refunding the order, as Shop3's refund route does.
+func (s *testShop) refundOrder(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refunded[id] = true
+}
+
+// orderReadIDs lists the orders the gateway read, in order.
+func (s *testShop) orderReadIDs() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.orderReads...)
+}
+
+// getOrder follows Shop3's GET /v1/orders/{id} (internal/api/orders.go OrderJSON): an order is paid until refunded.
+func (s *testShop) getOrder(w http.ResponseWriter, id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.orderReads = append(s.orderReads, id)
+	if s.ordersDown {
+		acpError(w, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	if !strings.HasPrefix(id, "ord_") {
+		acpError(w, http.StatusNotFound, "not_found")
+		return
+	}
+	status := "paid"
+	if s.refunded[id] {
+		status = "refunded"
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"id": id, "kind": "goods", "status": status, "currency": "usd"})
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

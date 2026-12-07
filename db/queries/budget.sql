@@ -39,5 +39,9 @@ update reservations set status = 'committed' where purchase_id = $1 and status =
 -- name: ReleaseReservation :one
 update reservations set status = 'released' where purchase_id = $1 and status = 'reserved' returning *;
 
+-- A refunded purchase's money came back through the issuer, so its committed reservation is let go.
+-- name: ReleaseCommittedReservation :one
+update reservations set status = 'released' where purchase_id = $1 and status = 'committed' returning *;
+
 -- name: GetReservationByPurchase :one
 select * from reservations where purchase_id = $1;

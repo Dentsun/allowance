@@ -31,6 +31,7 @@ func setEnv(t *testing.T, databaseURL, httpPort string) {
 	t.Setenv("ALLOWANCE_ENV", "")
 	t.Setenv("ALLOWANCE_ISSUER_DRIZZLE_URL", "")
 	t.Setenv("ALLOWANCE_ISSUER_CHECK_SECONDS", "")
+	t.Setenv("ALLOWANCE_REFUND_CHECK_SECONDS", "")
 	t.Setenv("ALLOWANCE_PAYMENT_PROVIDERS", "")
 	t.Setenv("ALLOWANCE_DATABASE_URL", databaseURL)
 	t.Setenv("ALLOWANCE_HTTP_PORT", httpPort)
@@ -365,6 +366,25 @@ func TestLoadIssuerCheckSeconds(t *testing.T) {
 		t.Setenv("ALLOWANCE_ISSUER_CHECK_SECONDS", bad)
 		if _, err := config.Load(); err == nil {
 			t.Errorf("ALLOWANCE_ISSUER_CHECK_SECONDS=%q was accepted", bad)
+		}
+	}
+}
+
+func TestLoadRefundCheckSeconds(t *testing.T) {
+	setEnv(t, "", "")
+	cfg, err := config.Load()
+	if err != nil || cfg.RefundCheckInterval != time.Hour {
+		t.Fatalf("default: %v, %v; want an hour", cfg.RefundCheckInterval, err)
+	}
+	t.Setenv("ALLOWANCE_REFUND_CHECK_SECONDS", "2")
+	cfg, err = config.Load()
+	if err != nil || cfg.RefundCheckInterval != 2*time.Second {
+		t.Fatalf("override: %v, %v; want 2s", cfg.RefundCheckInterval, err)
+	}
+	for _, bad := range []string{"0", "-5", "abc", "1.5", "86401"} {
+		t.Setenv("ALLOWANCE_REFUND_CHECK_SECONDS", bad)
+		if _, err := config.Load(); err == nil {
+			t.Errorf("ALLOWANCE_REFUND_CHECK_SECONDS=%q was accepted", bad)
 		}
 	}
 }

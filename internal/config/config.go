@@ -49,6 +49,8 @@ type Config struct {
 	IssuerDrizzleURL string
 	// IssuerCheckInterval is how often every active issuer connection is checked with a fresh token.
 	IssuerCheckInterval time.Duration
+	// RefundCheckInterval is how often the shop's orders are read for refunds of card purchases (ADR 0046).
+	RefundCheckInterval time.Duration
 	// PaymentProviders maps a shop's payment provider name to the base URL a card is sent to, without a trailing slash.
 	// A card goes nowhere else (P5): a provider the shop names that is not here is refused.
 	PaymentProviders map[string]string
@@ -64,7 +66,8 @@ var providerName = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 // seller host names that may use plain http, and Load refuses to start with it set unless ALLOWANCE_ENV is "local".
 // ALLOWANCE_ISSUER_DRIZZLE_URL (default none) is Drizzle's base URL and ALLOWANCE_ISSUER_CHECK_SECONDS (default 300)
 // the pause between checks of the issuer connections. ALLOWANCE_PAYMENT_PROVIDERS (default none) is a comma list of
-// name=url pairs, each URL checked as the issuer URL is.
+// name=url pairs, each URL checked as the issuer URL is. ALLOWANCE_REFUND_CHECK_SECONDS (default 3600) is the pause
+// between reads of the shop's orders for refunds.
 func Load() (Config, error) {
 	cfg := Config{
 		DatabaseURL: env("ALLOWANCE_DATABASE_URL", "postgres://allowance:allowance@localhost:5433/allowance?sslmode=disable"),
@@ -128,6 +131,11 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("config: ALLOWANCE_ISSUER_CHECK_SECONDS must be 1-%d", maxIssuerCheckSeconds)
 	}
 	cfg.IssuerCheckInterval = time.Duration(secs) * time.Second
+	secs, err = strconv.Atoi(env("ALLOWANCE_REFUND_CHECK_SECONDS", "3600"))
+	if err != nil || secs < 1 || secs > maxIssuerCheckSeconds {
+		return Config{}, fmt.Errorf("config: ALLOWANCE_REFUND_CHECK_SECONDS must be 1-%d", maxIssuerCheckSeconds)
+	}
+	cfg.RefundCheckInterval = time.Duration(secs) * time.Second
 	return cfg, nil
 }
 

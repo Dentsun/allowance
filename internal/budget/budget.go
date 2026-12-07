@@ -375,7 +375,18 @@ func (s *Service) Release(ctx context.Context, purchaseID uuid.UUID) (string, er
 
 // ReleaseIn is Release on the caller's queries: the reservation and the counter change in the caller's transaction.
 func ReleaseIn(ctx context.Context, q *db.Queries, purchaseID uuid.UUID) (string, error) {
-	r, err := q.ReleaseReservation(ctx, purchaseID)
+	return lowerIn(ctx, q, purchaseID, q.ReleaseReservation)
+}
+
+// RefundIn releases a committed reservation, because the shop refunded the purchase, and lowers the daily counter for
+// the reservation's own day. Only a committed reservation moves, so a second call changes nothing.
+func RefundIn(ctx context.Context, q *db.Queries, purchaseID uuid.UUID) (string, error) {
+	return lowerIn(ctx, q, purchaseID, q.ReleaseCommittedReservation)
+}
+
+// lowerIn moves the reservation with release and, only if it moved, lowers the counter of the reservation's day.
+func lowerIn(ctx context.Context, q *db.Queries, purchaseID uuid.UUID, release func(context.Context, uuid.UUID) (db.Reservation, error)) (string, error) {
+	r, err := release(ctx, purchaseID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return currentStatus(ctx, q, purchaseID)
 	}

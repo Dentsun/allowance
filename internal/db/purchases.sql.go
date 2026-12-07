@@ -390,6 +390,48 @@ func (q *Queries) ListPurchasesForAgent(ctx context.Context, arg ListPurchasesFo
 	return items, nil
 }
 
+const listRefundCandidates = `-- name: ListRefundCandidates :many
+select id, order_id, payment_ref, (raw->'checkout'->>'origin')::text as origin
+from purchases
+where rail = 'checkout' and source = 'card' and status = 'approved' and order_id <> ''
+  and updated_at >= $1::timestamptz and raw->'checkout'->>'origin' is not null
+order by updated_at, id
+`
+
+type ListRefundCandidatesRow struct {
+	ID         uuid.UUID
+	OrderID    string
+	PaymentRef string
+	Origin     string
+}
+
+// Card purchases the shop may since have refunded: approved with an order, no longer ago than the window. No limit: a
+// fixed one would re-read the same rows every pass and never reach the rest.
+func (q *Queries) ListRefundCandidates(ctx context.Context, approvedAfter time.Time) ([]ListRefundCandidatesRow, error) {
+	rows, err := q.db.Query(ctx, listRefundCandidates, approvedAfter)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRefundCandidatesRow
+	for rows.Next() {
+		var i ListRefundCandidatesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.OrderID,
+			&i.PaymentRef,
+			&i.Origin,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const markPurchasePaying = `-- name: MarkPurchasePaying :execrows
 update purchases set status = 'paying', signed_payment = $1, raw = raw || $2::jsonb, updated_at = $3
 where id = $4 and status = 'reserved'
