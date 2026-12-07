@@ -61,7 +61,7 @@ This file lives in your user profile, outside any repo, and holds the key: never
 
 ## Any other MCP client
 
-Connect to `<gateway>/mcp` over Streamable HTTP and send `Authorization: Bearer <agent key>` on every request. The server keeps no session, so a client can reconnect freely. The tools are `get_budget`, `pay_x402`, `pay_checkout`, `list_purchases`, `start_task` and `finish_task`; the README's tool table lists their inputs. A call with a missing or wrong key is `401`. `internal/mcpclient` is the Go client the tests use.
+Connect to `<gateway>/mcp` over Streamable HTTP and send `Authorization: Bearer <agent key>` on every request. The server keeps no session, so a client can reconnect freely. The tools are `get_budget`, `pay_x402`, `pay_checkout`, `list_purchases`, `start_task` and `finish_task`; the README's tool table lists their inputs. A call with a missing or wrong key is `401`. Each agent may send 5 requests a second with a burst of 20 by default (each connect counts too); over that the gateway answers `429` with `Retry-After` in seconds, and the refused call never reached a tool. `internal/mcpclient` is the Go client the tests use.
 
 ## First prompt: tasks
 

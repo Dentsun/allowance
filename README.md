@@ -64,7 +64,7 @@ At start the gateway applies its database migrations and exits if it cannot reac
 
 | Route | What it does |
 | --- | --- |
-| `POST /v1/owners` | Sign up with an email and a password. Public |
+| `POST /v1/owners` | Sign up with an email and a password. Public, and limited per client address: `429 too_many_signups` with `Retry-After` over the limit |
 | `POST /v1/sessions` | Log in and get a token that works for 15 minutes. Public |
 | `GET /v1/owners/me` | Read the signed-in owner |
 | `PATCH /v1/owners/me` | Set or clear the delivery address |
@@ -92,6 +92,8 @@ At start the gateway applies its database migrations and exits if it cannot reac
 | `GET /v1/purchases/{id}` | Read one purchase with its status, reason, the rule and numbers that declined it, and the stored detail (never the signed payment) |
 
 Every route except sign-up and login needs `Authorization: Bearer <token>`. Every POST, PATCH and DELETE needs an `Idempotency-Key` header (1 to 255 visible ASCII characters, 0x21 to 0x7E, no spaces), except login. Sign-up keys share one namespace, so send a random key such as a UUID. Repeating a request with the same key and the same body returns the first reply, and the same key with a different body is `409 idempotency_conflict`. Errors look like `{"reason": "...", "message": "..."}`. One owner never sees another owner's agents, purchases, tasks or issuer connections: those IDs answer `404 not_found`, and so does another agent's task under your own agent.
+
+**Rate limits** (ADR 0056). Sign-up (`POST /v1/owners`, and `POST /signup`, which calls it) is limited per client address, by default 5 an hour, all at once at most (`ALLOWANCE_SIGNUP_PER_HOUR`). The check runs before the idempotency transaction, so a refused sign-up takes no database connection and hashes no password. Each agent's calls on `/mcp` and `/runner/*` are limited by agent ID once its key is accepted (an unknown key is `401` first), by default 5 a second with a burst of 20 (`ALLOWANCE_AGENT_RPS`, `ALLOWANCE_AGENT_BURST`), one allowance across both paths. A refusal is `429` with `Retry-After` in seconds: sign-up says "Too many sign-ups from this address. Try again later.", `/runner` answers `too_many_calls`, and `/mcp` a plain-text sentence; a refused MCP call never reaches a tool, so it writes no activity row and takes no task step. The client address is the connection's peer, unless the peer is in `ALLOWANCE_TRUSTED_PROXIES` (a comma list of CIDRs, default none; a malformed one refuses startup); then it is the rightmost `X-Forwarded-For` address that is not itself trusted, so an address a client writes into the header itself never counts. The limiters live in the gateway process (one replica is assumed; a restart forgets them), in a map of at most 10,000 keys: a limiter idle 10 minutes and full again is dropped, and when every slot is busy a new key is refused rather than another key's limit reset. `deploy/compose/compose.yml` raises the limits to 1000 sign-ups an hour and 50 calls a second with a burst of 200, because every local test shares one address. Login is not limited yet.
 
 ## The agent tools (MCP)
 
