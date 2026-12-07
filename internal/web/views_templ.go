@@ -866,7 +866,7 @@ func agentsView(p agentsPage) templ.Component {
 					return templ_7745c5c3_Err
 				}
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 69, "> Allow any seller</label><div><button class=\"btn primary\" type=\"submit\">Create agent</button></div></form></section><p class=\"hint\">Testnet only. No real cards or money.</p>")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 69, "> Allow any seller</label><div><button class=\"btn\" type=\"submit\">Create agent</button></div></form></section><p class=\"hint\">Testnet only. No real cards or money.</p>")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}

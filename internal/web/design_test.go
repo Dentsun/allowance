@@ -110,6 +110,7 @@ func TestDesign_AgentsList(t *testing.T) {
 	checkFrame(t, "agents", body)
 	for _, want := range []string{
 		`<a class="btn primary" href="#create">Create agent</a>`,
+		`<button class="btn" type="submit">Create agent</button>`, // one filled primary per screen
 		`class="panel-head"><h2><span class="chip"><svg`,
 		`<span class="status-warning">Frozen</span>`, // the exception is named, in words
 		`<span class="label">Closed</span>`,          // a settled state is quiet grey
@@ -174,8 +175,8 @@ func TestDesign_AgentPage(t *testing.T) {
 		// Today: one headline and one line under it, from the daily counter.
 		"Left to spend today", `<span class="t-figure-xl">$6.50</span>`, "$3.50 spent of a $10.00 daily limit", "Resets at midnight UTC",
 		// Funding: a well per rail; on hold is money out, so red with a true minus.
-		"USDC wallet", `<span class="t-figure-lg">12.50 USDC</span>`, `<span class="negative">` + minus + `0.50 USDC</span> reserved`,
-		"Drizzle card", `<span class="t-figure-lg">$25.00</span>`, `<span class="negative">` + minus + `$1.25</span> on hold`,
+		"USDC wallet", `<span class="t-figure-lg">12.50 USDC</span>`, "13.00 USDC in the wallet " + `<span class="negative">` + minus + `0.50 USDC</span> reserved`,
+		"Drizzle card", `<span class="t-figure-lg">$25.00</span>`, "$26.25 posted " + `<span class="negative">` + minus + `$1.25</span> on hold`,
 		`data-copy="wallet-address"`,
 		// Rules, with which rails it pays with.
 		"Pays with", "Card and USDC wallet", "Up to $1.50", "Up to $10.00, card and USDC together", "Only seller.example",
@@ -221,5 +222,21 @@ func TestDesign_FrozenAgentNamesTheException(t *testing.T) {
 	}
 	if !strings.Contains(body, "Frozen, so nothing can be spent until you unfreeze it") {
 		t.Error("what is left today must not read as spendable while the agent is frozen")
+	}
+}
+
+func TestDesign_BeforeSetAside(t *testing.T) {
+	for _, c := range []struct {
+		available, setAside, want string
+		ok                        bool
+	}{
+		{"25.00", "1.25", "26.25", true},
+		{"0.00", "3.00", "3.00", true},
+		{"25.00", "0.00", "", false}, // nothing set aside: no equation
+		{"25.00", "x", "", false},    // unreadable: no guess
+	} {
+		if got, ok := before(c.available, c.setAside); got != c.want || ok != c.ok {
+			t.Errorf("before(%q, %q) = %q, %v; want %q, %v", c.available, c.setAside, got, ok, c.want, c.ok)
+		}
 	}
 }

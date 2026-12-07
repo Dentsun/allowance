@@ -203,8 +203,8 @@ templ fundingPanel(p agentPage) {
 					<p class="empty">Balances could not be read right now. Reload to try again.</p>
 				} else {
 					<span class="t-figure-lg">{ p.Balances.Wallet.Available } { p.Balances.Wallet.Currency }</span>
-					if p.Balances.Wallet.Reserved != "0.00" {
-						<span class="hint tabular"><span class="negative">{ minusSign }{ p.Balances.Wallet.Reserved } { p.Balances.Wallet.Currency }</span> reserved for payments in flight</span>
+					if gross, ok := before(p.Balances.Wallet.Available, p.Balances.Wallet.Reserved); ok {
+						<span class="hint tabular">{ gross } { p.Balances.Wallet.Currency } in the wallet <span class="negative">{ minusSign }{ p.Balances.Wallet.Reserved } { p.Balances.Wallet.Currency }</span> reserved for payments in flight</span>
 					}
 				}
 				<div class="copy-row">
@@ -218,8 +218,8 @@ templ fundingPanel(p agentPage) {
 				if p.Balances != nil {
 					if c := p.Balances.Card; c.Connected && c.Available != nil && c.Held != nil {
 						<span class="t-figure-lg">{ usd(*c.Available) }</span>
-						if *c.Held != "0.00" {
-							<span class="hint tabular"><span class="negative">{ minusSign }{ usd(*c.Held) }</span> on hold</span>
+						if posted, ok := before(*c.Available, *c.Held); ok {
+							<span class="hint tabular">{ usd(posted) } posted <span class="negative">{ minusSign }{ usd(*c.Held) }</span> on hold</span>
 						}
 					} else {
 						<p class="hint">{ capitalize(cardText(c)) }</p>
@@ -389,6 +389,17 @@ func todayOf(p agentPage) (today, bool) {
 	}
 	pct := min(spent*100/limit, 100)
 	return today{Left: money.Format(max(limit-spent, 0)), Spent: money.Format(spent), Percent: strconv.FormatInt(pct, 10)}, true
+}
+
+// before is what a balance was before money set aside was taken out of it, so the page shows the whole equation.
+// It is false when nothing is set aside or either figure cannot be read.
+func before(available, setAside string) (string, bool) {
+	a, errA := money.Parse(available)
+	s, errS := money.Parse(setAside)
+	if errA != nil || errS != nil || s <= 0 {
+		return "", false
+	}
+	return money.Format(a + s), true
 }
 
 func cardActive(b *api.Balances) bool {

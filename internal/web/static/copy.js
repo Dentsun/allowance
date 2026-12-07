@@ -7,7 +7,7 @@ document.addEventListener("click", function (e) {
   if (!el) return;
   var text = el.textContent.trim();
   if (navigator.clipboard && window.isSecureContext) {
-    navigator.clipboard.writeText(text).then(function () { button.textContent = "Copied"; });
+    navigator.clipboard.writeText(text).then(function () { say(button, "Copied", "Copied"); });
     return;
   }
   var range = document.createRange();
@@ -15,4 +15,22 @@ document.addEventListener("click", function (e) {
   var selection = window.getSelection();
   selection.removeAllRanges();
   selection.addRange(range);
+  say(button, "Copy", "Selected, press Ctrl+C or Cmd+C to copy");
 });
+
+// say shows the result on the button for a moment; role="status" makes a screen reader announce it.
+function say(button, label, spoken) {
+  var status = document.getElementById("copy-status");
+  if (!status) {
+    status = document.createElement("span");
+    status.id = "copy-status";
+    status.setAttribute("role", "status");
+    status.className = "visually-hidden";
+    document.body.appendChild(status);
+  }
+  status.textContent = "";
+  setTimeout(function () { status.textContent = spoken; }, 50);
+  button.textContent = label;
+  clearTimeout(button.copyTimer);
+  button.copyTimer = setTimeout(function () { button.textContent = "Copy"; status.textContent = ""; }, 1500);
+}

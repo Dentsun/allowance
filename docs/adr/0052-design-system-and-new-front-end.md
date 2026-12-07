@@ -27,7 +27,7 @@ One design system now covers Drizzle and Pour, Allowance and Shop3. It ships as 
 
 ## Consequences
 
-- The fonts are data files, not code dependencies. The OFL 1.1 allows bundling and redistribution with the program as long as the copyright and licence travel with them, so `fonts/OFL-Inter.txt` and `fonts/OFL-JetBrainsMono.txt` sit beside the font files and are served with them. They are not yet listed in `docs/deps.md` (a follow-up for whoever may edit it).
+- The fonts are data files, not code dependencies. The OFL 1.1 allows bundling and redistribution with the program as long as the copyright and licence travel with them, so `fonts/OFL-Inter.txt` and `fonts/OFL-JetBrainsMono.txt` sit beside the font files and are served with them.
 - A token change is made in the handoff's `tokens.json` and the compiled `tokens.css` is copied again, unchanged, into each repository.
-- The Agents list shows no balances or overview band, the card is named without its last four digits, and the Today band's bar has no card and USDC split, until #68, #69 and #70 land. The agent page's card well has no Add or Return buttons yet.
+- The Agents list shows no balances or overview band, the card is named without its last four digits, and the Today band's bar has no card and USDC split, until #68, #69 and #70 land. The agent page's card well has no Add or Return buttons until #71 lands.
 - A REST client sees one new field on the balances route.
