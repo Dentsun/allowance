@@ -97,7 +97,7 @@ test-e2e-hosted: up
 # browser is never installed from here; Chromium for the pinned Playwright is put on the machine by hand. --config
 # is needed because npx --prefix leaves the working directory at the repo root, where no config is found.
 test-ui:
-	npx --prefix e2e/ui playwright test --config e2e/ui/playwright.config.ts
+	npx --prefix e2e/ui playwright test --config e2e/ui/playwright.config.ts $(UI_ARGS)
 
 test-ui-headed:
 	PW_HEADED=1 npx --prefix e2e/ui playwright test --config e2e/ui/playwright.config.ts
@@ -117,8 +117,10 @@ down:
 
 # The issuer suite and the card scenarios against the real stacks: Drizzle and Pour's services with its own Anvil,
 # MockUSDC and trace store, Shop3 on network-sim, this gateway, and this repo's Anvil and MockUSDC (ADRs 0031, 0038 and
-# 0044). Drizzle's chain comes up first, because its treasury exits at boot when no token is deployed; treasury is then
+# 0044). Drizzle's certs target writes the dev CA for its treasury-to-signer mutual TLS, in Drizzle's own checkout.
+# Drizzle's chain comes up first, because its treasury exits at boot when no token is deployed; treasury is then
 # topped up on Drizzle's chain so the day closes can pay. Drizzle's ledger checks its invariants every 5 seconds here.
+# The page tests run last against this gateway, without those tagged @fake-issuer, whose hooks only the fake serves.
 # The stacks stay up until make smoke-down, given the same DRIZZLE_DIR and SHOP3_DIR. Never run it
 # while another Drizzle stack or Drizzle's Docker suite runs: they share its project name and host ports. A database
 # left by any Drizzle checkout keeps that checkout's migrations, which DRIZZLE_DIR's services may not match, so smoke
@@ -127,8 +129,10 @@ smoke:
 	@test -f "$(DRIZZLE_DIR)/deploy/compose/compose.services.yml" || { echo "smoke: no Drizzle services stack in $(DRIZZLE_DIR); set DRIZZLE_DIR"; exit 1; }
 	@grep -qs SHOP3_ACQUIRER_URL "$${SHOP3_DIR:-../shop3}/internal/config/config.go" || { echo "smoke: no Shop3 with the network-sim acquirer in $${SHOP3_DIR:-../shop3}; set SHOP3_DIR"; exit 1; }
 	@! docker volume inspect drizzle-and-pour_pgdata >/dev/null 2>&1 || { echo "smoke: a Drizzle and Pour database already exists (volume drizzle-and-pour_pgdata); stop that stack first, with make smoke-down or Drizzle's make down"; exit 1; }
+	@grep -qs '^certs:' "$(DRIZZLE_DIR)"/Makefile "$(DRIZZLE_DIR)"/make/*.mk || { echo "smoke: Drizzle in $(DRIZZLE_DIR) has no certs target, which writes the dev CA its treasury and signer need for mutual TLS; set DRIZZLE_DIR to a checkout that has it"; exit 1; }
 	GOTOOLCHAIN=local go -C "$(DRIZZLE_DIR)" build -o "$(DRIZZLECTL)" ./apps/drizzlectl/cmd/drizzlectl
 	docker network inspect allowance-smoke >/dev/null 2>&1 || docker network create allowance-smoke
+	GOTOOLCHAIN=local $(MAKE) -C "$(DRIZZLE_DIR)" certs
 	$(MAKE) -C "$(DRIZZLE_DIR)" up STACKS=chain
 	DRIZZLE_LEDGER_INVARIANT_INTERVAL=5s $(MAKE) -C "$(DRIZZLE_DIR)" up STACKS="$(DRIZZLE_STACKS)"
 	"$(DRIZZLECTL)" treasury topup --amount 500.00
@@ -145,6 +149,7 @@ smoke:
 	$(SMOKE_ENV) go test -tags smoke -count=1 ./internal/issuer/drizzle/
 	$(SMOKE_ENV) go test -tags "e2e shop3 smoke" -count=1 -timeout 30m -v -run 'TestScenario_B(1[0-9]|2[01])_' ./test/e2e/ 2>&1 | \
 		grep -E '^(--- (PASS|FAIL)|PASS|FAIL|ok|panic)|_test.go:'
+	ALLOWANCE_UI_URL=http://127.0.0.1:8081 $(MAKE) test-ui UI_ARGS="--grep-invert @fake-issuer"
 
 # Every step runs even when one fails, so a half-started smoke is still taken down.
 smoke-down:

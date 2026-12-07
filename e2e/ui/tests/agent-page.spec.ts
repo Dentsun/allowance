@@ -3,6 +3,8 @@ import { expect, test, type APIRequestContext, type BrowserContext, type Page } 
 // Needs e2e/ui/playwright.config.ts (task A6.10), whose baseURL is ALLOWANCE_UI_URL, and a stack whose Drizzle is the
 // fake issuer (compose.fake-issuer.yml), reached from here at ALLOWANCE_FAKE_ISSUER_URL (default 127.0.0.1:8095). The
 // agent key shown after a create and the issuer pair's secret are never read into a log, a report or an attachment.
+// The tests that use it carry this tag, so make smoke, whose gateway talks to the real Drizzle, leaves them out.
+const needsFakeIssuer = { tag: '@fake-issuer' };
 const fakeIssuer = process.env.ALLOWANCE_FAKE_ISSUER_URL ?? 'http://127.0.0.1:8095';
 
 // linkedAgent signs a new owner up, creates an agent through the pages, funds a fake-issuer owner with 100.00, links it
@@ -48,7 +50,7 @@ async function linkedAgent(page: Page, context: BrowserContext, request: APIRequ
   return card as { last4: string };
 }
 
-test('the Drizzle card well shows the last four digits', async ({ page, context, request }) => {
+test('the Drizzle card well shows the last four digits', needsFakeIssuer, async ({ page, context, request }) => {
   const card = await linkedAgent(page, context, request, 'Last four');
   const well = page.locator('.well-box', { hasText: 'Drizzle card' });
   await expect(well.getByText(`•••• ${card.last4}`)).toBeVisible();
@@ -78,7 +80,7 @@ test("a new agent's Today band shows no spend and no declined count", async ({ p
   await expect(band.getByText('No payments declined by your rules today')).toBeVisible();
 });
 
-test('Add moves money onto the card and Return brings it back', async ({ page, context, request }) => {
+test('Add moves money onto the card and Return brings it back', needsFakeIssuer, async ({ page, context, request }) => {
   await linkedAgent(page, context, request, 'Card money');
   const well = page.locator('.well-box', { hasText: 'Drizzle card' });
   await expect(well.locator('.t-figure-lg')).toHaveText('$5.00');
