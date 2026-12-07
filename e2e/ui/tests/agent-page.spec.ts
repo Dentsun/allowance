@@ -49,3 +49,25 @@ test('the Drizzle card well shows the last four digits', async ({ page, context,
   await expect(page.locator('.rows', { hasText: 'Pays with' }).getByText(`•••• ${card.last4}`)).toBeVisible();
   await expect(page.locator('body')).not.toContainText(/\b\d{13,19}\b/);
 });
+
+test("a new agent's Today band shows no spend and no declined count", async ({ page }) => {
+  await page.goto('/signup');
+  await page.getByLabel('Email').fill(`today-${Date.now()}@example.com`);
+  await page.getByLabel('Password').fill('correct horse battery');
+  await page.getByRole('button', { name: 'Create account' }).click();
+  await expect(page).toHaveURL(/\/agents$/);
+
+  await page.getByLabel('Name', { exact: true }).fill('Fresh day');
+  await page.getByLabel('Cap per purchase (USD)').fill('1.50');
+  await page.getByLabel('Daily limit (USD)').fill('10.00');
+  await page.getByLabel('Allow any seller').check();
+  await page.getByRole('button', { name: 'Create agent' }).click();
+  await page.getByLabel('I saved the agent key').check();
+  await page.getByRole('button', { name: 'Continue to agent' }).click();
+
+  const band = page.locator('.panel', { hasText: 'Left to spend today' });
+  await expect(band.getByText('$0.00 spent of a $10.00 daily limit')).toBeVisible();
+  await expect(band.getByText('Card $0.00')).toBeVisible();
+  await expect(band.getByText('USDC $0.00')).toBeVisible();
+  await expect(band.getByText('No payments declined by your rules today')).toBeVisible();
+});
