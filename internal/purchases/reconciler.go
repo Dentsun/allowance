@@ -19,10 +19,8 @@ const (
 	reconcileAfter  = 10 * time.Second // a purchase younger than this is still with the call that made it
 	reservedTimeout = 2 * time.Minute  // a reserved purchase this old will never be signed
 
-	// RefundCheckEvery is how often the shop's orders are read for refunds, and refundWindow how long after its
-	// approval a purchase is still read (ADR 0046).
-	RefundCheckEvery = time.Hour
-	refundWindow     = 7 * 24 * time.Hour
+	// refundWindow is how long after its approval a purchase is still read for a refund (ADR 0046).
+	refundWindow = 7 * 24 * time.Hour
 )
 
 // Reconciler settles the purchases that a crash, a timeout or a cancelled caller left open. It never sends a new

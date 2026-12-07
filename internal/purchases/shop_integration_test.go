@@ -49,6 +49,7 @@ type testShop struct {
 	refunded     map[string]bool // order IDs the shop has refunded
 	orderReads   []string        // order IDs read through GET /v1/orders/{id}
 	ordersDown   bool            // the order route answers 503
+	orderReply   string          // "other_order" or "not_json": a 200 that is not this order's own
 	tokenKeys    []string
 	tokenBodies  []tokenBody
 	completeKeys []string
@@ -278,6 +279,14 @@ func (s *testShop) getOrder(w http.ResponseWriter, id string) {
 	status := "paid"
 	if s.refunded[id] {
 		status = "refunded"
+	}
+	switch s.orderReply {
+	case "other_order":
+		writeJSON(w, http.StatusOK, map[string]any{"id": "ord_other", "kind": "goods", "status": "refunded", "currency": "usd"})
+		return
+	case "not_json":
+		writeRaw(w, http.StatusOK, []byte("<html>refunded</html>"))
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"id": id, "kind": "goods", "status": status, "currency": "usd"})
 }

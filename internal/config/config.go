@@ -22,7 +22,7 @@ const (
 	minJWTKeyLen    = 32
 	minMasterKeyLen = 32
 
-	maxIssuerCheckSeconds = 24 * 60 * 60
+	maxCheckSeconds = 24 * 60 * 60
 )
 
 // Config holds what the gateway needs to start. Defaults match deploy/compose/compose.yml.
@@ -127,13 +127,13 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	secs, err := strconv.Atoi(env("ALLOWANCE_ISSUER_CHECK_SECONDS", "300"))
-	if err != nil || secs < 1 || secs > maxIssuerCheckSeconds {
-		return Config{}, fmt.Errorf("config: ALLOWANCE_ISSUER_CHECK_SECONDS must be 1-%d", maxIssuerCheckSeconds)
+	if err != nil || secs < 1 || secs > maxCheckSeconds {
+		return Config{}, fmt.Errorf("config: ALLOWANCE_ISSUER_CHECK_SECONDS must be 1-%d", maxCheckSeconds)
 	}
 	cfg.IssuerCheckInterval = time.Duration(secs) * time.Second
 	secs, err = strconv.Atoi(env("ALLOWANCE_REFUND_CHECK_SECONDS", "3600"))
-	if err != nil || secs < 1 || secs > maxIssuerCheckSeconds {
-		return Config{}, fmt.Errorf("config: ALLOWANCE_REFUND_CHECK_SECONDS must be 1-%d", maxIssuerCheckSeconds)
+	if err != nil || secs < 1 || secs > maxCheckSeconds {
+		return Config{}, fmt.Errorf("config: ALLOWANCE_REFUND_CHECK_SECONDS must be 1-%d", maxCheckSeconds)
 	}
 	cfg.RefundCheckInterval = time.Duration(secs) * time.Second
 	return cfg, nil

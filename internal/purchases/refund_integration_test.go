@@ -200,6 +200,24 @@ func TestRefund_ShopDown_RetriesNextHour(t *testing.T) {
 	}
 }
 
+// A 200 that names another order, or is not JSON, is ignored even when it says refunded.
+func TestRefund_IgnoresReplyThatIsNotThisOrders(t *testing.T) {
+	for _, reply := range []string{"other_order", "not_json"} {
+		t.Run(reply, func(t *testing.T) {
+			c := newCheckoutRig(t)
+			a := c.cardAgent(agentOpts{})
+			_, p := c.approved(a)
+			c.shop.set(func(s *testShop) { s.orderReply = reply })
+
+			c.checkRefunds(purchases.NewReconciler(c.co))
+
+			if got := c.purchaseByID(p.ID); got.Status != "approved" || got.ReservationStatus != "committed" || c.used(a) != sessionMicros {
+				t.Fatalf("after the reply: %+v, counter %d", got, c.used(a))
+			}
+		})
+	}
+}
+
 // RunRefunds makes the passes itself, on its interval, until its context ends.
 func TestRefund_RunChecksOnItsInterval(t *testing.T) {
 	c := newCheckoutRig(t)
