@@ -123,7 +123,7 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	router := api.NewRouter(api.Deps{Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: api.DeriveFingerprintKey(cfg.JWTKey), Replies: replies, Wallets: wallets,
-		Issuers: issuers, IssuerSecrets: issuerSecrets, Links: agentLinks,
+		Issuers: issuers, IssuerSecrets: issuerSecrets, Links: agentLinks, Tasks: taskSvc, Done: ctx.Done(),
 		MCP: mcp.NewHandler(mcp.Deps{Pool: pool, Pay: pay, Balances: chain, Tasks: taskSvc})})
 	srv := &http.Server{
 		Addr:              net.JoinHostPort(cfg.HTTPHost, strconv.Itoa(cfg.HTTPPort)),

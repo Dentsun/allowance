@@ -54,7 +54,9 @@ func (f *fakePayer) calls() int {
 // allowAll is a task store with no tasks: every call runs with no task and nothing is logged.
 type allowAll struct{}
 
-func (allowAll) Step(context.Context, *db.Queries, uuid.UUID) (tasks.Gate, error) { return tasks.Gate{}, nil }
+func (allowAll) Step(context.Context, *db.Queries, uuid.UUID) (tasks.Gate, error) {
+	return tasks.Gate{}, nil
+}
 
 func (allowAll) Start(_ context.Context, _ *db.Queries, agentID uuid.UUID, goal string) (db.Task, error) {
 	return db.Task{ID: uuid.New(), AgentID: agentID, Prompt: goal, Status: tasks.StatusRunning}, nil

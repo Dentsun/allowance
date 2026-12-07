@@ -23,6 +23,7 @@ import (
 	"github.com/Dentsun/allowance/internal/issuer/fake"
 	"github.com/Dentsun/allowance/internal/links"
 	"github.com/Dentsun/allowance/internal/owners"
+	"github.com/Dentsun/allowance/internal/tasks"
 	"github.com/Dentsun/allowance/internal/wallet"
 )
 
@@ -39,6 +40,8 @@ type env struct {
 	// spy wraps the fake for the agent calls and links is the service that uses it.
 	spy   *spyIssuer
 	links *links.Service
+	// tasks is the service the router runs tasks with, on the fake clock and the default limits.
+	tasks *tasks.Service
 }
 
 // spyIssuer counts the calls the gateway makes to the issuer. loseOnboardReply makes the next Onboard reach the issuer
@@ -183,13 +186,14 @@ func newEnvWith(t *testing.T, pool *pgxpool.Pool, agentIssuer bool) *env {
 		offered[issuer.Drizzle] = spy
 	}
 	l := links.New(pool, clk, offered, issuerSecrets, cards)
+	ts := tasks.New(clk, tasks.Limits{Steps: 30, Duration: 300 * time.Second, CostMicro: 500_000})
 	h := api.NewRouter(api.Deps{
 		Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: api.DeriveFingerprintKey(testKey),
 		Replies: replies, Wallets: wallets, Clock: clk,
 		Issuers:       map[string]api.IssuerTarget{issuer.Drizzle: {Verifier: v, BaseURL: "http://drizzle.test"}},
-		IssuerSecrets: issuerSecrets, Links: l,
+		IssuerSecrets: issuerSecrets, Links: l, Tasks: ts, ActivityPoll: 20 * time.Millisecond,
 	})
-	return &env{t: t, pool: pool, h: h, clk: clk, issuer: f, verifier: v, spy: spy, links: l}
+	return &env{t: t, pool: pool, h: h, clk: clk, issuer: f, verifier: v, spy: spy, links: l, tasks: ts}
 }
 
 // call sends one request; token and key are left off when empty.

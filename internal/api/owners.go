@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -14,6 +15,7 @@ import (
 	"github.com/Dentsun/allowance/internal/db"
 	"github.com/Dentsun/allowance/internal/links"
 	"github.com/Dentsun/allowance/internal/owners"
+	"github.com/Dentsun/allowance/internal/tasks"
 	"github.com/Dentsun/allowance/internal/wallet"
 )
 
@@ -30,6 +32,10 @@ type server struct {
 	issuers       map[string]IssuerTarget
 	issuerSecrets wallet.Keystore
 	links         *links.Service
+	tasks         *tasks.Service
+	// activityPoll is how often an activity stream polls; done closes on shutdown.
+	activityPoll time.Duration
+	done         <-chan struct{}
 }
 
 func (s *server) q(r *http.Request) *db.Queries {
