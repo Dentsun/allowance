@@ -245,9 +245,8 @@ func (d DrizzleIssuer) TrialBalance(ctx context.Context) error {
 	return nil
 }
 
-// CloseDay runs drizzlectl close-day, which cuts network-sim's clearing file for the open date and has pour close it.
-// shortcut: close-day returns when the batch is computed on Drizzle's dev tip, so the status is settled only once its
-// settlement task makes the command wait for the confirmed transfer; A5.5 checks that against Drizzle's 5.4.
+// CloseDay runs drizzlectl close-day, which cuts network-sim's clearing file for the open date, has pour close it and
+// waits until the batch is settled (paid on chain, or a zero net), receivable or blocked; a blocked day fails the command.
 func (d DrizzleIssuer) CloseDay(ctx context.Context) (string, error) {
 	return operator.New(d.AccountsURL, d.Drizzlectl).CloseDay(ctx)
 }
