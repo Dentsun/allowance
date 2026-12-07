@@ -19,9 +19,8 @@ B18 follows one purchase from `pay_checkout` to the issuer's hold in one trace, 
 
 ## Considered Options
 
-- **`otelhttp` on the existing clients (chosen)** against **hand-written header propagation (rejected):** the library already handles the W3C format and the spans, and is already in the module graph.
-- **Export off by default (chosen)** against **always on (rejected):** a run without a collector would log failed exports.
-- **Build B14 now against fakes (chosen)** against **waiting for Drizzle's settlement (rejected):** it would serialise the two streams.
+- **The `otlptracehttp` line:** v1.46.0, ADR 0012's pin, chosen over newer lines, which need Go 1.26.
+- **Build B14 now against fakes (chosen)** against **waiting for Drizzle's settlement:** the sprint builds parts that need Drizzle's settlement against fakes and fixes them once it lands.
 
 ## Consequences
 

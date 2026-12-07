@@ -22,7 +22,7 @@ _Avoid_: Provisioning, enrolment
 
 **Sub-account**:
 The issuer's sub-wallet under an owner's issuer account, with its own card and limits. An Allowance agent may be connected to one; the agent itself belongs to the gateway, not the issuer.
-_Avoid_: Issuer agent, sub-wallet
+_Avoid_: Issuer agent
 
 **Agent status**:
 Whether the issuer treats an agent's sub-account as open, frozen or closed. It can differ from the gateway's own view for a short time.

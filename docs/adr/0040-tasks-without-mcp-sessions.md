@@ -26,7 +26,7 @@ A task groups an agent's tool calls under one goal and one set of limits. The A2
 ## Considered Options
 
 - **One open task per agent, found by the agent's key (chosen).** `/mcp` stays stateless, and the same rule serves the scripted runner, the LLM runner and outside clients.
-- **One task per MCP session (the old task text, rejected).** It needs session state on `/mcp`, which ADR 0019 rules out, and a client that reconnects would split one piece of work across tasks.
+- **One task per MCP session (the old task text, rejected).** It needs session state on `/mcp`, which ADR 0019 rules out.
 - **Refuse every tool call without an open task (rejected).** It breaks the scenario files and outside clients that never start a task.
 
 ## Consequences

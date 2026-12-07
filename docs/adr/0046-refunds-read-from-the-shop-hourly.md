@@ -19,9 +19,7 @@ When a shop refunds a card purchase, the money comes back through the issuer's c
 
 ## Considered Options
 
-- **Poll the shop's order (chosen).** Shop3 already serves the order; the gateway needs no inbound endpoint.
-- **A webhook from the shop (rejected for now):** an inbound route, its authentication, and a retry story on both sides.
-- **Learn refunds from the issuer (rejected for now):** the issuer sees a credit, not which purchase it undoes.
+- **Poll the shop's order (chosen).** Shop3 already serves the order, so the gateway needs no inbound endpoint. No other option was weighed in the plan.
 
 ## Consequences
 

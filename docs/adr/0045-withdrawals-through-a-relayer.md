@@ -22,9 +22,8 @@ An owner needs to take USDC back out of an agent's wallet. The agent wallet hold
 
 ## Considered Options
 
-- **EIP-3009 through a relayer (chosen)** against **funding each agent wallet with gas (rejected):** every wallet would need ETH topped up, and a wallet out of gas strands its USDC.
-- **Anvil's unlocked account in local (chosen)** against **a relayer key in local too (rejected):** local and CI would need a key, a hard stop.
-- **A nonce derived from the withdrawal ID (chosen)** against **a random nonce (rejected):** a retry after a lost reply could then pay twice.
+- **Anvil's unlocked account when no key is set on chain 31337 (chosen)** against **a relayer key everywhere:** withdrawals run on Anvil's pre-funded accounts in development and CI, so no key is needed until the by-hand testnet session.
+- **An MCP tool for withdrawals (rejected):** a destination would then come from the model.
 
 ## Consequences
 
