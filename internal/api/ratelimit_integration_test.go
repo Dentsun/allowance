@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -98,7 +99,7 @@ func TestSignup_Concurrent_UnderLimit_OneOwnerPerEmail(t *testing.T) {
 func TestRunner_AgentRate_OverBurst_429_AfterTheKey(t *testing.T) {
 	e := newEnv(t)
 	token := e.signUpToken("a@example.com")
-	agent := e.mustCreateAgent(token)
+	agent, other := e.mustCreateAgent(token), e.mustCreateAgent(token)
 	e.withLimits(nil, ratelimit.New(5, 2, e.clk))
 	for range 5 {
 		if rec := e.runner(context.Background(), claimPath, "alw_not-a-key", uuid.NewString(), "{}"); rec.Code != http.StatusUnauthorized {
@@ -113,5 +114,35 @@ func TestRunner_AgentRate_OverBurst_429_AfterTheKey(t *testing.T) {
 	rec := e.runner(context.Background(), claimPath, agent.Key, uuid.NewString(), "{}")
 	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != "1" || reasonOf(t, rec) != "too_many_calls" {
 		t.Fatalf("over the burst: %d, Retry-After %q, %s", rec.Code, rec.Header().Get("Retry-After"), rec.Body)
+	}
+	if rec := e.runner(context.Background(), claimPath, other.Key, uuid.NewString(), "{}"); rec.Code != http.StatusNotFound {
+		t.Errorf("another agent of the same owner: %d, want its own allowance", rec.Code)
+	}
+}
+
+func TestSignup_TrustedProxy_LimitsTheForwardedClient(t *testing.T) {
+	e := newEnv(t)
+	e.deps.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
+	e.withLimits(ratelimit.New(rate.Every(time.Hour), 1, e.clk), nil)
+	signUp := func(remote, forwarded, email string) int {
+		req := httptest.NewRequest(http.MethodPost, "/v1/owners", strings.NewReader(jsonBody(email, fakePassword)))
+		req.RemoteAddr = remote
+		req.Header.Set("Idempotency-Key", uuid.NewString())
+		req.Header.Set("X-Forwarded-For", forwarded)
+		rec := httptest.NewRecorder()
+		e.h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	if code := signUp("10.0.0.2:80", "198.51.100.1", "a@example.com"); code != http.StatusCreated {
+		t.Fatalf("first client through the proxy: %d", code)
+	}
+	if code := signUp("10.0.0.2:80", "198.51.100.2", "b@example.com"); code != http.StatusCreated {
+		t.Errorf("a second client through the same proxy: %d, want its own allowance", code)
+	}
+	if code := signUp("203.0.113.7:4000", "198.51.100.3", "c@example.com"); code != http.StatusCreated {
+		t.Fatalf("a direct client: %d", code)
+	}
+	if code := signUp("203.0.113.7:4000", "198.51.100.4", "d@example.com"); code != http.StatusTooManyRequests {
+		t.Errorf("a direct client that changed its X-Forwarded-For: %d, want 429", code)
 	}
 }

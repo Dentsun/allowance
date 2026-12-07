@@ -35,4 +35,8 @@ func TestAgentRate_Refused_WritesNoActivityRow(t *testing.T) {
 	if n := r.count(`select count(*) from activity where agent_id = $1`, a.ID); n != passed {
 		t.Errorf("%d activity rows for %d calls that passed, want one each and none for a refusal", n, passed)
 	}
+	_, otherKey := r.agent(agentOpts{})
+	if res := call(t, connect(t, r.srv.URL, otherKey), "get_budget", map[string]any{}); res.IsError {
+		t.Errorf("another agent was refused after the first spent its burst: %s", text(res))
+	}
 }
