@@ -1,0 +1,18 @@
+# B15: an agent with both sources buys a Shop3 NFT. The wallet pays; the card is not touched. The NFT goes to the
+# owner's delivery address (the end-to-end test sets one and checks it). Against Drizzle the sub-account is unchanged.
+name: B15
+description: With a wallet and a card, an NFT is paid from the wallet and the card's balance does not move
+issuer: {fund: "100.00"}
+agents:
+  - id: a
+    rules: {per_purchase: "50.00", daily: "100.00", allowed_sellers: [shop]}
+    fund: "5.00"
+steps:
+  - owner: {connect: a, allocation: "50.00"}
+  - {tool: get_budget, expect: {wallet: {available: "5.00"}, card: {connected: true, status: active, available: "50.00", held: "0.00"}}}
+  - tool: pay_x402
+    args: {url: "http://shop:8082/v1/nfts/stamp-03/purchase", method: POST, request_id: b15-nft}
+    expect: {status: approved, amount: "1.50", currency: USDC, source: wallet, payment_ref: "<txhash>"}
+  - {tool: get_budget, expect: {wallet: {available: "3.50", reserved: "0.00"}, card: {available: "50.00", held: "0.00"}, rules: {spent_today: "1.50"}}}
+  - {agent: a, check: {available: "50.00"}}
+  - check: {main_balance: "50.00"}
