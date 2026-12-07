@@ -209,9 +209,10 @@ func (s *server) logout(w http.ResponseWriter, r *http.Request) {
 
 var errSession = errors.New("web: the session is no longer valid")
 
-// list reads the owner's agents. A 401 means the token stopped working between the cookie check and the call.
+// list reads the owner's agents with their balances, which the API reads in one batch under its own bound (ADR 0058).
+// A 401 means the token stopped working between the cookie check and the call.
 func (s *server) list(r *http.Request, token string) ([]api.Agent, error) {
-	status, body := s.call(r, http.MethodGet, "/v1/agents", token, "", nil)
+	status, body := s.call(r, http.MethodGet, "/v1/agents?include=balances", token, "", nil)
 	var agents []api.Agent
 	switch {
 	case status == http.StatusUnauthorized:
