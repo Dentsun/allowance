@@ -56,6 +56,11 @@ func (c fakeChain) SignX402(context.Context, string, string, x402.Requirements, 
 	return x402.ExactEVMPayload{}, errors.New("unexpected")
 }
 
+func (c fakeChain) SignAuthorization(context.Context, string, wallet.Authorization) ([]byte, error) {
+	c.t.Error("a withdrawal was signed")
+	return nil, errors.New("unexpected")
+}
+
 func (c fakeChain) AuthorizationUsed(context.Context, string, [32]byte) (bool, error) {
 	c.t.Error("the chain was asked about a nonce")
 	return false, errors.New("unexpected")
