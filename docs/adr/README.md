@@ -71,6 +71,15 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 - 0051 The agent page: a balances route, a cookie-carried live stream and a form-size cap on its own routes
 - 0052 The design system: shared tokens and bundled fonts, a new stylesheet, server-rendered fragments for the interactions (amends 0020 and 0051)
 
+## Sprint 4 decisions
+
+- 0053 Hosted mode: one flag that fails closed, the model runner off, visitors bring their own MCP client
+- 0054 Playwright UI tests in `e2e/ui`, run against the running stack
+- 0055 Testnet faucet pool: one capped grant per new agent, hosted only
+- 0056 Rate limits: per client address on sign-up, per agent on agent calls
+- 0057 Card last four from the agent's own issuer link
+- 0058 Batched balances on the agents list, and today's split from reservations
+
 ## Adding one
 
 Take the next free number, copy the shape of the nearest existing ADR (context, options considered, decision, consequences), and add a line to the matching group above in the same change.
