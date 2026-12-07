@@ -1,0 +1,21 @@
+# B18: one trace follows a card purchase from pay_checkout to the issuer's hold. The runner starts the trace (it sends
+# a traceparent with the tool call), the gateway continues it on its calls to Shop3 and the payment provider, Shop3
+# passes it to the network simulator, and the simulator's authorization reaches the issuer's card-auth service, which
+# places the hold. Against Drizzle the trace is read back from Tempo by its ID; Tempo takes a few seconds to ingest it.
+name: B18
+description: One trace crosses the gateway, the shop, the network simulator and the issuer's authorization hold
+issuer: {fund: "100.00"}
+agents:
+  - id: a
+    rules: {per_purchase: "50.00", daily: "100.00", allowed_sellers: [shop]}
+steps:
+  - owner: {connect: a, allocation: "50.00"}
+  # The issuer's card and rules reach its authorizer through its event stream.
+  - wait: 3s
+  - agent: a
+    tool: pay_checkout
+    session: tee
+    args: {shop_url: "http://shop:8082"}
+    expect: {status: approved, source: card, amount: "35.00", order_id: "<nonempty>"}
+  - {agent: a, check: {held: "35.00", mode: smoke}}
+  - {agent: a, check: {trace: [allowance-gateway, shop3, network-sim, card-auth], mode: smoke, within: 90s}}

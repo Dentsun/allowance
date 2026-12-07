@@ -2,6 +2,8 @@ package scenario
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -52,6 +54,12 @@ type run struct {
 	paused   map[string]bool
 	issuer   IssuerOwner
 	shop     map[string]string // session name to checkout session ID
+	// allocated is what the owner moved to each connected agent's card, in micros, for the cleared check.
+	allocated map[string]int64
+	// traces is the trace ID of each agent's last tool call, for the trace check.
+	traces map[string]string
+	// dayStatus is the batch status the last day close ended in.
+	dayStatus string
 }
 
 // errSmokeOnly marks a check only the real issuer can answer, which is not run against the fake (ADR 0007).
@@ -59,17 +67,33 @@ var errSmokeOnly = errors.New("smoke only, not run against the fake issuer")
 
 type bearer struct{ key string }
 
+// traceKey carries the trace ID a step's tool calls start, which bearer puts on the request as a W3C traceparent.
+type traceKey struct{}
+
 func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 	r = r.Clone(r.Context())
 	r.Header.Set("Authorization", "Bearer "+b.key)
+	if id, ok := r.Context().Value(traceKey{}).(string); ok {
+		var span [8]byte
+		_, _ = rand.Read(span[:])
+		r.Header.Set("traceparent", "00-"+id+"-"+hex.EncodeToString(span[:])+"-01")
+	}
 	return http.DefaultTransport.RoundTrip(r)
+}
+
+// newTraceID returns a random 128-bit trace ID in hex.
+func newTraceID() string {
+	var id [16]byte
+	_, _ = rand.Read(id[:])
+	return hex.EncodeToString(id[:])
 }
 
 // Run provisions the scenario's agents and runs its steps in order. It stops at the first step that does not
 // match and always resumes any service it paused.
 func (r Runner) Run(ctx context.Context, sc *Scenario) (err error) {
 	x := &run{Runner: r, sc: sc, owner: ownerclient.New(r.Gateway), agents: map[string]uuid.UUID{},
-		sessions: map[string]*sdk.ClientSession{}, paused: map[string]bool{}, shop: map[string]string{}}
+		sessions: map[string]*sdk.ClientSession{}, paused: map[string]bool{}, shop: map[string]string{},
+		allocated: map[string]int64{}, traces: map[string]string{}}
 	err = x.provision(ctx)
 	defer func() {
 		for _, s := range x.sessions {
@@ -118,6 +142,8 @@ func (s Step) describe() string {
 		return "link a new key pair"
 	case s.Issuer != nil && s.Issuer.Revoke:
 		return "revoke the key pair at the issuer"
+	case s.Issuer != nil && s.Issuer.CloseDay:
+		return "close the issuer's business day"
 	case s.Issuer != nil:
 		return "issuer rule " + s.Issuer.Rule + " for " + s.Agent
 	case s.Check != nil:
@@ -244,7 +270,9 @@ func (x *run) step(ctx context.Context, s Step) error {
 		}
 		s.Args["checkout_session_id"] = id
 	}
-	return x.call(ctx, x.sessions[agent], s)
+	id := newTraceID()
+	x.traces[agent] = id
+	return x.call(context.WithValue(ctx, traceKey{}, id), x.sessions[agent], s)
 }
 
 // call makes the step's tool call Times times and checks every reply.

@@ -16,5 +16,9 @@ func issuerDriver(t *testing.T) scenario.IssuerDriver {
 	if accounts == "" || ctl == "" {
 		t.Fatal("ALLOWANCE_DRIZZLE_URL and DRIZZLECTL must be set: run make smoke")
 	}
-	return scenario.DrizzleIssuer{AccountsURL: accounts, MetricsURL: "http://127.0.0.1:9102/metrics", Drizzlectl: ctl}
+	tempo := os.Getenv("ALLOWANCE_TEMPO_URL")
+	if tempo == "" {
+		tempo = "http://127.0.0.1:3200"
+	}
+	return scenario.DrizzleIssuer{AccountsURL: accounts, MetricsURL: "http://127.0.0.1:9102/metrics", Drizzlectl: ctl, TempoURL: tempo}
 }
