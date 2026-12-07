@@ -20,6 +20,7 @@ import (
 	"github.com/Dentsun/allowance/internal/db"
 	"github.com/Dentsun/allowance/internal/purchases"
 	"github.com/Dentsun/allowance/internal/reasons"
+	"github.com/Dentsun/allowance/internal/tasks"
 )
 
 type fakePayer struct {
@@ -50,9 +51,25 @@ func (f *fakePayer) calls() int {
 	return len(f.inputs) + len(f.checkouts)
 }
 
+// allowAll is a task store with no tasks: every call runs with no task and nothing is logged.
+type allowAll struct{}
+
+func (allowAll) Step(context.Context, *db.Queries, uuid.UUID) (tasks.Gate, error) { return tasks.Gate{}, nil }
+
+func (allowAll) Start(_ context.Context, _ *db.Queries, agentID uuid.UUID, goal string) (db.Task, error) {
+	return db.Task{ID: uuid.New(), AgentID: agentID, Prompt: goal, Status: tasks.StatusRunning}, nil
+}
+
+func (allowAll) Finish(context.Context, *db.Queries, uuid.UUID, string) (db.Task, error) {
+	return db.Task{}, tasks.ErrNotOpen
+}
+
+func (allowAll) Record(context.Context, *db.Queries, tasks.Entry) error { return nil }
+
 // serve mounts the handler with a verifier that accepts any key as one fixed agent.
 func serve(t *testing.T, d Deps) *httptest.Server {
 	t.Helper()
+	d.Tasks = allowAll{}
 	agent := db.Agent{ID: uuid.New(), OwnerID: uuid.New()}
 	srv := httptest.NewServer(newHandler(d, func(context.Context, string, *http.Request) (*auth.TokenInfo, error) {
 		return &auth.TokenInfo{Extra: map[string]any{agentExtra: agent}}, nil
@@ -105,7 +122,7 @@ func TestPayX402_TakesNoAmountPayeeCardOrAddress(t *testing.T) {
 	}
 	want := map[string][]string{
 		"get_budget": {}, "list_purchases": {"limit"}, "pay_x402": {"body", "method", "request_id", "url"},
-		"pay_checkout": {"checkout_session_id", "shop_url"},
+		"pay_checkout": {"checkout_session_id", "shop_url"}, "start_task": {"goal"}, "finish_task": {"summary"},
 	}
 	if len(inputs) != len(want) {
 		t.Fatalf("tools = %v, want %v", inputs, want)
@@ -292,7 +309,7 @@ func TestCappedResponse_Table(t *testing.T) {
 
 func TestAuth_RejectedKeyIs401BeforeAnyMCPTraffic(t *testing.T) {
 	pay := &fakePayer{}
-	srv := httptest.NewServer(newHandler(Deps{Pay: pay}, func(context.Context, string, *http.Request) (*auth.TokenInfo, error) {
+	srv := httptest.NewServer(newHandler(Deps{Pay: pay, Tasks: allowAll{}}, func(context.Context, string, *http.Request) (*auth.TokenInfo, error) {
 		return nil, auth.ErrInvalidToken
 	}))
 	t.Cleanup(srv.Close)

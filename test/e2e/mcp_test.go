@@ -66,7 +66,7 @@ func TestMCP_AgentKeyListsToolsAndReadsItsBudget(t *testing.T) {
 		names = append(names, tool.Name)
 	}
 	slices.Sort(names)
-	if !slices.Equal(names, []string{"get_budget", "list_purchases", "pay_checkout", "pay_x402"}) {
+	if !slices.Equal(names, []string{"finish_task", "get_budget", "list_purchases", "pay_checkout", "pay_x402", "start_task"}) {
 		t.Fatalf("tools = %v", names)
 	}
 
