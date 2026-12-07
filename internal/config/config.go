@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
@@ -28,6 +29,7 @@ const (
 	maxCheckSeconds = 24 * 60 * 60
 	maxTaskSteps    = 1000
 	maxTaskSeconds  = 24 * 60 * 60
+	maxRate         = 1_000_000
 )
 
 // Config holds what the gateway needs to start. Defaults match deploy/compose/compose.yml.
@@ -70,6 +72,13 @@ type Config struct {
 	Hosted bool
 	// PublicURL is the address visitors reach the gateway at, without a trailing slash. Required when Hosted.
 	PublicURL string
+	// TrustedProxies are the peers whose X-Forwarded-For names the client (ADR 0056). Empty means the peer is the client.
+	TrustedProxies []netip.Prefix
+	// SignupPerHour is how many sign-ups one client address may make an hour, all of them at once at most.
+	SignupPerHour int
+	// AgentRPS and AgentBurst limit each agent's calls on /mcp and the runner routes.
+	AgentRPS   int
+	AgentBurst int
 }
 
 var providerName = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
@@ -90,6 +99,9 @@ var providerName = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 // shop's orders for refunds. ALLOWANCE_HOSTED (default false) makes the gateway the hosted demo, and
 // ALLOWANCE_PUBLIC_URL (default none) is its public address, checked as the issuer URL is. When hosted, Load refuses
 // to start with ALLOWANCE_MODEL_API_KEY set (only its presence is checked) or with no public URL.
+// ALLOWANCE_TRUSTED_PROXIES (default none) is a comma list of CIDRs whose X-Forwarded-For is believed.
+// ALLOWANCE_SIGNUP_PER_HOUR (default 5), ALLOWANCE_AGENT_RPS (default 5) and ALLOWANCE_AGENT_BURST (default 20), each
+// 1 to 1,000,000, are the rate limits (ADR 0056).
 func Load() (Config, error) {
 	cfg := Config{
 		DatabaseURL: env("ALLOWANCE_DATABASE_URL", "postgres://allowance:allowance@localhost:5433/allowance?sslmode=disable"),
@@ -187,6 +199,18 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("config: ALLOWANCE_REFUND_CHECK_SECONDS must be 1-%d", maxCheckSeconds)
 	}
 	cfg.RefundCheckInterval = time.Duration(secs) * time.Second
+	if cfg.TrustedProxies, err = trustedProxies(os.Getenv("ALLOWANCE_TRUSTED_PROXIES")); err != nil {
+		return Config{}, err
+	}
+	if cfg.SignupPerHour, err = rateValue("ALLOWANCE_SIGNUP_PER_HOUR", "5"); err != nil {
+		return Config{}, err
+	}
+	if cfg.AgentRPS, err = rateValue("ALLOWANCE_AGENT_RPS", "5"); err != nil {
+		return Config{}, err
+	}
+	if cfg.AgentBurst, err = rateValue("ALLOWANCE_AGENT_BURST", "20"); err != nil {
+		return Config{}, err
+	}
 	return cfg, nil
 }
 
@@ -249,6 +273,31 @@ func relayerKey(raw string) (*ecdsa.PrivateKey, error) {
 }
 
 var errRelayerKey = errors.New("config: ALLOWANCE_RELAYER_KEY must be 32 bytes of hex")
+
+// trustedProxies parses ALLOWANCE_TRUSTED_PROXIES. A bare address is refused, so a mistaken entry cannot trust more or
+// less than the operator wrote.
+func trustedProxies(raw string) ([]netip.Prefix, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	var out []netip.Prefix
+	for item := range strings.SplitSeq(raw, ",") {
+		p, err := netip.ParsePrefix(strings.TrimSpace(item))
+		if err != nil {
+			return nil, errors.New("config: ALLOWANCE_TRUSTED_PROXIES must be a comma list of CIDRs, such as 10.0.0.0/8")
+		}
+		out = append(out, p.Masked())
+	}
+	return out, nil
+}
+
+func rateValue(name, def string) (int, error) {
+	n, err := strconv.Atoi(env(name, def))
+	if err != nil || n < 1 || n > maxRate {
+		return 0, fmt.Errorf("config: %s must be 1-%d", name, maxRate)
+	}
+	return n, nil
+}
 
 // ParseHosted parses ALLOWANCE_HOSTED: empty means false. The gateway and the runner share it so they never disagree.
 func ParseHosted(raw string) (bool, error) {

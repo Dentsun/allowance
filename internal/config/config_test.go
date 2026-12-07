@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -44,6 +46,10 @@ func setEnv(t *testing.T, databaseURL, httpPort string) {
 	t.Setenv("ALLOWANCE_HOSTED", "")
 	t.Setenv("ALLOWANCE_PUBLIC_URL", "")
 	t.Setenv("ALLOWANCE_MODEL_API_KEY", "")
+	t.Setenv("ALLOWANCE_TRUSTED_PROXIES", "")
+	t.Setenv("ALLOWANCE_SIGNUP_PER_HOUR", "")
+	t.Setenv("ALLOWANCE_AGENT_RPS", "")
+	t.Setenv("ALLOWANCE_AGENT_BURST", "")
 	t.Setenv("ALLOWANCE_DATABASE_URL", databaseURL)
 	t.Setenv("ALLOWANCE_HTTP_PORT", httpPort)
 	t.Setenv("ALLOWANCE_JWT_KEY", jwtKey)
@@ -681,5 +687,42 @@ func TestConfig_Hosted_InvalidFlagRefused(t *testing.T) {
 	}
 	if _, err := config.ParseHosted("yes"); err == nil {
 		t.Error("ParseHosted accepted yes")
+	}
+}
+
+func TestLoadRateLimits(t *testing.T) {
+	setEnv(t, "", "")
+	cfg, err := config.Load()
+	if err != nil || cfg.SignupPerHour != 5 || cfg.AgentRPS != 5 || cfg.AgentBurst != 20 || cfg.TrustedProxies != nil {
+		t.Fatalf("defaults: %d an hour, %d/s burst %d, proxies %v, %v; want 5, 5, 20 and none", cfg.SignupPerHour, cfg.AgentRPS, cfg.AgentBurst, cfg.TrustedProxies, err)
+	}
+	t.Setenv("ALLOWANCE_SIGNUP_PER_HOUR", "1000")
+	t.Setenv("ALLOWANCE_AGENT_RPS", "50")
+	t.Setenv("ALLOWANCE_AGENT_BURST", "200")
+	t.Setenv("ALLOWANCE_TRUSTED_PROXIES", "10.0.0.0/8, 172.16.0.1/12,fd00::/8")
+	cfg, err = config.Load()
+	want := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("172.16.0.0/12"), netip.MustParsePrefix("fd00::/8")}
+	if err != nil || cfg.SignupPerHour != 1000 || cfg.AgentRPS != 50 || cfg.AgentBurst != 200 || !slices.Equal(cfg.TrustedProxies, want) {
+		t.Fatalf("overrides: %d, %d, %d, %v, %v", cfg.SignupPerHour, cfg.AgentRPS, cfg.AgentBurst, cfg.TrustedProxies, err)
+	}
+	for _, name := range []string{"ALLOWANCE_SIGNUP_PER_HOUR", "ALLOWANCE_AGENT_RPS", "ALLOWANCE_AGENT_BURST"} {
+		for _, bad := range []string{"0", "-1", "1.5", "abc", "1000001"} {
+			t.Setenv(name, bad)
+			if _, err := config.Load(); err == nil {
+				t.Errorf("%s=%q was accepted", name, bad)
+			}
+		}
+		t.Setenv(name, "")
+	}
+}
+
+func TestConfig_BadTrustedProxyCIDR_Refused(t *testing.T) {
+	setEnv(t, "", "")
+	for _, bad := range []string{"10.0.0.1", "10.0.0.0/33", "not-a-cidr", "10.0.0.0/8,", ",10.0.0.0/8", "10.0.0.0/8,,fd00::/8"} {
+		t.Setenv("ALLOWANCE_TRUSTED_PROXIES", bad)
+		_, err := config.Load()
+		if err == nil || !strings.Contains(err.Error(), "ALLOWANCE_TRUSTED_PROXIES") {
+			t.Errorf("ALLOWANCE_TRUSTED_PROXIES=%q: %v, want a refusal that names the variable", bad, err)
+		}
 	}
 }
