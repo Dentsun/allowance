@@ -59,3 +59,23 @@ _Avoid_: Payout, transfer out
 **Relayer**:
 The party that sends a signed wallet transfer to the chain and pays its gas, so the agent wallet needs no gas of its own.
 _Avoid_: Sender, gas wallet
+
+**Hosted mode**:
+The setting in which the gateway serves the public demo. No model key is held and no model runs on the server; visitors drive their agents from their own MCP clients; card money is simulated on the hosted Drizzle demo; a faucet funds each new agent; sign-up and agent calls are rate limited.
+_Avoid_: Cloud mode, demo mode
+
+**Visitor**:
+A person who uses the hosted gateway with their own owner account, their own Drizzle demo account and their own MCP client. Nothing is shared between visitors.
+_Avoid_: Guest, demo user
+
+**Faucet**:
+The capped pool of testnet USDC that the hosted gateway draws on to fund each new agent. It is off outside hosted mode.
+_Avoid_: Airdrop, drip
+
+**Grant**:
+One fixed amount of testnet USDC that the faucet sends to one new agent's wallet. It is recorded as pending, sent, confirmed or failed, and each agent gets at most one.
+_Avoid_: Top-up, bonus
+
+**Trusted proxy**:
+A reverse proxy the operator names in configuration, whose `X-Forwarded-For` header the gateway believes. For any other peer the header is ignored and the connecting address counts.
+_Avoid_: Load balancer, ingress
