@@ -238,6 +238,27 @@ func (q *Queries) LowerUsage(ctx context.Context, arg LowerUsageParams) error {
 	return err
 }
 
+const releaseCommittedReservation = `-- name: ReleaseCommittedReservation :one
+update reservations set status = 'released' where purchase_id = $1 and status = 'committed' returning id, agent_id, purchase_id, source, amount_micro, usage_date, status, created_at
+`
+
+// A refunded purchase's money came back through the issuer, so its committed reservation is let go.
+func (q *Queries) ReleaseCommittedReservation(ctx context.Context, purchaseID uuid.UUID) (Reservation, error) {
+	row := q.db.QueryRow(ctx, releaseCommittedReservation, purchaseID)
+	var i Reservation
+	err := row.Scan(
+		&i.ID,
+		&i.AgentID,
+		&i.PurchaseID,
+		&i.Source,
+		&i.AmountMicro,
+		&i.UsageDate,
+		&i.Status,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const releaseReservation = `-- name: ReleaseReservation :one
 update reservations set status = 'released' where purchase_id = $1 and status = 'reserved' returning id, agent_id, purchase_id, source, amount_micro, usage_date, status, created_at
 `

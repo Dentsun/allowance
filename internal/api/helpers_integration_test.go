@@ -26,8 +26,8 @@ import (
 	"github.com/Dentsun/allowance/internal/issuer/fake"
 	"github.com/Dentsun/allowance/internal/links"
 	"github.com/Dentsun/allowance/internal/owners"
-	"github.com/Dentsun/allowance/internal/tasks"
 	"github.com/Dentsun/allowance/internal/purchases"
+	"github.com/Dentsun/allowance/internal/tasks"
 	"github.com/Dentsun/allowance/internal/wallet"
 )
 

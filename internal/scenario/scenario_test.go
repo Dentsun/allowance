@@ -94,7 +94,7 @@ func TestMatch(t *testing.T) {
 }
 
 func TestShippedScenariosParse(t *testing.T) {
-	for _, name := range []string{"b4", "b5", "b6", "b7", "b8", "b9", "nft", "b10", "b11", "b12", "b13", "b14", "b15", "b16", "b17", "b18", "b20", "b21"} {
+	for _, name := range []string{"b4", "b5", "b6", "b7", "b8", "b9", "nft", "b10", "b11", "b12", "b13", "b14", "b15", "b16", "b17", "b18", "b19", "b20", "b21"} {
 		data, err := os.ReadFile(filepath.Join("..", "..", "scenarios", name+".yaml")) //nolint:gosec // fixed names
 		if err != nil {
 			t.Fatal(err)

@@ -17,6 +17,15 @@ from purchases where status in ('reserved', 'paying') and updated_at < sqlc.arg(
     or (raw->'checkout'->>'token_expires_at')::timestamptz < sqlc.arg(token_expired_before)::timestamptz)
 order by updated_at, id limit 100;
 
+-- Card purchases the shop may since have refunded: approved with an order, no longer ago than the window. No limit: a
+-- fixed one would re-read the same rows every pass and never reach the rest.
+-- name: ListRefundCandidates :many
+select id, order_id, payment_ref, (raw->'checkout'->>'origin')::text as origin
+from purchases
+where rail = 'checkout' and source = 'card' and status = 'approved' and order_id <> ''
+  and updated_at >= sqlc.arg(approved_after)::timestamptz and raw->'checkout'->>'origin' is not null
+order by updated_at, id;
+
 -- name: ListPurchasesForAgent :many
 select p.id, p.agent_id, p.task_id, p.seller_host, p.rail, p.source, p.dedupe_key, p.amount_micro, p.currency, p.items, p.status, p.reason, p.payment_ref, p.order_id, p.raw, p.created_at, p.updated_at
 from purchases p join agents a on a.id = p.agent_id

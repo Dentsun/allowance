@@ -68,6 +68,24 @@ func TestGetPurchase_ShowsReasonRuleValuesAndDetail(t *testing.T) {
 	}
 }
 
+func TestGetPurchase_ShowsRefunded(t *testing.T) {
+	e := newEnv(t)
+	owner, token := e.signUp("a@example.com")
+	agent := e.insertAgent(owner)
+	id := e.seed(agent, "r-refunded", "refunded", "", `{"refund":{"seen_at":"2026-12-06T10:00:00Z"}}`)
+
+	rec := e.call(http.MethodGet, "/v1/purchases/"+id.String(), token, "", "")
+	var p api.Purchase
+	decode(t, rec, &p)
+	if rec.Code != http.StatusOK || p.Status != api.PurchaseStatus("refunded") || p.Reason != "" || !strings.Contains(rec.Body.String(), `"seen_at"`) {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	list := e.call(http.MethodGet, "/v1/agents/"+agent.String()+"/purchases", token, "", "")
+	if !strings.Contains(list.Body.String(), `"status":"refunded"`) {
+		t.Fatalf("the list does not show it: %s", list.Body)
+	}
+}
+
 func TestListAgentPurchases_Scoped(t *testing.T) {
 	e := newEnv(t)
 	aOwner, a := e.signUp("a@example.com")

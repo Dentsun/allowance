@@ -380,7 +380,7 @@ func (r *rig) assertBooksBalance() {
 	var bad int
 	err := r.pool.QueryRow(ctx, `select count(*) from purchases p join reservations r on r.purchase_id = p.id
 		where not ((p.status in ('approved', 'paid_no_delivery') and r.status = 'committed')
-		        or (p.status in ('declined', 'expired') and r.status = 'released')
+		        or (p.status in ('declined', 'expired', 'refunded') and r.status = 'released')
 		        or (p.status in ('reserved', 'paying') and r.status = 'reserved'))`).Scan(&bad)
 	if err != nil {
 		r.t.Fatal(err)

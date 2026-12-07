@@ -68,7 +68,7 @@ type Rules struct {
 	AllowedSellers []string `yaml:"allowed_sellers"`
 }
 
-// Step is one thing the harness does. Exactly one of Tool, Fault, Wait, Owner, Issuer and Check is set.
+// Step is one thing the harness does. Exactly one of Tool, Fault, Wait, Owner, Issuer, Check and Shop is set.
 type Step struct {
 	// Agent names who makes the call, or whom an issuer step or a check is about; a call defaults to the first agent.
 	Agent string         `yaml:"agent"`
@@ -87,6 +87,16 @@ type Step struct {
 	Owner   *OwnerAction  `yaml:"owner"`
 	Issuer  *IssuerAction `yaml:"issuer"`
 	Check   *IssuerCheck  `yaml:"check"`
+	Shop    *ShopAction   `yaml:"shop"`
+}
+
+// ShopAction is an admin step at Shop3 on the order a pay_checkout session made, which the shop's operator would do
+// out of the gateway's sight. Exactly one field is set, naming the session.
+type ShopAction struct {
+	// Ship has the shop capture the order's payment (it also ships by itself after a short delay).
+	Ship string `yaml:"ship"`
+	// Refund has the shop refund the order: the gateway learns of it from the shop's order, not from this step.
+	Refund string `yaml:"refund"`
 }
 
 // OwnerAction is one owner call about the issuer. Exactly one field is set (Allocation goes with Connect).
@@ -186,8 +196,8 @@ func Parse(data []byte) (*Scenario, error) {
 }
 
 func (s Step) check(ids map[string]bool, hasIssuer bool) error {
-	if count(s.Tool != "", s.Fault != nil, s.Wait != "", s.Owner != nil, s.Issuer != nil, s.Check != nil) != 1 {
-		return errors.New("set exactly one of tool, fault, wait, owner, issuer and check")
+	if count(s.Tool != "", s.Fault != nil, s.Wait != "", s.Owner != nil, s.Issuer != nil, s.Check != nil, s.Shop != nil) != 1 {
+		return errors.New("set exactly one of tool, fault, wait, owner, issuer, check and shop")
 	}
 	if s.Agent != "" && !ids[s.Agent] {
 		return fmt.Errorf("agent %q is not declared", s.Agent)
@@ -199,6 +209,10 @@ func (s Step) check(ids map[string]bool, hasIssuer bool) error {
 		return errors.New("session goes only with pay_checkout")
 	}
 	switch {
+	case s.Shop != nil:
+		if (s.Shop.Ship == "") == (s.Shop.Refund == "") {
+			return errors.New("shop needs exactly one of ship and refund, each naming a session")
+		}
 	case s.Owner != nil:
 		return s.Owner.check(ids)
 	case s.Issuer != nil:

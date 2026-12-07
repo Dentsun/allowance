@@ -16,8 +16,8 @@ import (
 	"github.com/Dentsun/allowance/internal/db"
 	"github.com/Dentsun/allowance/internal/links"
 	"github.com/Dentsun/allowance/internal/owners"
-	"github.com/Dentsun/allowance/internal/tasks"
 	"github.com/Dentsun/allowance/internal/purchases"
+	"github.com/Dentsun/allowance/internal/tasks"
 	"github.com/Dentsun/allowance/internal/wallet"
 )
 
@@ -39,7 +39,7 @@ type server struct {
 	// activityPoll is how often an activity stream polls; done closes on shutdown.
 	activityPoll time.Duration
 	done         <-chan struct{}
-	withdrawals   *purchases.Service
+	withdrawals  *purchases.Service
 }
 
 func (s *server) q(r *http.Request) *db.Queries {

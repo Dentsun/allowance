@@ -25,9 +25,9 @@ const (
 	minJWTKeyLen    = 32
 	minMasterKeyLen = 32
 
-	maxIssuerCheckSeconds = 24 * 60 * 60
-	maxTaskSteps          = 1000
-	maxTaskSeconds        = 24 * 60 * 60
+	maxCheckSeconds = 24 * 60 * 60
+	maxTaskSteps    = 1000
+	maxTaskSeconds  = 24 * 60 * 60
 )
 
 // Config holds what the gateway needs to start. Defaults match deploy/compose/compose.yml.
@@ -54,6 +54,8 @@ type Config struct {
 	IssuerDrizzleURL string
 	// IssuerCheckInterval is how often every active issuer connection is checked with a fresh token.
 	IssuerCheckInterval time.Duration
+	// RefundCheckInterval is how often the shop's orders are read for refunds of card purchases (ADR 0046).
+	RefundCheckInterval time.Duration
 	// PaymentProviders maps a shop's payment provider name to the base URL a card is sent to, without a trailing slash.
 	// A card goes nowhere else (P5): a provider the shop names that is not here is refused.
 	PaymentProviders map[string]string
@@ -80,7 +82,8 @@ var providerName = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 // ALLOWANCE_TASK_MAX_SECONDS (default 300, 1-86400) and ALLOWANCE_TASK_MAX_COST (default 0.50, a decimal above zero)
 // bound one task. ALLOWANCE_RELAYER_KEY (default none) is the withdrawal relayer's
 // key, 64 hex characters with or without 0x; unset, withdrawals use Anvil's unlocked account on chain 31337 and are off
-// on any other chain.
+// on any other chain. ALLOWANCE_REFUND_CHECK_SECONDS (default 3600) is the pause between reads of the
+// shop's orders for refunds.
 func Load() (Config, error) {
 	cfg := Config{
 		DatabaseURL: env("ALLOWANCE_DATABASE_URL", "postgres://allowance:allowance@localhost:5433/allowance?sslmode=disable"),
@@ -140,8 +143,8 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	secs, err := strconv.Atoi(env("ALLOWANCE_ISSUER_CHECK_SECONDS", "300"))
-	if err != nil || secs < 1 || secs > maxIssuerCheckSeconds {
-		return Config{}, fmt.Errorf("config: ALLOWANCE_ISSUER_CHECK_SECONDS must be 1-%d", maxIssuerCheckSeconds)
+	if err != nil || secs < 1 || secs > maxCheckSeconds {
+		return Config{}, fmt.Errorf("config: ALLOWANCE_ISSUER_CHECK_SECONDS must be 1-%d", maxCheckSeconds)
 	}
 	cfg.IssuerCheckInterval = time.Duration(secs) * time.Second
 	steps, err := strconv.Atoi(env("ALLOWANCE_TASK_MAX_STEPS", "30"))
@@ -160,6 +163,11 @@ func Load() (Config, error) {
 	if cfg.RelayerKey, err = relayerKey(os.Getenv("ALLOWANCE_RELAYER_KEY")); err != nil {
 		return Config{}, err
 	}
+	secs, err = strconv.Atoi(env("ALLOWANCE_REFUND_CHECK_SECONDS", "3600"))
+	if err != nil || secs < 1 || secs > maxCheckSeconds {
+		return Config{}, fmt.Errorf("config: ALLOWANCE_REFUND_CHECK_SECONDS must be 1-%d", maxCheckSeconds)
+	}
+	cfg.RefundCheckInterval = time.Duration(secs) * time.Second
 	return cfg, nil
 }
 
