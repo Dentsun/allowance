@@ -24,7 +24,7 @@ type call struct {
 	body              map[string]any
 }
 
-// recorder adds the agent routes to the stub: it records each request and answers with the status and body set.
+// recorder adds every other route to the stub: it records each request and answers with the status and body set.
 type recorder struct {
 	*stub
 	calls  []call
@@ -51,8 +51,7 @@ func newRecorder(t *testing.T, status int, reply string) *recorder {
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(reply))
 	}
-	r.mux.HandleFunc("/v1/agents/", h)
-	r.mux.HandleFunc("POST /v1/accounts/{id}/agents", h)
+	r.mux.HandleFunc("/", h)
 	return r
 }
 
@@ -70,6 +69,59 @@ func (r *recorder) recorded() []call {
 
 func keys(m map[string]any) []string { return slices.Sorted(maps.Keys(m)) }
 
+// ADR 0047: every call of issuer.Issuer goes to Drizzle's sub-account routes.
+func TestAdapter_UsesSubAccountPaths(t *testing.T) {
+	r := newRecorder(t, http.StatusOK, "")
+	c := drizzle.New(clock.NewFake(now))
+	ctx := context.Background()
+	steps := []struct {
+		status int
+		reply  string
+		call   func() error
+	}{
+		{http.StatusCreated, `{"subaccount":{"id":"ag-1","status":"active","allocation":{"status":"none"}}}`, func() error {
+			_, err := c.Onboard(ctx, r.conn(), issuer.AgentSpec{ID: "gw-agent-1", Name: "A"})
+			return err
+		}},
+		{http.StatusOK, `{"id":"ag-1","status":"active","balance":{"available_minor":0,"held_minor":0}}`, func() error {
+			_, err := c.Balance(ctx, r.conn(), "ag-1")
+			return err
+		}},
+		{http.StatusOK, `{"id":"ag-1"}`, func() error { return c.SyncRules(ctx, r.conn(), "ag-1", issuer.Rules{}) }},
+		{http.StatusOK, `{"id":"ag-1"}`, func() error { return c.Freeze(ctx, r.conn(), "ag-1", true) }},
+		{http.StatusCreated, `{}`, func() error { return c.Allocate(ctx, r.conn(), "ag-1", 10_000, "k1") }},
+		{http.StatusCreated, `{}`, func() error { return c.Return(ctx, r.conn(), "ag-1", 10_000, "k2") }},
+		{http.StatusCreated, `{"number":"` + testCard + `"}`, func() error {
+			_, err := c.ReplaceCard(ctx, r.conn(), "ag-1")
+			return err
+		}},
+		{http.StatusAccepted, `{"id":"ag-1"}`, func() error { return c.Offboard(ctx, r.conn(), "ag-1") }},
+	}
+	for i, s := range steps {
+		r.set(s.status, s.reply)
+		if err := s.call(); err != nil {
+			t.Fatalf("step %d: %v", i, err)
+		}
+	}
+	want := []string{
+		"POST /v1/accounts/" + accountID + "/sub-accounts",
+		"GET /v1/sub-accounts/ag-1",
+		"PATCH /v1/sub-accounts/ag-1",
+		"PATCH /v1/sub-accounts/ag-1",
+		"POST /v1/sub-accounts/ag-1/allocations",
+		"POST /v1/sub-accounts/ag-1/returns",
+		"POST /v1/sub-accounts/ag-1/card",
+		"DELETE /v1/sub-accounts/ag-1",
+	}
+	var got []string
+	for _, c := range r.recorded() {
+		got = append(got, c.method+" "+c.path)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("calls =\n%v\nwant\n%v", got, want)
+	}
+}
+
 func TestSyncRules_NilExpiryLeavesItAndListsAreNeverSent_B13(t *testing.T) {
 	r := newRecorder(t, http.StatusOK, `{"id":"ag-1","status":"active"}`)
 	c := drizzle.New(clock.NewFake(now))
@@ -82,8 +134,8 @@ func TestSyncRules_NilExpiryLeavesItAndListsAreNeverSent_B13(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := r.recorded()
-	if len(got) != 2 || got[0].method != http.MethodPatch || got[0].path != "/v1/agents/ag-1" {
-		t.Fatalf("calls = %+v, want two PATCH /v1/agents/ag-1", got)
+	if len(got) != 2 || got[0].method != http.MethodPatch || got[0].path != "/v1/sub-accounts/ag-1" {
+		t.Fatalf("calls = %+v, want two PATCH /v1/sub-accounts/ag-1", got)
 	}
 	if k := keys(got[0].body); !slices.Equal(k, []string{"daily_limit_minor", "per_txn_limit_minor"}) {
 		t.Errorf("first body keys = %v, want only the two limits", k)
@@ -112,8 +164,8 @@ func TestReplaceCard_SendsAFreshKeyEachCall(t *testing.T) {
 		}
 	}
 	got := r.recorded()
-	if len(got) != 2 || got[0].method != http.MethodPost || got[0].path != "/v1/agents/ag-1/card" {
-		t.Fatalf("calls = %+v, want two POST /v1/agents/ag-1/card", got)
+	if len(got) != 2 || got[0].method != http.MethodPost || got[0].path != "/v1/sub-accounts/ag-1/card" {
+		t.Fatalf("calls = %+v, want two POST /v1/sub-accounts/ag-1/card", got)
 	}
 	if got[0].key == "" || got[0].key == got[1].key {
 		t.Errorf("keys %q and %q: want two different keys, so a repeat is never answered without the number", got[0].key, got[1].key)
@@ -129,7 +181,7 @@ func TestReplaceCard_ReplyWithoutANumber_IsUnavailable(t *testing.T) {
 }
 
 func TestAllocate_PassesTheCallersKey_AndRefusesSubCentLocally(t *testing.T) {
-	r := newRecorder(t, http.StatusCreated, `{"transaction_id":"t","agent_id":"ag-1","kind":"allocation","amount_minor":123}`)
+	r := newRecorder(t, http.StatusCreated, `{"transaction_id":"t","subaccount_id":"ag-1","kind":"allocation","amount_minor":123}`)
 	c := drizzle.New(clock.NewFake(now))
 	ctx := context.Background()
 	if err := c.Allocate(ctx, r.conn(), "ag-1", 1_230_000, "owner-key-1"); err != nil {
@@ -140,8 +192,8 @@ func TestAllocate_PassesTheCallersKey_AndRefusesSubCentLocally(t *testing.T) {
 	}
 	got := r.recorded()
 	want := []call{
-		{http.MethodPost, "/v1/agents/ag-1/allocations", "owner-key-1", map[string]any{"amount_minor": float64(123)}},
-		{http.MethodPost, "/v1/agents/ag-1/returns", "owner-key-2", map[string]any{"amount_minor": float64(1)}},
+		{http.MethodPost, "/v1/sub-accounts/ag-1/allocations", "owner-key-1", map[string]any{"amount_minor": float64(123)}},
+		{http.MethodPost, "/v1/sub-accounts/ag-1/returns", "owner-key-2", map[string]any{"amount_minor": float64(1)}},
 	}
 	if len(got) != 2 {
 		t.Fatalf("calls = %+v, want %+v", got, want)
@@ -166,7 +218,7 @@ func TestAllocate_PassesTheCallersKey_AndRefusesSubCentLocally(t *testing.T) {
 }
 
 func TestOnboard_RepeatWithoutNumber_IsNotAnError(t *testing.T) {
-	const repeat = `{"agent":{"id":"ag-1","status":"active","allocation":{"requested_minor":500,"status":"allocated"}},` +
+	const repeat = `{"subaccount":{"id":"ag-1","status":"active","allocation":{"requested_minor":500,"status":"allocated"}},` +
 		`"card":{"id":"card-1","last4":"0002","expiry":"3012"}}`
 	r := newRecorder(t, http.StatusOK, repeat)
 	c := drizzle.New(clock.NewFake(now))
@@ -181,7 +233,7 @@ func TestOnboard_RepeatWithoutNumber_IsNotAnError(t *testing.T) {
 		t.Fatalf("Onboard = %+v, want agent ag-1, active, allocated, and no card", got)
 	}
 
-	r.set(http.StatusCreated, `{"agent":{"id":"ag-2","status":"active","allocation":{"requested_minor":500,"status":"refused"}},`+
+	r.set(http.StatusCreated, `{"subaccount":{"id":"ag-2","status":"active","allocation":{"requested_minor":500,"status":"refused"}},`+
 		`"card":{"id":"card-2","number":"`+testCard+`","last4":"0002","expiry":"3012"}}`)
 	got, err = c.Onboard(context.Background(), r.conn(), spec)
 	if err != nil {
@@ -192,10 +244,10 @@ func TestOnboard_RepeatWithoutNumber_IsNotAnError(t *testing.T) {
 	}
 
 	calls := r.recorded()
-	if calls[0].method != http.MethodPost || calls[0].path != "/v1/accounts/"+accountID+"/agents" {
-		t.Fatalf("call = %s %s, want POST /v1/accounts/%s/agents", calls[0].method, calls[0].path, accountID)
+	if calls[0].method != http.MethodPost || calls[0].path != "/v1/accounts/"+accountID+"/sub-accounts" {
+		t.Fatalf("call = %s %s, want POST /v1/accounts/%s/sub-accounts", calls[0].method, calls[0].path, accountID)
 	}
-	want := map[string]any{"name": "Agent", "external_ref": "gw-agent-1", "per_txn_limit_minor": float64(1),
+	want := map[string]any{"name": "Agent", "reference": "gw-agent-1", "per_txn_limit_minor": float64(1),
 		"daily_limit_minor": float64(1), "opening_allocation_minor": float64(500)}
 	if !maps.Equal(calls[0].body, want) {
 		t.Errorf("body = %v, want %v (no expiry when there is none)", calls[0].body, want)
@@ -211,8 +263,8 @@ func TestBalance_ReadsStatusAndBothAmounts(t *testing.T) {
 	if got != (issuer.Balance{AvailableMicros: 15_000_000, HeldMicros: 35_000_000, Status: issuer.StatusFrozen}) {
 		t.Fatalf("Balance = %+v", got)
 	}
-	if calls := r.recorded(); calls[0].method != http.MethodGet || calls[0].path != "/v1/agents/ag-1" {
-		t.Fatalf("call = %+v, want GET /v1/agents/ag-1", calls[0])
+	if calls := r.recorded(); calls[0].method != http.MethodGet || calls[0].path != "/v1/sub-accounts/ag-1" {
+		t.Fatalf("call = %+v, want GET /v1/sub-accounts/ag-1", calls[0])
 	}
 }
 
@@ -232,7 +284,7 @@ func TestFreezeAndOffboard_SendTheirRequests(t *testing.T) {
 	}
 	got := r.recorded()
 	if len(got) != 3 || !maps.Equal(got[0].body, map[string]any{"status": "frozen"}) || !maps.Equal(got[1].body, map[string]any{"status": "active"}) ||
-		got[2].method != http.MethodDelete || got[2].path != "/v1/agents/ag-1" {
+		got[2].method != http.MethodDelete || got[2].path != "/v1/sub-accounts/ag-1" {
 		t.Fatalf("calls = %+v, want PATCH frozen, PATCH active, DELETE", got)
 	}
 }
@@ -248,7 +300,7 @@ func TestErrors_StatusAndReasonMapToSentinels(t *testing.T) {
 		_, err := c.Onboard(context.Background(), conn, issuer.AgentSpec{ID: "gw", Name: "A"})
 		return err
 	}
-	const agent = `{"agent":{"id":"ag-1","status":"active","allocation":{"status":"none"}}}`
+	const agent = `{"subaccount":{"id":"ag-1","status":"active","allocation":{"status":"none"}}}`
 	cases := []struct {
 		name   string
 		call   func(*drizzle.Client, issuer.Connection) error

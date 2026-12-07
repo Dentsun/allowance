@@ -12,7 +12,7 @@ import (
 	"github.com/Dentsun/allowance/internal/issuer"
 )
 
-type agentReply struct {
+type subAccountReply struct {
 	ID         string `json:"id"`
 	Status     string `json:"status"`
 	Allocation struct {
@@ -30,7 +30,7 @@ type cardReply struct {
 	Expiry string `json:"expiry"`
 }
 
-// limits is the part of an agent create or PATCH body the gateway sends. The merchant and MCC lists are never sent:
+// limits is the part of a sub-account create or PATCH body the gateway sends. The merchant and MCC lists are never sent:
 // Drizzle replaces a list with what it is given, so an empty one would wipe a rule the owner set there.
 type limits struct {
 	PerTxnLimitMinor int64      `json:"per_txn_limit_minor"`
@@ -42,30 +42,30 @@ func limitsOf(r issuer.Rules) limits {
 	return limits{PerTxnLimitMinor: r.PerPurchaseCapCents(), DailyLimitMinor: r.DailyLimitCents(), ExpiresAt: r.ExpiresAt}
 }
 
-func agentPath(id string) string { return "/v1/agents/" + url.PathEscape(id) }
+func subAccountPath(id string) string { return "/v1/sub-accounts/" + url.PathEscape(id) }
 
-// Onboard creates the agent, keyed by external_ref (Drizzle ignores an Idempotency-Key here). A 200 is a repeat of a
-// finished agent and carries no card number, so Card is nil and the caller asks for a new card.
+// Onboard creates the agent's sub-account, keyed by reference, the gateway's agent ID (Drizzle ignores an
+// Idempotency-Key here). A 200 is a repeat of a finished sub-account and carries no card number, so Card is nil and the caller asks for a new card.
 func (c *Client) Onboard(ctx context.Context, conn issuer.Connection, a issuer.AgentSpec) (issuer.IssuerAgent, error) {
 	opening, err := issuer.ExactCents(a.OpeningAllocationMicros)
 	if err != nil {
 		return issuer.IssuerAgent{}, err
 	}
 	body := struct {
-		Name        string `json:"name"`
-		ExternalRef string `json:"external_ref"`
+		Name      string `json:"name"`
+		Reference string `json:"reference"`
 		limits
 		OpeningAllocationMinor int64 `json:"opening_allocation_minor"`
-	}{Name: a.Name, ExternalRef: a.ID, limits: limitsOf(a.Rules), OpeningAllocationMinor: opening}
+	}{Name: a.Name, Reference: a.ID, limits: limitsOf(a.Rules), OpeningAllocationMinor: opening}
 	var reply struct {
-		Agent agentReply `json:"agent"`
-		Card  *cardReply `json:"card"`
+		SubAccount subAccountReply `json:"subaccount"`
+		Card       *cardReply      `json:"card"`
 	}
-	path := "/v1/accounts/" + url.PathEscape(conn.AccountID) + "/agents"
+	path := "/v1/accounts/" + url.PathEscape(conn.AccountID) + "/sub-accounts"
 	if _, err := c.call(ctx, conn, http.MethodPost, path, "", body, &reply, http.StatusCreated, http.StatusOK); err != nil {
 		return issuer.IssuerAgent{}, err
 	}
-	out := issuer.IssuerAgent{ID: reply.Agent.ID, Status: reply.Agent.Status, Allocation: issuer.AllocationStatus(reply.Agent.Allocation.Status)}
+	out := issuer.IssuerAgent{ID: reply.SubAccount.ID, Status: reply.SubAccount.Status, Allocation: issuer.AllocationStatus(reply.SubAccount.Allocation.Status)}
 	if reply.Card != nil && reply.Card.Number != "" {
 		out.Card = &issuer.Card{Number: reply.Card.Number, Last4: reply.Card.Last4, Expiry: reply.Card.Expiry}
 	}
@@ -74,8 +74,8 @@ func (c *Client) Onboard(ctx context.Context, conn issuer.Connection, a issuer.A
 
 // Balance reads the agent's sub-account and status.
 func (c *Client) Balance(ctx context.Context, conn issuer.Connection, issuerAgentID string) (issuer.Balance, error) {
-	var a agentReply
-	if _, err := c.call(ctx, conn, http.MethodGet, agentPath(issuerAgentID), "", nil, &a, http.StatusOK); err != nil {
+	var a subAccountReply
+	if _, err := c.call(ctx, conn, http.MethodGet, subAccountPath(issuerAgentID), "", nil, &a, http.StatusOK); err != nil {
 		return issuer.Balance{}, err
 	}
 	return issuer.Balance{
@@ -105,13 +105,13 @@ func (c *Client) move(ctx context.Context, conn issuer.Connection, id, route str
 	body := struct {
 		AmountMinor int64 `json:"amount_minor"`
 	}{cents}
-	_, err = c.call(ctx, conn, http.MethodPost, agentPath(id)+route, key, body, nil, http.StatusCreated)
+	_, err = c.call(ctx, conn, http.MethodPost, subAccountPath(id)+route, key, body, nil, http.StatusCreated)
 	return err
 }
 
 // SyncRules sends the cap and the daily limit, and the expiry only when there is one.
 func (c *Client) SyncRules(ctx context.Context, conn issuer.Connection, issuerAgentID string, r issuer.Rules) error {
-	_, err := c.call(ctx, conn, http.MethodPatch, agentPath(issuerAgentID), "", limitsOf(r), nil, http.StatusOK)
+	_, err := c.call(ctx, conn, http.MethodPatch, subAccountPath(issuerAgentID), "", limitsOf(r), nil, http.StatusOK)
 	return err
 }
 
@@ -123,14 +123,14 @@ func (c *Client) Freeze(ctx context.Context, conn issuer.Connection, issuerAgent
 	if frozen {
 		body.Status = issuer.StatusFrozen
 	}
-	_, err := c.call(ctx, conn, http.MethodPatch, agentPath(issuerAgentID), "", body, nil, http.StatusOK)
+	_, err := c.call(ctx, conn, http.MethodPatch, subAccountPath(issuerAgentID), "", body, nil, http.StatusOK)
 	return err
 }
 
 // ReplaceCard asks for a new card under a key of its own: Drizzle answers a repeated key without the number (ADR 0035).
 func (c *Client) ReplaceCard(ctx context.Context, conn issuer.Connection, issuerAgentID string) (issuer.Card, error) {
 	var card cardReply
-	path := agentPath(issuerAgentID) + "/card"
+	path := subAccountPath(issuerAgentID) + "/card"
 	if _, err := c.call(ctx, conn, http.MethodPost, path, uuid.NewString(), nil, &card, http.StatusCreated); err != nil {
 		return issuer.Card{}, err
 	}
@@ -140,8 +140,8 @@ func (c *Client) ReplaceCard(ctx context.Context, conn issuer.Connection, issuer
 	return issuer.Card{Number: card.Number, Last4: card.Last4, Expiry: card.Expiry}, nil
 }
 
-// Offboard starts closing the agent. Drizzle answers 202 to a closing or closed agent too.
+// Offboard starts closing the sub-account. Drizzle answers 202 to a closing or closed one too.
 func (c *Client) Offboard(ctx context.Context, conn issuer.Connection, issuerAgentID string) error {
-	_, err := c.call(ctx, conn, http.MethodDelete, agentPath(issuerAgentID), "", nil, nil, http.StatusAccepted)
+	_, err := c.call(ctx, conn, http.MethodDelete, subAccountPath(issuerAgentID), "", nil, nil, http.StatusAccepted)
 	return err
 }

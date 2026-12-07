@@ -1,5 +1,6 @@
 // Package drizzle is the gateway's issuer adapter for Drizzle and Pour's accounts API: the client-credentials token
-// (cached until a minute before it expires), the connection check, and the agent calls of issuer.Issuer (agents.go).
+// (cached until a minute before it expires), the connection check, and the agent calls of issuer.Issuer (agents.go),
+// which Drizzle serves as sub-accounts (ADR 0047).
 // Every error is one of the issuer package's sentinels with a fixed sentence; nothing from a reply is copied into one.
 package drizzle
 
@@ -23,7 +24,7 @@ import (
 )
 
 const (
-	agentsScope = "agents"
+	subAccountsScope = "sub-accounts"
 	// refreshBefore is how long before a token expires that it stops being reused.
 	refreshBefore = time.Minute
 	callTimeout   = 5 * time.Second
@@ -70,7 +71,7 @@ func New(clk clock.Clock) *Client {
 	}
 }
 
-// Verify exchanges the pair for a new token, never a cached one, checks that the token's scope has agents, and
+// Verify exchanges the pair for a new token, never a cached one, checks that the token's scope has sub-accounts, and
 // returns the account behind it with its available balance, read with that same token. A client whose customer has
 // no account, or more than one, is refused. conn.AccountID is not used: linking verifies a pair before it is known.
 func (c *Client) Verify(ctx context.Context, conn issuer.Connection) (issuer.IssuerAccount, error) {
@@ -149,7 +150,7 @@ func (c *Client) fetchToken(ctx context.Context, conn issuer.Connection) (token,
 	if _, err := c.do(req, &reply, http.StatusOK); err != nil {
 		return token{}, err
 	}
-	if !slices.Contains(strings.Fields(reply.Scope), agentsScope) {
+	if !slices.Contains(strings.Fields(reply.Scope), subAccountsScope) {
 		return token{}, issuer.ErrMissingScope
 	}
 	if reply.AccessToken == "" || reply.ExpiresIn <= 0 {

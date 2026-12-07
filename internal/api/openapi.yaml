@@ -724,7 +724,7 @@ paths:
         '413':
           $ref: '#/components/responses/RequestTooLarge'
         '422':
-          description: The issuer did not accept the pair (reason connection_rejected), the client lacks the agents scope (reason missing_scope), or its customer has not exactly one account (reason account_not_single). Nothing is saved.
+          description: The issuer did not accept the pair (reason connection_rejected), the client lacks the sub-accounts scope (reason missing_scope), or its customer has not exactly one account (reason account_not_single). Nothing is saved.
           content:
             application/json:
               schema:

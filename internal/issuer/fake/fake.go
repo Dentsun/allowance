@@ -47,7 +47,7 @@ var cards = map[Outcome]string{
 	OutcomeTimeout:           CardTimeout,
 }
 
-const scopeAgents = "agents"
+const scopeSubAccounts = "sub-accounts"
 
 type client struct {
 	secret  string
@@ -82,7 +82,7 @@ type Fake struct {
 	clients        map[string]*client
 	accounts       map[string]int64
 	agents         map[string]*agent
-	refs           map[string]*agent // account and external ref
+	refs           map[string]*agent // account and reference
 	defaultOutcome Outcome
 	down           bool
 	seq            int
@@ -98,17 +98,17 @@ func New(clk clock.Clock) *Fake {
 	}
 }
 
-// Connect creates an owner account holding fundsMicros and a client with the agents scope, and returns the
+// Connect creates an owner account holding fundsMicros and a client with the sub-accounts scope, and returns the
 // connection for it.
 func (f *Fake) Connect(fundsMicros int64) issuer.Connection {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	account := f.next("account")
 	f.accounts[account] = fundsMicros
-	return f.newClient(account, scopeAgents)
+	return f.newClient(account, scopeSubAccounts)
 }
 
-// WithoutScope creates a second client on c's account whose token lacks the agents scope.
+// WithoutScope creates a second client on c's account whose token lacks the sub-accounts scope.
 func (f *Fake) WithoutScope(c issuer.Connection) issuer.Connection {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -195,7 +195,7 @@ func (f *Fake) newClient(account string, scopes ...string) issuer.Connection {
 	return issuer.Connection{BaseURL: "http://fake-issuer", ClientID: id, Secret: secret, AccountID: account}
 }
 
-// auth checks the key pair and the scope, as the token exchange and the agents routes do.
+// auth checks the key pair and the scope, as the token exchange and the sub-account routes do.
 func (f *Fake) auth(c issuer.Connection) (*client, error) {
 	if f.down {
 		return nil, issuer.ErrUnavailable
@@ -204,7 +204,7 @@ func (f *Fake) auth(c issuer.Connection) (*client, error) {
 	if cl == nil || cl.revoked || cl.secret != c.Secret {
 		return nil, issuer.ErrBroken
 	}
-	if !slices.Contains(cl.scopes, scopeAgents) {
+	if !slices.Contains(cl.scopes, scopeSubAccounts) {
 		return nil, issuer.ErrMissingScope
 	}
 	return cl, nil

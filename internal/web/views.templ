@@ -304,7 +304,7 @@ templ connectionsView(p connectionsPage) {
 		<section class="panel" id="link">
 			@panelHead("Replace or link a key pair", "", iconKey())
 			<div class="panel-body">
-				<p class="sub">Create an API client with the agents scope in Drizzle and paste its ID and secret here. Linking again replaces the pair and restores a broken connection. The secret is never shown again.</p>
+				<p class="sub">Create an API client with the sub-accounts scope in Drizzle and paste its ID and secret here. Linking again replaces the pair and restores a broken connection. The secret is never shown again.</p>
 				<form class="form-row" method="post" action="/connections">
 					<input type="hidden" name="idem" value={ p.Idem }/>
 					<label class="input">

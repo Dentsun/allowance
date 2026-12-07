@@ -71,7 +71,7 @@ func TestDrizzle_PassesSuite(t *testing.T) {
 			},
 			Outage: func() { down.Store(true) },
 			Limits: func(t *testing.T, agentID string) (int64, int64, *time.Time) {
-				a, err := customer.Agent(t.Context(), agentID)
+				a, err := customer.SubAccount(t.Context(), agentID)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -98,7 +98,7 @@ func front(t *testing.T, target *url.URL, down *atomic.Bool, modify func(*http.R
 	return srv
 }
 
-// withoutScope empties the scope of a token reply, as for a client Drizzle had issued without the agents scope.
+// withoutScope empties the scope of a token reply, as for a client Drizzle had issued without the sub-accounts scope.
 func withoutScope(resp *http.Response) error {
 	if resp.Request.URL.Path != "/v1/oauth/token" || resp.StatusCode != http.StatusOK {
 		return nil

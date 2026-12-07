@@ -52,7 +52,7 @@ func (s *stub) sawBearer(r *http.Request) {
 
 func newStub(t *testing.T) *stub {
 	t.Helper()
-	s := &stub{scope: "agents", expires: 900, accounts: []string{accountID}, meStatus: http.StatusOK, secret: clientSecret}
+	s := &stub{scope: "sub-accounts", expires: 900, accounts: []string{accountID}, meStatus: http.StatusOK, secret: clientSecret}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/oauth/token", func(w http.ResponseWriter, r *http.Request) {
 		s.tokens.Add(1)
@@ -79,7 +79,7 @@ func newStub(t *testing.T) *stub {
 			writeJSON(w, s.meStatus, map[string]string{"reason": "x"})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"customer_id": "c", "account_ids": s.accounts, "client_id": clientID, "scopes": []string{"agents"}})
+		writeJSON(w, http.StatusOK, map[string]any{"customer_id": "c", "account_ids": s.accounts, "client_id": clientID, "scopes": []string{"sub-accounts"}})
 	})
 	mux.HandleFunc("GET /v1/accounts/{id}", func(w http.ResponseWriter, r *http.Request) {
 		s.sawBearer(r)
@@ -131,7 +131,7 @@ func TestVerify_WrongSecret_IsBroken_B21(t *testing.T) {
 }
 
 func TestVerify_ScopeIsReadAsAWord(t *testing.T) {
-	for _, scope := range []string{"", "agents_read", "read", "xagents"} {
+	for _, scope := range []string{"", "sub-accounts_read", "read", "xsub-accounts", "sub", "accounts"} {
 		s := newStub(t)
 		s.scope = scope
 		_, err := drizzle.New(clock.NewFake(now)).Verify(context.Background(), s.conn())
@@ -140,9 +140,27 @@ func TestVerify_ScopeIsReadAsAWord(t *testing.T) {
 		}
 	}
 	s := newStub(t)
-	s.scope = "read agents"
+	s.scope = "read sub-accounts"
 	if _, err := drizzle.New(clock.NewFake(now)).Verify(context.Background(), s.conn()); err != nil {
 		t.Fatalf("scope with two words: %v", err)
+	}
+}
+
+// ADR 0047: a pair made before Drizzle's rename carries the old agents scope. The check refuses it with the fixed
+// sentence alone, so the connection checker marks it broken and the owner links a new pair.
+func TestLink_OldScopeClient_Broken(t *testing.T) {
+	s := newStub(t)
+	s.scope = "agents"
+	c := drizzle.New(clock.NewFake(now))
+	_, verifyErr := c.Verify(context.Background(), s.conn())
+	_, accountErr := c.Account(context.Background(), s.conn())
+	for _, err := range []error{verifyErr, accountErr} {
+		if !errors.Is(err, issuer.ErrMissingScope) || err.Error() != issuer.ErrMissingScope.Error() {
+			t.Fatalf("got %v, want exactly %q", err, issuer.ErrMissingScope)
+		}
+	}
+	if !strings.Contains(issuer.ErrMissingScope.Error(), "sub-accounts") {
+		t.Fatalf("%q does not name the sub-accounts scope", issuer.ErrMissingScope)
 	}
 }
 

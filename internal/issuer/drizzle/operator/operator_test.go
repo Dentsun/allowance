@@ -2,10 +2,12 @@ package operator_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -43,6 +45,55 @@ func TestLedgerInvariantOK_ReadsTheVerdict(t *testing.T) {
 				t.Fatalf("got %v, %v; want %v and an error %v", ok, err, tc.ok, tc.err)
 			}
 		})
+	}
+}
+
+// ADR 0047: the operator makes clients with the sub-accounts scope and finds a sub-account by its reference.
+func TestCustomer_UsesSubAccountContract(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/customers", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"customer_id":"c1","account_id":"a1"}`))
+	})
+	mux.HandleFunc("POST /v1/sessions", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"access_token":"t"}`))
+	})
+	mux.HandleFunc("POST /v1/api-clients", func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ Scopes []string }
+		if json.NewDecoder(r.Body).Decode(&in) != nil || !slices.Equal(in.Scopes, []string{"sub-accounts"}) {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":"cl1","secret":"s"}`))
+	})
+	mux.HandleFunc("GET /v1/accounts/a1/sub-accounts", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"subaccounts":[{"id":"other","reference":"gw-0"},{"id":"s1","reference":"gw-1"}]}`))
+	})
+	mux.HandleFunc("GET /v1/sub-accounts/s1", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"id":"s1","reference":"gw-1","status":"active","balance":{"available_minor":700}}`))
+	})
+	mux.HandleFunc("PATCH /v1/sub-accounts/s1", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) })
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	ctx := context.Background()
+	c, err := operator.New(srv.URL, "").SignUp(ctx, "a@example.com", "pw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := c.NewAPIClient(ctx, "smoke"); err != nil {
+		t.Fatal(err)
+	}
+	s, err := c.SubAccountByRef(ctx, "gw-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.ID != "s1" || s.Reference != "gw-1" || s.Balance.AvailableMinor != 700 {
+		t.Fatalf("SubAccountByRef = %+v, want s1 with 700 available", s)
+	}
+	if err := c.PatchSubAccount(ctx, s.ID, map[string]string{"status": "frozen"}); err != nil {
+		t.Fatal(err)
 	}
 }
 
