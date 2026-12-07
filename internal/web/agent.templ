@@ -35,6 +35,9 @@ templ agentView(p agentPage) {
 			if p.Error != "" {
 				<p class="error" role="alert">{ p.Error }</p>
 			}
+			if p.Unread {
+				<p class="error" role="alert">Some of this page could not be read. Reload to try again.</p>
+			}
 			if p.Rotated != nil {
 				<section class="card once" hx-history="false" aria-live="polite">
 					<h2>New key</h2>
@@ -85,7 +88,9 @@ templ agentView(p agentPage) {
 				<p class="hint">Freezing refuses every payment until you unfreeze. Rotating stops the current key at once and shows a new one here, once.</p>
 			}
 			<h2>Task</h2>
-			if len(p.Tasks) == 0 {
+			if p.TasksUnread {
+				<p>The tasks could not be read right now.</p>
+			} else if len(p.Tasks) == 0 {
 				<p>No task yet.</p>
 			} else {
 				<table>
@@ -141,9 +146,6 @@ templ agentView(p agentPage) {
 				}
 			</ul>
 			<h2>Purchases</h2>
-			if p.Unread {
-				<p class="error" role="alert">Some of this page could not be read. Reload to try again.</p>
-			}
 			if len(p.Purchases) == 0 {
 				<p>No purchases yet.</p>
 			} else {

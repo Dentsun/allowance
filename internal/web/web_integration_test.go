@@ -13,10 +13,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/Dentsun/allowance/internal/api"
 	"github.com/Dentsun/allowance/internal/budget"
 	"github.com/Dentsun/allowance/internal/clock"
 	"github.com/Dentsun/allowance/internal/dbtest"
+	"github.com/Dentsun/allowance/internal/issuer"
+	"github.com/Dentsun/allowance/internal/issuer/fake"
+	"github.com/Dentsun/allowance/internal/links"
 	"github.com/Dentsun/allowance/internal/owners"
 	"github.com/Dentsun/allowance/internal/tasks"
 	"github.com/Dentsun/allowance/internal/wallet"
@@ -34,6 +39,21 @@ const fakePassword = "correct horse battery" //nolint:gosec // test value
 
 func newSite(t *testing.T, maxConns int) (http.Handler, func(string) int) {
 	t.Helper()
+	r := newRig(t, maxConns)
+	return r.site, r.count
+}
+
+// rig is a site over a real API with the fake issuer wired in, so a test can link a card to an agent.
+type rig struct {
+	site, api http.Handler
+	count     func(string) int
+	pool      *pgxpool.Pool
+	issuer    *fake.Fake
+	links     *links.Service
+}
+
+func newRig(t *testing.T, maxConns int) *rig {
+	t.Helper()
 	pool := dbtest.NewLimited(t, maxConns)
 	tokens, err := owners.NewTokens(testKey, clock.System{})
 	if err != nil {
@@ -47,9 +67,22 @@ func newSite(t *testing.T, maxConns int) (http.Handler, func(string) int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	balances := budget.NewReader(pool, fixedBalance(12_500_000), nil)
+	issuerSecrets, err := wallet.NewKeystore(testKey, "issuer secrets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cardKeys, err := wallet.NewKeystore(testKey, "issuer cards")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := fake.New(clock.System{})
+	l := links.New(pool, clock.System{}, map[string]issuer.Issuer{issuer.Drizzle: f}, issuerSecrets, cardKeys)
+	balances := budget.NewReader(pool, fixedBalance(12_500_000), l)
 	taskSvc := tasks.New(clock.System{}, tasks.Limits{Steps: 30, Duration: 300 * time.Second, CostMicro: 500_000})
-	router := api.NewRouter(api.Deps{Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: api.DeriveFingerprintKey(testKey), Replies: replies, Wallets: wallets, Tasks: taskSvc, Balances: balances})
+	router := api.NewRouter(api.Deps{
+		Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: api.DeriveFingerprintKey(testKey), Replies: replies, Wallets: wallets, Tasks: taskSvc, Balances: balances,
+		Issuers: map[string]api.IssuerTarget{issuer.Drizzle: {Verifier: f, BaseURL: "http://drizzle.test"}}, IssuerSecrets: issuerSecrets, Links: l, Clock: clock.System{},
+	})
 	count := func(table string) int {
 		var n int
 		if err := pool.QueryRow(context.Background(), "select count(*) from "+table).Scan(&n); err != nil { //nolint:gosec // a fixed table name from this test
@@ -57,7 +90,7 @@ func newSite(t *testing.T, maxConns int) (http.Handler, func(string) int) {
 		}
 		return n
 	}
-	return web.New(web.Deps{API: router, Tokens: tokens}), count
+	return &rig{site: web.New(web.Deps{API: router, Tokens: tokens}), api: router, count: count, pool: pool, issuer: f, links: l}
 }
 
 func post(h http.Handler, path string, form url.Values, cookie *http.Cookie) *httptest.ResponseRecorder {

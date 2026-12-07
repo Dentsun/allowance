@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -14,7 +15,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Dentsun/allowance/internal/api"
+	"github.com/Dentsun/allowance/internal/budget"
 	"github.com/Dentsun/allowance/internal/money"
+	"github.com/Dentsun/allowance/internal/purchases"
 )
 
 // maxFormBytes caps a form on the agent page's routes. The largest field is a 4000-character task prompt, which is at
@@ -33,6 +36,7 @@ type agentPage struct {
 	After        string // the newest row shown, where the live stream starts
 	Purchases    []api.Purchase
 	Unread       bool // a section other than the balances could not be read
+	TasksUnread  bool // the task list could not be read, so "no task" would be a guess
 	Rotated      *api.AgentWithKey
 	Notice       string
 	Error        string
@@ -155,6 +159,7 @@ func (s *server) showAgent(w http.ResponseWriter, r *http.Request, token string,
 	if haveBalances {
 		p.Balances = &balances
 	}
+	p.TasksUnread = !haveTasks
 	p.Unread = !haveTasks || !haveActivity || !havePurchases
 	p.After = nilCursor
 	if len(p.Activity) > 0 {
@@ -227,12 +232,16 @@ func contains(list []int, v int) bool {
 const sameFormTwice = "This form was already submitted. Reload the page and try again."
 
 func (s *server) freeze(w http.ResponseWriter, r *http.Request) {
-	frozen := r.PostFormValue("frozen") == "true"
+	value := r.PostFormValue("frozen")
+	frozen := value == "true"
 	notice := "Agent unfrozen."
 	if frozen {
 		notice = "Agent frozen."
 	}
 	s.act(w, r, []int{http.StatusOK}, notice, func(token string, id uuid.UUID) (int, []byte) {
+		if value != "true" && value != "false" {
+			return http.StatusBadRequest, nil // a malformed form is refused, never read as "unfreeze"
+		}
 		return s.call(r, http.MethodPatch, agentPath(id, ""), token, formKey(r), api.AgentUpdate{Frozen: &frozen})
 	}, nil, nil, map[string]string{
 		"":                     "The agent was not changed.",
@@ -339,29 +348,40 @@ func (s *server) activityStream(w http.ResponseWriter, r *http.Request) {
 	s.api.ServeHTTP(w, req)
 }
 
-// declineText says in a sentence why a rule declined a payment, from the numbers it compared.
-func declineText(rule, subject string, values map[string]int64) string {
-	m := func(key string) string { return money.Format(values[key]) }
+// declineText says in a sentence why a rule declined a payment, from the numbers it compared, in the purchase's currency.
+func declineText(rule, subject, currency string, values map[string]int64) string {
+	m := func(key string) string { return strings.TrimSpace(money.Format(values[key]) + " " + currency) }
 	switch rule {
-	case "per_purchase_cap":
+	case budget.RulePerPurchaseCap:
 		return "over the per-purchase cap of " + m("cap_micro")
-	case "daily_limit":
+	case budget.RuleDailyLimit:
 		return "over the daily limit of " + m("limit_micro") + " (" + m("used_micro") + " already spent today)"
-	case "allowed_sellers":
+	case budget.RuleAllowedSellers:
 		return subject + " is not on the allowed sellers list"
-	case "blocked_category":
+	case budget.RuleBlockedCategory:
 		return "the category " + subject + " is blocked"
-	case "funds":
+	case budget.RuleFunds:
 		return "not enough in the wallet (" + m("available_micro") + " available)"
-	case "frozen":
+	case budget.RuleFrozen:
 		return "the agent was frozen"
-	case "expired":
+	case budget.RuleExpired:
 		return "the agent expired at " + subject
-	case "funding_source":
+	case budget.RuleFundingSource:
 		return "the card link is closing or closed, so there is no card to pay with"
+	case purchases.RulePayee:
+		return "the seller's payee address is not the one on file for this seller"
+	case purchases.RuleMerchant:
+		return "the shop's merchant ID is not the one on file for this seller"
+	case purchases.RuleCardCode:
+		if twoDigits.MatchString(subject) {
+			return "the card issuer declined the payment (response code " + subject + ")"
+		}
+		return "the card issuer declined the payment"
 	}
 	return rule
 }
+
+var twoDigits = regexp.MustCompile(`^[0-9]{2}$`)
 
 // valuesText lists the numbers a rule compared, such as "amount 45.00, cap 40.00".
 func valuesText(values map[string]int64) string {
@@ -381,7 +401,7 @@ func valuesText(values map[string]int64) string {
 func whyText(p api.Purchase) string {
 	switch {
 	case p.Rule != "":
-		return declineText(p.Rule, p.Subject, p.Values)
+		return declineText(p.Rule, p.Subject, p.Currency, p.Values)
 	case p.Reason != "":
 		return strings.ReplaceAll(p.Reason, "_", " ")
 	}

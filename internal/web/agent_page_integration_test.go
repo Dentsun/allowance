@@ -13,6 +13,10 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/Dentsun/allowance/internal/db"
 )
 
 var agentLink = regexp.MustCompile(`/agents/([0-9a-f-]{36})"`)
@@ -66,9 +70,47 @@ func TestAgentPage_OtherOwner404(t *testing.T) {
 	}
 }
 
+// linkCard connects the agent to the fake issuer with an opening allocation and returns the card's full number.
+func linkCard(t *testing.T, r *rig, cookie *http.Cookie, agent string) string {
+	t.Helper()
+	api := func(method, path, key, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+cookie.Value)
+		req.Header.Set("Idempotency-Key", key)
+		rec := httptest.NewRecorder()
+		r.api.ServeHTTP(rec, req)
+		return rec
+	}
+	conn := r.issuer.Connect(100_000_000)
+	pair := `{"client_id":"` + conn.ClientID + `","client_secret":"` + conn.Secret + `"}`
+	if rec := api(http.MethodPut, "/v1/issuer-connections/drizzle", "link-"+agent, pair); rec.Code != http.StatusOK {
+		t.Fatalf("link issuer = %d %s", rec.Code, rec.Body)
+	}
+	if rec := api(http.MethodPost, "/v1/agents/"+agent+"/issuer", "connect-"+agent, `{"opening_allocation":"5.00"}`); rec.Code != http.StatusCreated {
+		t.Fatalf("connect agent = %d %s", rec.Code, rec.Body)
+	}
+	id, err := uuid.Parse(agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link, err := db.New(r.pool).GetAgentIssuerLink(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pan, err := r.links.OpenCard(link)
+	if err != nil || len(pan) < 13 {
+		t.Fatalf("open card: %q %v", pan, err)
+	}
+	return pan
+}
+
+var walletAddress = regexp.MustCompile(`0x[0-9a-fA-F]{40}`)
+
 func TestAgentPage_NoKeyOrCardInHTML(t *testing.T) {
-	h, _ := newSite(t, 4)
+	r := newRig(t, 4)
+	h := r.site
 	cookie, id, created := newAgent(t, h, "secrets@example.com")
+	pan := linkCard(t, r, cookie, id)
 	rotated := post(h, "/agents/"+id+"/rotate", url.Values{"idem": {"rotate-1"}}, cookie)
 	newKey := agentKeyPattern.FindString(rotated.Body.String())
 	if newKey == "" || newKey == created {
@@ -83,7 +125,17 @@ func TestAgentPage_NoKeyOrCardInHTML(t *testing.T) {
 	if k := agentKeyPattern.FindString(page); k != "" {
 		t.Errorf("an agent key is on the detail page: %s", k)
 	}
-	if run := regexp.MustCompile(`\d{13,19}`).FindString(page); run != "" {
+	if !strings.Contains(page, "5.00 USD available") {
+		t.Fatalf("the page did not render the linked card: %s", page)
+	}
+	spaced := pan[:4] + " " + pan[4:8] + " " + pan[8:12] + " " + pan[12:]
+	for _, shape := range []string{pan, spaced, strings.ReplaceAll(spaced, " ", "-")} {
+		if strings.Contains(page, shape) {
+			t.Errorf("the card number %q is on the detail page", shape)
+		}
+	}
+	// The wallet address holds long digit runs by chance, so it is taken out before looking for any card-shaped run.
+	if run := regexp.MustCompile(`\b\d{13,19}\b`).FindString(walletAddress.ReplaceAllString(page, "")); run != "" {
 		t.Errorf("a card-number-shaped digit run is on the detail page: %s", run)
 	}
 }

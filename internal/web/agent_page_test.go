@@ -217,11 +217,46 @@ func TestDeclineText_PerRule(t *testing.T) {
 		{"frozen", "", nil, "the agent was frozen"},
 		{"expired", "2026-12-05T00:00:00Z", nil, "the agent expired at 2026-12-05T00:00:00Z"},
 		{"funding_source", "", nil, "the card link is closing or closed, so there is no card to pay with"},
+		{"payee", "", nil, "the seller's payee address is not the one on file for this seller"},
+		{"merchant", "", nil, "the shop's merchant ID is not the one on file for this seller"},
+		{"card_code", "05", nil, "the card issuer declined the payment (response code 05)"},
+		{"card_code", "not a code", nil, "the card issuer declined the payment"},
 		{"something_new", "", nil, "something_new"},
 	} {
-		if got := declineText(tc.rule, tc.subject, tc.values); got != tc.want {
+		if got := declineText(tc.rule, tc.subject, "", tc.values); got != tc.want {
 			t.Errorf("%s: %q, want %q", tc.rule, got, tc.want)
 		}
+	}
+}
+
+func TestDeclineText_CarriesTheCurrency(t *testing.T) {
+	got := declineText("per_purchase_cap", "", "USD", map[string]int64{"cap_micro": 40_000_000})
+	if got != "over the per-purchase cap of 40.00 USD" {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestAgentPage_FreezeWithoutAValue_RefusesAndChangesNothing(t *testing.T) {
+	g := newAgentRig(t)
+	for _, form := range []url.Values{{"idem": {"k1"}}, {"frozen": {"maybe"}, "idem": {"k2"}}} {
+		rec := g.do(http.MethodPost, "/agents/"+agentID+"/freeze", form, g.cookie)
+		if !strings.Contains(rec.Body.String(), "The agent was not changed.") {
+			t.Errorf("%v: want the refusal sentence: %s", form, rec.Body)
+		}
+	}
+	for _, c := range g.api.calls {
+		if strings.HasPrefix(c, "PATCH") {
+			t.Errorf("a malformed freeze form reached the API: %s", c)
+		}
+	}
+}
+
+func TestAgentPage_TasksUnreadable_DoesNotSayNoTask(t *testing.T) {
+	g := newAgentRig(t)
+	g.api.tasks = "not json"
+	body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
+	if strings.Contains(body, "No task yet") || !strings.Contains(body, "tasks could not be read") || !strings.Contains(body, "Some of this page could not be read") {
+		t.Errorf("an unreadable task list must be said, not shown as empty: %s", body)
 	}
 }
 

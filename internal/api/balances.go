@@ -28,6 +28,9 @@ func (s *server) GetAgentBalances(w http.ResponseWriter, r *http.Request, id Id)
 		writeError(w, http.StatusServiceUnavailable, reasonBalanceUnavailable)
 		return
 	}
+	if r.Context().Err() != nil {
+		return // the browser left mid-read: nobody is waiting for a reply and nothing failed
+	}
 	if err != nil {
 		writeInternal(w, r, "read balances", err)
 		return
