@@ -125,7 +125,7 @@ func TestAgentPage_NoKeyOrCardInHTML(t *testing.T) {
 	if k := agentKeyPattern.FindString(page); k != "" {
 		t.Errorf("an agent key is on the detail page: %s", k)
 	}
-	if !strings.Contains(page, "5.00 USD available") {
+	if !strings.Contains(page, `<span class="t-figure-lg">$5.00</span>`) {
 		t.Fatalf("the page did not render the linked card: %s", page)
 	}
 	spaced := pan[:4] + " " + pan[4:8] + " " + pan[8:12] + " " + pan[12:]

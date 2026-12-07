@@ -415,13 +415,6 @@ func sellers(r api.Rules) string {
 	return "Only " + strings.Join(r.AllowedSellers, ", ")
 }
 
-func railName(r api.PurchaseRail) string {
-	if r == api.X402 {
-		return "USDC wallet"
-	}
-	return "Card"
-}
-
 func purchaseStatus(s api.PurchaseStatus) string {
 	if s == api.PaidNoDelivery {
 		return "Paid, not delivered"
@@ -429,15 +422,10 @@ func purchaseStatus(s api.PurchaseStatus) string {
 	return capitalize(string(s))
 }
 
-// purchaseMeta is the time and, for a declined purchase, the rule or reason that declined it.
+// purchaseMeta is the time and, for a declined or failed purchase, the sentence that says why.
 func purchaseMeta(p api.Purchase) string {
-	s := day(p.CreatedAt)
-	why := p.Rule
-	if why == "" {
-		why = p.Reason
+	if why := whyText(p); why != "" {
+		return day(p.CreatedAt) + " · " + why
 	}
-	if why != "" {
-		s += " · " + capitalize(strings.ReplaceAll(why, "_", " "))
-	}
-	return s
+	return day(p.CreatedAt)
 }

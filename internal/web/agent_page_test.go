@@ -24,7 +24,7 @@ const (
 	newestRow    = "0190a000-0000-7000-8000-0000000000c2"
 	nilUUID      = "00000000-0000-0000-0000-000000000000"
 	agentJSON    = `{"id":"` + agentID + `","name":"<script>alert(1)</script>","status":"active","wallet_address":"0xabc","key_prefix":"alw_ABCD","rules":{"per_purchase":"1.50","daily":"10.00","any_seller":false,"allowed_sellers":["seller.example"],"blocked_categories":[],"version":3},"created_at":"2026-12-05T00:00:00Z"}`
-	bothJSON     = `{"wallet":{"address":"0xabc","available":"12.50","reserved":"0.50","currency":"USDC"},"card":{"connected":true,"status":"active","available":"25.00","held":"1.25","currency":"USD"}}`
+	bothJSON     = `{"wallet":{"address":"0xabc","available":"12.50","reserved":"0.50","currency":"USDC"},"card":{"connected":true,"status":"active","available":"25.00","held":"1.25","currency":"USD"},"spent_today":"3.50"}`
 	runningJSON  = `{"id":"` + taskID + `","agent_id":"` + agentID + `","prompt":"buy the <b>NFT</b>","brain":"llm","status":"running","steps":3,"max_steps":30,"max_seconds":300,"cost":"0.10","max_cost":"0.50","summary":"","created_at":"2026-12-05T00:00:00Z","started_at":"2026-12-05T00:00:01Z","ended_at":null}`
 	activityJSON = `[{"id":"` + newestRow + `","task_id":"` + taskID + `","kind":"tool_call","tool":"pay_x402","input":{"url":"http://seller/x"},"output":{"status":"declined"},"created_at":"2026-12-05T00:00:03Z"},` +
 		`{"id":"0190a000-0000-7000-8000-0000000000c1","task_id":null,"kind":"task","tool":"","input":{"event":"created"},"output":{"status":"queued"},"created_at":"2026-12-05T00:00:02Z"}]`
@@ -156,8 +156,8 @@ func TestAgentPage_ShowsBalancesRulesTaskAndLog(t *testing.T) {
 	}
 	for _, want := range []string{
 		"&lt;script&gt;alert(1)&lt;/script&gt;", // the name, escaped
-		"12.50 USDC", "0.50", "25.00 USD", "1.25",
-		"1.50 per purchase", "seller.example",
+		"12.50 USDC", "0.50", "$25.00", "1.25",
+		"Up to $1.50", "seller.example",
 		"3 of 30", "0.10 of 0.50", "buy the &lt;b&gt;NFT&lt;/b&gt;",
 		"pay_x402",
 		`data-stream="/agents/` + agentID + `/activity/stream?after=` + newestRow + `"`,
@@ -198,7 +198,7 @@ func TestAgentPage_DeclineShowsRuleAndValues(t *testing.T) {
 	g := newAgentRig(t)
 	g.api.purchases = declinedJSON
 	body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
-	for _, want := range []string{"over the per-purchase cap of 40.00", "amount 45.00", "cap 40.00", "seller.example", "declined"} {
+	for _, want := range []string{"over the per-purchase cap of 40.00", "amount 45.00", "cap 40.00", "seller.example", "Declined"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the decline should show %q: %s", want, body)
 		}

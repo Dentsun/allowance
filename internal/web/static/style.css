@@ -36,7 +36,9 @@ p { margin: 0; }
 h1 { margin: 0; font-size: 28px; line-height: 34px; font-weight: 600; letter-spacing: -0.02em; }
 .sub { font-size: 14px; color: var(--ink-muted); }
 .back { font-size: 13px; line-height: 20px; font-weight: 500; }
+.page { display: flex; flex-direction: column; gap: var(--space-5); }
 .stack { display: flex; flex-direction: column; gap: 10px; }
+.stack.tight { gap: var(--space-2); }
 .divided { border-top: 1px solid var(--veil-edge); padding-top: 20px; gap: var(--space-2); }
 
 /* Panels: a veil with a header band and an icon chip. */
@@ -47,6 +49,9 @@ h1 { margin: 0; font-size: 28px; line-height: 34px; font-weight: 600; letter-spa
 .panel-head h2 { margin: 0; display: flex; align-items: center; gap: 10px; font-size: 14px; line-height: 20px; font-weight: 600; }
 .chip { width: 28px; height: 28px; border-radius: var(--radius-sm); background: rgba(255,255,255,0.07); box-shadow: inset 0 1px 0 rgba(255,255,255,0.06); display: inline-flex; align-items: center; justify-content: center; color: var(--ink); }
 .panel-body { padding: 20px; display: flex; flex-direction: column; gap: 20px; }
+.panel-note { padding: var(--space-3) 20px 0; }
+.meta-link { font-size: 13px; line-height: 20px; font-weight: 500; }
+.divided-top { border-top: 1px solid var(--veil-edge); }
 .panel-foot { border-top: 1px solid var(--veil-edge); padding-top: var(--space-4); display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--space-3); }
 .two-up { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: var(--space-5); align-items: start; }
 .empty { color: var(--ink-muted); }
@@ -89,6 +94,21 @@ table.list { width: 100%; min-width: 640px; border-collapse: collapse; }
 .well { flex: 1 1 320px; min-width: 0; padding: var(--space-3) 14px; background: var(--well); border: 1px solid rgba(255,255,255,0.06); border-radius: 10px; font-family: var(--font-mono); font-weight: 500; font-size: 13px; line-height: 20px; word-break: break-all; }
 .well-box { padding: var(--space-4); background: var(--well); border: 1px solid rgba(255,255,255,0.06); border-radius: 10px; display: flex; flex-direction: column; gap: var(--space-2); }
 .well-head { display: flex; justify-content: space-between; gap: var(--space-3); font-size: 13px; line-height: 20px; color: var(--ink-muted); }
+.with-icon { display: inline-flex; align-items: center; gap: var(--space-2); }
+
+/* Today: one headline figure, the line it comes from, and a bar of the limit spent. */
+.today { flex-direction: row; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: var(--space-6); padding: 28px var(--space-5); }
+.bar { flex: 1 1 300px; max-width: 440px; height: 6px; }
+.bar-track { fill: rgba(255,255,255,0.1); }
+.bar-fill { fill: var(--ink-muted); }
+
+/* The live activity log: rows are built as text by activity.js. */
+.activity { list-style: none; margin: var(--space-3) 0 0; padding: 0; }
+.activity li { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-3); align-items: baseline; padding: 10px 20px; border-top: 1px solid var(--veil-edge); font-size: 14px; }
+.activity:empty::after { content: "No activity yet."; display: block; padding: var(--space-3) 20px var(--space-5); color: var(--ink-muted); font-size: 14px; }
+.activity time { font-size: 12px; color: var(--ink-muted); font-variant-numeric: tabular-nums; }
+code.io { max-width: 24rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 500 12px/16px var(--font-mono); color: var(--ink-muted); }
+.well-box .code { word-break: break-all; }
 .copy-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); }
 
 /* Buttons: one filled primary per screen; the rest are a 6% fill with a 16% edge. */
@@ -107,11 +127,14 @@ table.list { width: 100%; min-width: 640px; border-collapse: collapse; }
 .confirm-close { position: relative; }
 .confirm-close summary { list-style: none; }
 .confirm-close summary::-webkit-details-marker { display: none; }
-.popover { position: absolute; right: 0; top: 48px; z-index: 1; width: 280px; padding: var(--space-4); background: var(--surface-raised); border: 1px solid var(--veil-edge); border-radius: 10px; box-shadow: var(--shadow-pop); display: flex; flex-direction: column; gap: var(--space-3); font-size: 13px; line-height: 20px; }
+.popover { position: absolute; right: 0; top: 48px; z-index: 1; width: min(280px, calc(100vw - 32px)); padding: var(--space-4); background: var(--surface-raised); border: 1px solid var(--veil-edge); border-radius: 10px; box-shadow: var(--shadow-pop); display: flex; flex-direction: column; gap: var(--space-3); font-size: 13px; line-height: 20px; }
 
 /* Forms: inputs keep a strong edge. */
 .form-row { display: flex; flex-wrap: wrap; gap: var(--space-4); align-items: flex-end; }
 .input { display: flex; flex-direction: column; gap: 6px; flex: 1 1 220px; font-size: 13px; line-height: 20px; font-weight: 500; }
+.input textarea, .input select { padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); border: 1px solid rgba(154,161,178,0.7); background: rgba(0,0,0,0.3); color: var(--ink); font: 400 14px/20px var(--font-sans); }
+.input select { height: 44px; }
+.input textarea:focus, .input select:focus { outline: none; border-color: var(--focus); box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--focus); }
 .input input { height: 44px; padding: 0 var(--space-3); border-radius: var(--radius-sm); border: 1px solid rgba(154,161,178,0.7); background: rgba(0,0,0,0.3); color: var(--ink); font: 400 14px var(--font-sans); }
 .input input.mono { font: 500 13px var(--font-mono); }
 .input input:focus { outline: none; border-color: var(--focus); box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--focus); }
