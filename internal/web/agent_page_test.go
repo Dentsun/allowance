@@ -526,3 +526,33 @@ func TestAgentPage_CloseNeedsASessionAndSaysAReusedKey(t *testing.T) {
 		}
 	}
 }
+
+// ADR 0057: the page shows the four digits the balances read carries, in the card well, the Rules row and the
+// purchases, and never a number: it has no digits beyond those four to show.
+func TestAgentPage_PaysWithLast4_NoNumberInHTML(t *testing.T) {
+	g := newAgentRig(t)
+	g.api.balances = strings.Replace(bothJSON, `"currency":"USD"`, `"currency":"USD","last4":"4242"`, 1)
+	g.api.purchases = `[` + strings.Replace(strings.Replace(declinedJSON[1:len(declinedJSON)-1], `"source":"wallet"`, `"source":"card"`, 1), `"rail":"x402"`, `"rail":"checkout"`, 1) + `]`
+	body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
+
+	for _, want := range []string{
+		`<span class="code">•••• 4242</span>`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the page lacks %q", want)
+		}
+	}
+	if n := strings.Count(body, `<span class="code">•••• 4242</span>`); n != 3 || strings.Count(body, "••••") != 3 {
+		t.Errorf("%d places show the digits, want the card well, the Rules row and the purchase", n)
+	}
+	if run := regexp.MustCompile(`\b\d{13,19}\b`).FindString(body); run != "" {
+		t.Errorf("a card-number-shaped digit run is on the page: %s", run)
+	}
+}
+
+func TestAgentPage_NoLast4_ShowsNoDigits(t *testing.T) {
+	g := newAgentRig(t)
+	if body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String(); strings.Contains(body, "••••") {
+		t.Error("a card whose read carries no last four must show no masked digits")
+	}
+}

@@ -1,0 +1,51 @@
+import { expect, test } from '@playwright/test';
+
+// Needs e2e/ui/playwright.config.ts (task A6.10), whose baseURL is ALLOWANCE_UI_URL, and a stack whose Drizzle is the
+// fake issuer (compose.fake-issuer.yml), reached from here at ALLOWANCE_FAKE_ISSUER_URL (default 127.0.0.1:8095). The
+// agent key shown after a create and the issuer pair's secret are never read into a log, a report or an attachment.
+const fakeIssuer = process.env.ALLOWANCE_FAKE_ISSUER_URL ?? 'http://127.0.0.1:8095';
+
+test('the Drizzle card well shows the last four digits', async ({ page, context, request }) => {
+  await page.goto('/signup');
+  await page.getByLabel('Email').fill(`last4-${Date.now()}@example.com`);
+  await page.getByLabel('Password').fill('correct horse battery');
+  await page.getByRole('button', { name: 'Create account' }).click();
+  await expect(page).toHaveURL(/\/agents$/);
+
+  await page.getByLabel('Name', { exact: true }).fill('Last four');
+  await page.getByLabel('Cap per purchase (USD)').fill('1.50');
+  await page.getByLabel('Daily limit (USD)').fill('10.00');
+  await page.getByLabel('Allow any seller').check();
+  await page.getByRole('button', { name: 'Create agent' }).click();
+  await page.getByLabel('I saved the agent key').check();
+  await page.getByRole('button', { name: 'Continue to agent' }).click();
+  await page.goto('/agents');
+  await page.getByRole('link', { name: 'Last four' }).click();
+  const agentPath = new URL(page.url()).pathname; // /agents/{id}
+
+  // The session cookie is the owner's bearer token for the API the pages call.
+  const session = (await context.cookies()).find((c) => c.name === 'allowance_session');
+  expect(session).toBeDefined();
+  const owner = { Authorization: `Bearer ${session!.value}` };
+
+  const pair = await request.post(`${fakeIssuer}/fake/v1/owners`, { data: { amount_minor: 10000 } });
+  expect(pair.ok()).toBeTruthy();
+  const { client_id, client_secret } = await pair.json();
+  const link = await request.put('/v1/issuer-connections/drizzle', {
+    headers: { ...owner, 'Idempotency-Key': `link-${Date.now()}` },
+    data: { client_id, client_secret },
+  });
+  expect(link.ok()).toBeTruthy();
+  const connect = await request.post(`/v1${agentPath}/issuer`, {
+    headers: { ...owner, 'Idempotency-Key': `connect-${Date.now()}` },
+    data: { opening_allocation: '5.00' },
+  });
+  expect(connect.status()).toBe(201);
+  const { card } = await connect.json(); // { last4, expiry }: the number is never in the reply
+
+  await page.reload();
+  const well = page.locator('.well-box', { hasText: 'Drizzle card' });
+  await expect(well.getByText(`•••• ${card.last4}`)).toBeVisible();
+  await expect(page.locator('.rows', { hasText: 'Pays with' }).getByText(`•••• ${card.last4}`)).toBeVisible();
+  await expect(page.locator('body')).not.toContainText(/\b\d{13,19}\b/);
+});

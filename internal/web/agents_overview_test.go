@@ -85,3 +85,13 @@ func TestAgentsPage_NoAgents_NoOverview(t *testing.T) {
 		t.Error("an owner with no agents has no overview band")
 	}
 }
+
+func TestAgentsPage_RowsShowCardLast4UnderTheBalance(t *testing.T) {
+	_, body := agentsPageWith(t,
+		agentRow("1", "full", `{"wallet":`+walletOf10+`,"card":{"connected":true,"status":"active","available":"5.00","held":"1.00","currency":"USD","last4":"4242"}}`),
+		agentRow("2", "no card", `{"wallet":`+walletOf2+`,"card":{"connected":false}}`),
+	)
+	if n := strings.Count(body, "•••• "); n != 1 || !strings.Contains(body, `<span class="code">•••• 4242</span>`) {
+		t.Errorf("want the digits once, in mono, for the agent with a card (found %d)", n)
+	}
+}

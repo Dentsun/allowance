@@ -202,7 +202,14 @@ templ agentsView(p agentsPage) {
 											<span class="code" title={ a.WalletAddress }>{ shortAddress(a.WalletAddress) }</span>
 										</div>
 									</td>
-									<td class="tabular">{ cardCell(a.Balances) }</td>
+									<td>
+											<div class="cell">
+												<span class="tabular">{ cardCell(a.Balances) }</span>
+												if a.Balances != nil {
+													@digits(masked(a.Balances.Card.Last4))
+												}
+											</div>
+										</td>
 									<td class="tabular">{ usd(a.Rules.PerPurchase) }</td>
 									<td class="tabular">{ usd(a.Rules.Daily) }</td>
 									<td>{ sellers(a.Rules) }</td>

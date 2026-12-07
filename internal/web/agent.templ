@@ -104,7 +104,7 @@ templ agentView(p agentPage) {
 						}
 					</div>
 					<dl class="rows">
-						<div><dt>Pays with</dt><dd>{ paysWith(p.Balances) }</dd></div>
+						<div><dt>Pays with</dt><dd>{ paysWith(p.Balances) }@digits(pageDigits(p.Balances))</dd></div>
 						<div><dt>Per purchase</dt><dd class="tabular">Up to { usd(p.Agent.Rules.PerPurchase) }</dd></div>
 						<div><dt>Per day</dt><dd class="tabular">Up to { usd(p.Agent.Rules.Daily) }, card and USDC together</dd></div>
 						<div><dt>Sellers</dt><dd>{ sellers(p.Agent.Rules) }</dd></div>
@@ -160,7 +160,7 @@ templ agentView(p agentPage) {
 					}
 				</ul>
 			</section>
-			@purchasesPanel(p.Purchases)
+			@purchasesPanel(p.Purchases, pageDigits(p.Balances))
 			<script src="/static/activity.js" defer></script>
 		</div>
 	}
@@ -214,7 +214,7 @@ templ fundingPanel(p agentPage) {
 				<p class="hint">Pays sellers directly. The wallet never needs gas.</p>
 			</div>
 			<div class="well-box">
-				<div class="well-head"><span class="with-icon">@iconCard() Drizzle card</span></div>
+				<div class="well-head"><span class="with-icon">@iconCard() Drizzle card</span>@digits(pageDigits(p.Balances))</div>
 				if p.Balances != nil {
 					if c := p.Balances.Card; c.Connected && c.Available != nil && c.Held != nil {
 						<span class="t-figure-lg">{ usd(*c.Available) }</span>
@@ -291,7 +291,7 @@ templ taskPanel(p agentPage) {
 	</section>
 }
 
-templ purchasesPanel(list []api.Purchase) {
+templ purchasesPanel(list []api.Purchase, cardDigits string) {
 	<section class="panel">
 		@panelHead("Purchases", "Most recent first", iconList())
 		if len(list) == 0 {
@@ -317,6 +317,9 @@ templ purchasesPanel(list []api.Purchase) {
 								<td>
 									<div class="cell">
 										<span>{ paidFrom(pu) }</span>
+										if !paidFromWallet(pu) {
+											@digits(cardDigits)
+										}
 										if pu.PaymentRef != "" && pu.Rail == api.X402 {
 											<span class="code" title={ pu.PaymentRef }>{ shortAddress(pu.PaymentRef) }</span>
 										}
@@ -356,6 +359,28 @@ func agentURL(a api.Agent, suffix string) string { return "/agents/" + a.Id.Stri
 
 func streamURL(p agentPage) string {
 	return "/agents/" + p.Agent.Id.String() + "/activity/stream?after=" + p.After
+}
+
+// digits is a card's masked last four in mono, and nothing when there are none to show.
+templ digits(masked string) {
+	if masked != "" {
+		<span class="code">{ masked }</span>
+	}
+}
+
+// masked is the card's last four as the pages show it. The number itself never reaches a page: only these digits do.
+func masked(last4 *string) string {
+	if last4 == nil || *last4 == "" {
+		return ""
+	}
+	return "•••• " + *last4
+}
+
+func pageDigits(b *api.Balances) string {
+	if b == nil {
+		return ""
+	}
+	return masked(b.Card.Last4)
 }
 
 func cardText(c api.CardBalance) string {
@@ -423,8 +448,12 @@ func fundingMeta(b *api.Balances) string {
 	return "1 source"
 }
 
+func paidFromWallet(p api.Purchase) bool {
+	return p.Source == api.Wallet || (p.Source == "" && p.Rail == api.X402)
+}
+
 func paidFrom(p api.Purchase) string {
-	if p.Source == api.Wallet || (p.Source == "" && p.Rail == api.X402) {
+	if paidFromWallet(p) {
 		return "USDC wallet"
 	}
 	return "Card"
