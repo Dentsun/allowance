@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Dentsun/allowance/internal/db"
+	"github.com/Dentsun/allowance/internal/issuer"
 )
 
 var agentLink = regexp.MustCompile(`/agents/([0-9a-f-]{36})"`)
@@ -70,8 +71,9 @@ func TestAgentPage_OtherOwner404(t *testing.T) {
 	}
 }
 
-// linkCard connects the agent to the fake issuer with an opening allocation and returns the card's full number.
-func linkCard(t *testing.T, r *rig, cookie *http.Cookie, agent string) string {
+// linkCard connects the agent to the fake issuer with an opening allocation of 5.00 out of a 100.00 main balance, and
+// returns the card's full number and the owner's issuer connection.
+func linkCard(t *testing.T, r *rig, cookie *http.Cookie, agent string) (string, issuer.Connection) {
 	t.Helper()
 	api := func(method, path, key, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -101,7 +103,130 @@ func linkCard(t *testing.T, r *rig, cookie *http.Cookie, agent string) string {
 	if err != nil || len(pan) < 13 {
 		t.Fatalf("open card: %q %v", pan, err)
 	}
-	return pan
+	return pan, conn
+}
+
+// mainBalance is the owner's main balance at the fake issuer, in micros.
+func mainBalance(t *testing.T, r *rig, conn issuer.Connection) int64 {
+	t.Helper()
+	a, err := r.issuer.Account(context.Background(), conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a.AvailableMicros
+}
+
+const usd = 1_000_000
+
+// After linkCard the main balance is 95.00 and the card holds 5.00, so a second move of the amounts below would
+// still succeed: only the form's key keeps it from happening.
+func TestAgentPage_Allocate_Duplicate(t *testing.T) {
+	r := newRig(t, 4)
+	cookie, id, _ := newAgent(t, r.site, "add-twice@example.com")
+	_, conn := linkCard(t, r, cookie, id)
+	form := url.Values{"amount": {"5.00"}, "idem": {"add-form"}}
+	for i, rec := range []*httptest.ResponseRecorder{post(r.site, "/agents/"+id+"/card/allocate", form, cookie), post(r.site, "/agents/"+id+"/card/allocate", form, cookie)} {
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Added to the card.") {
+			t.Errorf("submit %d = %d, want the page with the money added: %s", i+1, rec.Code, rec.Body)
+		}
+	}
+	if got := mainBalance(t, r, conn); got != 90*usd {
+		t.Errorf("main balance %d after one Add of 5.00 posted twice, want %d", got, 90*usd)
+	}
+}
+
+func TestAgentPage_Return_Duplicate(t *testing.T) {
+	r := newRig(t, 4)
+	cookie, id, _ := newAgent(t, r.site, "return-twice@example.com")
+	_, conn := linkCard(t, r, cookie, id)
+	form := url.Values{"amount": {"2.00"}, "idem": {"return-form"}}
+	for i, rec := range []*httptest.ResponseRecorder{post(r.site, "/agents/"+id+"/card/return", form, cookie), post(r.site, "/agents/"+id+"/card/return", form, cookie)} {
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Returned to your Drizzle main balance.") {
+			t.Errorf("submit %d = %d, want the page with the money returned: %s", i+1, rec.Code, rec.Body)
+		}
+	}
+	if got := mainBalance(t, r, conn); got != 97*usd {
+		t.Errorf("main balance %d after one Return of 2.00 posted twice, want %d", got, 97*usd)
+	}
+}
+
+func TestAgentPage_Allocate_Concurrent(t *testing.T) {
+	cardFormConcurrent(t, "/card/allocate", "Added to the card.", "1.00", 94*usd)
+}
+
+func TestAgentPage_Return_Concurrent(t *testing.T) {
+	cardFormConcurrent(t, "/card/return", "Returned to your Drizzle main balance.", "1.00", 96*usd)
+}
+
+// cardFormConcurrent posts one card form twenty times at once with one key on a two-connection pool: every reply is
+// the success page, and the money moves once.
+func cardFormConcurrent(t *testing.T, route, notice, amount string, want int64) {
+	t.Helper()
+	r := newRig(t, 2)
+	cookie, id, _ := newAgent(t, r.site, "burst"+strings.ReplaceAll(route, "/", "-")+"@example.com")
+	_, conn := linkCard(t, r, cookie, id)
+	form := url.Values{"amount": {amount}, "idem": {"burst-card-form"}}
+	recs := make([]*httptest.ResponseRecorder, 20)
+	var wg sync.WaitGroup
+	for i := range recs {
+		wg.Go(func() { recs[i] = post(r.site, "/agents/"+id+route, form, cookie) })
+	}
+	wg.Wait()
+	for i, rec := range recs {
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), notice) {
+			t.Errorf("submit %d = %d, want the page with %q: %s", i+1, rec.Code, notice, rec.Body)
+		}
+	}
+	if got := mainBalance(t, r, conn); got != want {
+		t.Errorf("main balance %d after twenty submits of one form, want %d (moved once)", got, want)
+	}
+}
+
+func TestAgentPage_Allocate_OverBalance_PlainError_NoMove(t *testing.T) {
+	r := newRig(t, 4)
+	cookie, id, _ := newAgent(t, r.site, "over@example.com")
+	_, conn := linkCard(t, r, cookie, id)
+	rec := post(r.site, "/agents/"+id+"/card/allocate", url.Values{"amount": {"500.00"}, "idem": {"too-much"}}, cookie)
+	if body := rec.Body.String(); rec.Code != http.StatusOK || !strings.Contains(body, "There is not enough money at the issuer for this move.") || strings.Contains(body, "Added to the card") {
+		t.Errorf("an Add above the main balance = %d, want the API's sentence: %s", rec.Code, body)
+	}
+	rec = post(r.site, "/agents/"+id+"/card/allocate", url.Values{"amount": {"1.005"}, "idem": {"sub-cent"}}, cookie)
+	if !strings.Contains(rec.Body.String(), "whole cents") {
+		t.Errorf("a sub-cent amount should be refused plainly: %s", rec.Body)
+	}
+	if got := mainBalance(t, r, conn); got != 95*usd {
+		t.Errorf("main balance %d after refused moves, want %d", got, 95*usd)
+	}
+}
+
+func TestAgentPage_CardForms_OtherOwner404(t *testing.T) {
+	r := newRig(t, 4)
+	cookie, id, _ := newAgent(t, r.site, "card-owner@example.com")
+	_, conn := linkCard(t, r, cookie, id)
+	other := signUp(t, r.site, "card-other@example.com")
+	for _, route := range []string{"/card/allocate", "/card/return"} {
+		if rec := post(r.site, "/agents/"+id+route, url.Values{"amount": {"1.00"}, "idem": {"other" + route}}, other); rec.Code != http.StatusNotFound {
+			t.Errorf("POST %s as another owner = %d, want 404", route, rec.Code)
+		}
+	}
+	if got := mainBalance(t, r, conn); got != 95*usd {
+		t.Errorf("main balance %d after another owner's posts, want %d", got, 95*usd)
+	}
+}
+
+func TestAgentPage_CardForms_FormSizeCapped(t *testing.T) {
+	r := newRig(t, 4)
+	cookie, id, _ := newAgent(t, r.site, "big-card@example.com")
+	_, conn := linkCard(t, r, cookie, id)
+	for _, route := range []string{"/card/allocate", "/card/return"} {
+		big := url.Values{"amount": {"1.00"}, "pad": {strings.Repeat("a", 200_000)}, "idem": {"big" + route}}
+		if rec := post(r.site, "/agents/"+id+route, big, cookie); rec.Code != http.StatusRequestEntityTooLarge {
+			t.Errorf("POST %s with 200 KB = %d, want 413", route, rec.Code)
+		}
+	}
+	if got := mainBalance(t, r, conn); got != 95*usd {
+		t.Errorf("main balance %d after oversized forms, want %d", got, 95*usd)
+	}
 }
 
 var walletAddress = regexp.MustCompile(`0x[0-9a-fA-F]{40}`)
@@ -110,7 +235,7 @@ func TestAgentPage_NoKeyOrCardInHTML(t *testing.T) {
 	r := newRig(t, 4)
 	h := r.site
 	cookie, id, created := newAgent(t, h, "secrets@example.com")
-	pan := linkCard(t, r, cookie, id)
+	pan, _ := linkCard(t, r, cookie, id)
 	rotated := post(h, "/agents/"+id+"/rotate", url.Values{"idem": {"rotate-1"}}, cookie)
 	newKey := agentKeyPattern.FindString(rotated.Body.String())
 	if newKey == "" || newKey == created {

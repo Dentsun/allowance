@@ -221,6 +221,11 @@ templ fundingPanel(p agentPage) {
 						if posted, ok := before(*c.Available, *c.Held); ok {
 							<span class="hint tabular">{ usd(posted) } posted <span class="negative">{ minusSign }{ usd(*c.Held) }</span> on hold</span>
 						}
+						if cardActive(p.Balances) && p.Agent.Status == api.AgentStatusActive {
+							@cardMoveForm(p.Agent, "/card/allocate", "Amount to add (USD)", "Add")
+							@cardMoveForm(p.Agent, "/card/return", "Amount to return (USD)", "Return")
+							<p class="hint">Add moves money from your Drizzle main balance onto the card. Return moves unspent money back.</p>
+						}
 					} else {
 						<p class="hint">{ capitalize(cardText(c)) }</p>
 					}
@@ -228,6 +233,18 @@ templ fundingPanel(p agentPage) {
 			</div>
 		</div>
 	</section>
+}
+
+// cardMoveForm is one of the card well's two money forms. Each render carries a new key, so one form moves money once.
+templ cardMoveForm(a api.Agent, route, label, button string) {
+	<form class="form-row" method="post" action={ templ.URL(agentURL(a, route)) }>
+		<input type="hidden" name="idem" value={ newKey() }/>
+		<label class="input">
+			{ label }
+			<input type="text" name="amount" inputmode="decimal" placeholder="5.00" required/>
+		</label>
+		<button class="btn tall" type="submit">{ button }</button>
+	</form>
 }
 
 templ taskPanel(p agentPage) {

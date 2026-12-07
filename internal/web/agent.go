@@ -205,9 +205,11 @@ func (s *server) act(w http.ResponseWriter, r *http.Request, ok []int, notice st
 		}
 	default:
 		reason := reasonOf(body)
-		switch msg := refusals[reason]; {
+		switch msg, listed := refusals[reason]; {
 		case reason != "" && msg != "":
 			p.Error = msg
+		case reason != "" && listed && messageOf(body) != "":
+			p.Error = messageOf(body) // a reason listed without a sentence shows the API's own
 		case status >= 500:
 			p.Error = serverTrouble
 		default:
@@ -321,6 +323,31 @@ func (s *server) stopTask(w http.ResponseWriter, r *http.Request) {
 	}, nil, nil, map[string]string{
 		"":                     "The task was not stopped.",
 		"task_not_open":        "That task has already ended.",
+		"idempotency_conflict": sameFormTwice,
+	})
+}
+
+func (s *server) allocateCard(w http.ResponseWriter, r *http.Request) {
+	s.moveCard(w, r, "/issuer/allocations", "Added to the card.")
+}
+
+func (s *server) returnCard(w http.ResponseWriter, r *http.Request) {
+	s.moveCard(w, r, "/issuer/returns", "Returned to your Drizzle main balance.")
+}
+
+// moveCard moves money between the owner's issuer main balance and the agent's card. The form's key goes to the API
+// and from there to the issuer, so a double click or a retried post moves the money once. The API parses the amount.
+func (s *server) moveCard(w http.ResponseWriter, r *http.Request, suffix, notice string) {
+	in := api.IssuerAmount{Amount: strings.TrimSpace(r.PostFormValue("amount"))}
+	s.act(w, r, []int{http.StatusOK}, notice, func(token string, id uuid.UUID) (int, []byte) {
+		return s.call(r, http.MethodPost, agentPath(id, suffix), token, formKey(r), in)
+	}, nil, nil, map[string]string{
+		"":                     "The money was not moved. Enter an amount in whole cents above zero, such as 5.00.",
+		"insufficient_funds":   "",
+		"not_connected":        "",
+		"issuer_conflict":      "",
+		"issuer_unavailable":   "",
+		"agent_closed":         "This agent is closed.",
 		"idempotency_conflict": sameFormTwice,
 	})
 }

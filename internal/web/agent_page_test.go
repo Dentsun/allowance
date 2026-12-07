@@ -44,7 +44,8 @@ type agentAPI struct {
 	balances, tasks, purchases, activity string
 	balancesStatus                       int
 	taskBusy                             bool
-	agentStatus                          string // the agent's status in reads, "" for active
+	moveRefused                          bool // allocations and returns answer insufficient_funds
+	agentStatus                         string // the agent's status in reads, "" for active
 }
 
 func (f *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -98,6 +99,13 @@ func (f *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(runningJSON))
 	case "POST /tasks/" + taskID + "/stop":
 		_, _ = w.Write([]byte(strings.Replace(runningJSON, `"running"`, `"stopped"`, 1)))
+	case "POST /issuer/allocations", "POST /issuer/returns":
+		if f.moveRefused {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = w.Write([]byte(`{"reason":"insufficient_funds","message":"There is not enough money at the issuer for this move."}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{}`))
 	case "GET /activity":
 		_, _ = w.Write([]byte(f.activity))
 	case "GET /purchases":
@@ -384,7 +392,7 @@ func TestAgentPage_ForwardsOnlyTheKnownBrains(t *testing.T) {
 func TestAgentPage_FormTooLarge_413AndNothingSent(t *testing.T) {
 	g := newAgentRig(t)
 	big := url.Values{"prompt": {strings.Repeat("a", 200_000)}, "idem": {"k"}}
-	for _, path := range []string{"/tasks", "/rules", "/freeze", "/rotate", "/close", "/tasks/" + taskID + "/stop"} {
+	for _, path := range []string{"/tasks", "/rules", "/freeze", "/rotate", "/close", "/tasks/" + taskID + "/stop", "/card/allocate", "/card/return"} {
 		rec := g.do(http.MethodPost, "/agents/"+agentID+path, big, g.cookie)
 		if rec.Code != http.StatusRequestEntityTooLarge {
 			t.Errorf("POST %s with 200 KB = %d, want 413", path, rec.Code)
@@ -504,7 +512,7 @@ func TestAgentPage_ClosedAgentOffersNoActions(t *testing.T) {
 	if !strings.Contains(body, `<p class="label">Closed</p>`) {
 		t.Error("a closed agent says Closed, quietly")
 	}
-	for _, form := range []string{"/freeze", "/rotate", "/close", "/rules", `/tasks"`} {
+	for _, form := range []string{"/freeze", "/rotate", "/close", "/rules", `/tasks"`, "/card/allocate", "/card/return"} {
 		if strings.Contains(body, `action="/agents/`+agentID+form) {
 			t.Errorf("a closed agent still offers the %s form", form)
 		}
@@ -554,5 +562,62 @@ func TestAgentPage_NoLast4_ShowsNoDigits(t *testing.T) {
 	g := newAgentRig(t)
 	if body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String(); strings.Contains(body, "••••") {
 		t.Error("a card whose read carries no last four must show no masked digits")
+	}
+}
+
+func TestAgentPage_CardForms_SendTheFormsKeyAndAmount(t *testing.T) {
+	g := newAgentRig(t)
+	for _, c := range []struct{ route, api, notice string }{
+		{"/card/allocate", "/issuer/allocations", "Added to the card."},
+		{"/card/return", "/issuer/returns", "Returned to your Drizzle main balance."},
+	} {
+		rec := g.do(http.MethodPost, "/agents/"+agentID+c.route, url.Values{"amount": {" 5.00 "}, "idem": {"k" + c.route}}, g.cookie)
+		call := "POST /v1/agents/" + agentID + c.api
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), c.notice) || g.api.keys[call] != "k"+c.route || g.api.bodies[call] != `{"amount":"5.00"}`+"\n" {
+			t.Errorf("%s: %d key %q body %q", c.route, rec.Code, g.api.keys[call], g.api.bodies[call])
+		}
+	}
+}
+
+// The API's own sentence for a move it refuses is shown as it is, and a reused key asks for a reload.
+func TestAgentPage_CardForms_RefusalsAreTheAPIsSentence(t *testing.T) {
+	g := newAgentRig(t)
+	g.api.moveRefused = true
+	rec := g.do(http.MethodPost, "/agents/"+agentID+"/card/allocate", url.Values{"amount": {"500.00"}, "idem": {"k"}}, g.cookie)
+	if body := rec.Body.String(); rec.Code != http.StatusOK || !strings.Contains(body, "There is not enough money at the issuer for this move.") || strings.Contains(body, "Added to the card") {
+		t.Errorf("%d: want the API's insufficient-funds sentence: %s", rec.Code, body)
+	}
+	rec = g.do(http.MethodPost, "/agents/"+agentID+"/card/return", url.Values{"amount": {"1.00"}, "idem": {"reused-key"}}, g.cookie)
+	if !strings.Contains(rec.Body.String(), "already submitted") {
+		t.Errorf("a reused key should ask for a reload: %s", rec.Body)
+	}
+}
+
+// Add and Return show only on an active card link of an active agent; the other states show the balance only.
+func TestAgentPage_CardForms_OnlyOnAnActiveLink(t *testing.T) {
+	forms := []string{`action="/agents/` + agentID + `/card/allocate"`, `action="/agents/` + agentID + `/card/return"`}
+	for _, tc := range []struct {
+		name, agent, card string
+		shown             bool
+	}{
+		{"active", "", "", true},
+		{"agent frozen", "frozen", "", false},
+		{"agent closed", "closed", "", false},
+		{"link closing", "", `{"connected":true,"status":"closing","currency":"USD"}`, false},
+		{"link closed", "", `{"connected":true,"status":"closed","currency":"USD"}`, false},
+		{"card unavailable", "", `{"connected":true,"status":"unavailable","currency":"USD"}`, false},
+		{"no card", "", `{"connected":false}`, false},
+	} {
+		g := newAgentRig(t)
+		g.api.agentStatus = tc.agent
+		if tc.card != "" {
+			g.api.balances = `{"wallet":{"address":"0xabc","available":"1.00","reserved":"0.00","currency":"USDC"},"card":` + tc.card + `}`
+		}
+		body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
+		for _, f := range forms {
+			if strings.Contains(body, f) != tc.shown {
+				t.Errorf("%s: form %s shown = %v, want %v", tc.name, f, !tc.shown, tc.shown)
+			}
+		}
 	}
 }

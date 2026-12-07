@@ -61,6 +61,8 @@ func New(d Deps) http.Handler {
 	page("POST /agents/{id}/tasks", capForm(s.giveTask))
 	page("POST /agents/{id}/close", capForm(s.closeAgent))
 	page("POST /agents/{id}/tasks/{task}/stop", capForm(s.stopTask))
+	page("POST /agents/{id}/card/allocate", capForm(s.allocateCard))
+	page("POST /agents/{id}/card/return", capForm(s.returnCard))
 	page("GET /connections", s.connections)
 	page("POST /connections", s.link)
 	page("POST /connections/delete", s.unlink)
@@ -389,8 +391,12 @@ func splitHosts(s string) []string {
 	return strings.FieldsFunc(s, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
 }
 
-func reasonOf(body []byte) string {
+func reasonOf(body []byte) string { return errorOf(body).Reason }
+
+func messageOf(body []byte) string { return errorOf(body).Message }
+
+func errorOf(body []byte) api.Error {
 	var e api.Error
 	_ = json.Unmarshal(body, &e)
-	return e.Reason
+	return e
 }
