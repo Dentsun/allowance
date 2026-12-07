@@ -235,6 +235,46 @@ func TestPay_ChainRPCDown_ProcessorUnavailable_NoRow(t *testing.T) {
 	}
 }
 
+// hungBackend is a chain node that accepts every request and never answers, as a paused container does.
+type hungBackend struct{}
+
+func (hungBackend) CallContract(ctx context.Context, _ ethereum.CallMsg, _ *big.Int) ([]byte, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func (hungBackend) ChainID(ctx context.Context) (*big.Int, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// A node that hangs on the first read of the token's signing domain must not hold the call until the caller gives up:
+// the read is bounded and the answer is the same processor_unavailable as for a node that refuses.
+func TestPay_HungChainRPC_ProcessorUnavailableWithinBound(t *testing.T) {
+	r := newRig(t)
+	s := newSeller(t, r.anvil)
+	a := r.agent(agentOpts{})
+	hung := wallet.NewChain(hungBackend{}, chaintest.ChainID, chaintest.Token, r.clk, nil)
+	svc := purchases.NewService(r.pool, r.clk, r.budget, hung, r.sealer, purchases.Settings{ChainID: chaintest.ChainID, Token: chaintest.Token, HTTPHosts: []string{"localhost"}})
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	start := time.Now()
+	res, err := svc.Pay(ctx, a, purchases.Input{URL: s.url("/nft/1"), RequestID: "hung-1"})
+	if err != nil {
+		t.Fatalf("Pay after %s: %v, want a processor_unavailable answer inside the bound", time.Since(start), err)
+	}
+	if took := time.Since(start); took > 8*time.Second {
+		t.Errorf("Pay took %s, want about 5 seconds", took)
+	}
+	if res.Status != "declined" || res.Reason != reasons.ProcessorUnavailable || !res.Retryable {
+		t.Fatalf("result = %+v", res)
+	}
+	if r.purchaseCount(a) != 0 || r.reservationCount(a) != 0 || r.used(a) != 0 || s.signed.Load() != 0 {
+		t.Fatal("a hung chain left state behind or sent a payment")
+	}
+}
+
 func TestPay_CallerLeavingDuringTheBalanceReadGetsTheContextError(t *testing.T) {
 	r := newRig(t)
 	s := newSeller(t, r.anvil)
