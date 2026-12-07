@@ -13,6 +13,7 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Dentsun/allowance/internal/db"
+	"github.com/Dentsun/allowance/internal/dbtest"
 	"github.com/Dentsun/allowance/internal/tasks"
 )
 
@@ -40,11 +41,7 @@ func (r *rig) taskRow(id uuid.UUID) db.Task {
 
 func (r *rig) count(query string, args ...any) int {
 	r.t.Helper()
-	var n int
-	if err := r.pool.QueryRow(context.Background(), query, args...).Scan(&n); err != nil {
-		r.t.Fatal(err)
-	}
-	return n
+	return dbtest.Count(r.t, r.pool, query, args...)
 }
 
 func mustOK(t *testing.T, res *sdk.CallToolResult) map[string]any {

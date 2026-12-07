@@ -23,7 +23,7 @@ Three portfolio systems are meant to work together as one app ecosystem:
 
 ```text
  agent / owner client
-        | MCP (alw_ key)
+        | MCP (alw_ key); a runner also claims tasks and reports cost (alw_ key)
         v
  +-------------+  x402 (USDC) / checkout session   +---------------+
  |  Allowance  | --------------------------------> |     shop3     |
@@ -57,6 +57,7 @@ The bar for the whole ecosystem: not a production app (testnet, no clients), so 
 - `pay_x402`: the agent asks to buy an NFT; the seller answers HTTP 402 with the price; the gateway checks the rules, reserves the amount, signs a USDC authorization (EIP-3009) from the agent's wallet and retries. The authorization nonce is derived from the purchase ID, so a retry cannot pay twice.
 - `pay_checkout`: the gateway reads the shop's checkout session, swaps the card for a one-time token (bound to one session, one merchant, a maximum amount and a short time) at an allow-listed payment provider, then completes the session. The shop never sees a card number.
 - Both flows run check-and-reserve in one Postgres transaction (a row lock plus a conditional update on the day's usage), so two simultaneous purchases cannot both pass the limit. A 30-second reconciler settles purchases that got stuck.
+- Tasks: the owner queues a task (or the agent calls `start_task`); every tool call takes one step on the agent's open task by a conditional update, a spent or stopped task refuses the next call before anything is paid, and each call writes one redacted, insert-only activity row the owner can watch live (ADRs 0040, 0041, 0049).
 - Issuer linking: the owner pastes a Drizzle API client ID and secret; the gateway exchanges them for a 15-minute token, verifies them, and refreshes a minute early. A 401 marks the connection broken.
 
 **Issuer rule sync.** The per-purchase cap and the daily limit (each rounded down to whole cents, at least 1 because Drizzle refuses 0), freeze and expiry are pushed to Drizzle; categories and allowed sellers stay in the gateway (ADR 0028). The daily limit shares the cap's floor: ADR 0028 names only the cap, so this is a delta for the spec's reduced sync table. Card payments are refused until the rule version is synced. Drizzle uses cents; Allowance uses micros.

@@ -216,11 +216,7 @@ func (e *env) callCtx(ctx context.Context, method, path, token, key, body string
 
 func (e *env) count(query string, args ...any) int {
 	e.t.Helper()
-	var n int
-	if err := e.pool.QueryRow(context.Background(), query, args...).Scan(&n); err != nil {
-		e.t.Fatal(err)
-	}
-	return n
+	return dbtest.Count(e.t, e.pool, query, args...)
 }
 
 func jsonBody(email, password string) string {

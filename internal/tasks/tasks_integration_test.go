@@ -49,11 +49,7 @@ func newRig(t *testing.T) *rig {
 
 func (r *rig) count(query string, args ...any) int {
 	r.t.Helper()
-	var n int
-	if err := r.pool.QueryRow(context.Background(), query, args...).Scan(&n); err != nil {
-		r.t.Fatal(err)
-	}
-	return n
+	return dbtest.Count(r.t, r.pool, query, args...)
 }
 
 func TestTask_TimeLimit_SweepEnds(t *testing.T) {
