@@ -13,6 +13,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/Dentsun/allowance/internal/budget"
 	"github.com/Dentsun/allowance/internal/clock"
 	"github.com/Dentsun/allowance/internal/db"
 	"github.com/Dentsun/allowance/internal/purchases"
@@ -25,11 +26,6 @@ type Payer interface {
 	Checkout(ctx context.Context, agent db.Agent, in purchases.CheckoutInput) (purchases.Result, error)
 }
 
-// Balances reads a wallet's spendable balance in micros; *wallet.Chain is the real one.
-type Balances interface {
-	Balance(ctx context.Context, walletAddress string) (int64, error)
-}
-
 // Tasks gates tool calls by the agent's task and writes the activity log; *tasks.Service on the pool is the real one.
 type Tasks interface {
 	Step(ctx context.Context, q *db.Queries, agentID uuid.UUID) (tasks.Gate, error)
@@ -38,13 +34,14 @@ type Tasks interface {
 	Record(ctx context.Context, q *db.Queries, e tasks.Entry) error
 }
 
-// Deps is what the tools need. A nil Clock means the system clock.
+// Deps is what the tools need. Reader reads the agent's wallet and card; the owner's pages use the same one. A nil Clock
+// means the system clock.
 type Deps struct {
-	Pool     *pgxpool.Pool
-	Pay      Payer
-	Balances Balances
-	Clock    clock.Clock
-	Tasks    Tasks
+	Pool   *pgxpool.Pool
+	Pay    Payer
+	Reader *budget.Reader
+	Clock  clock.Clock
+	Tasks  Tasks
 }
 
 // NewHandler returns the /mcp handler. Every request must carry a valid agent key, and no session is kept, so a

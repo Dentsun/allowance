@@ -33,3 +33,7 @@ func TestScenario_B17_DisconnectReturnsTheAllocation(t *testing.T) { runIssuerSc
 func TestScenario_B20_CardCheckoutWithoutIssuer(t *testing.T) { runIssuerScenario(t, "b20.yaml") }
 
 func TestScenario_B21_RevokedPairThenNewPair(t *testing.T) { runIssuerScenario(t, "b21.yaml") }
+
+func TestScenario_B16_BothBalancesGoodsByCardNFTByWallet(t *testing.T) {
+	runIssuerScenario(t, "b16.yaml")
+}

@@ -7,6 +7,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/Dentsun/allowance/internal/budget"
 	"github.com/Dentsun/allowance/internal/clock"
 	"github.com/Dentsun/allowance/internal/links"
 	"github.com/Dentsun/allowance/internal/owners"
@@ -37,6 +38,8 @@ type Deps struct {
 	MCP http.Handler
 	// Tasks runs the task routes and mounts the runner routes. Nil leaves /runner unrouted.
 	Tasks *tasks.Service
+	// Balances is the shared wallet and card read behind GET /v1/agents/{id}/balances. Nil leaves the route answering 404.
+	Balances *budget.Reader
 	// ActivityPoll is how often an activity stream reads new rows; 0 means once a second (ADR 0041).
 	ActivityPoll time.Duration
 	// Done ends every open activity stream when it closes, so a shutdown does not wait on them. Nil means never.
@@ -63,7 +66,7 @@ func NewRouter(d Deps) http.Handler {
 		d.ActivityPoll = time.Second
 	}
 	srv := &server{pool: d.Pool, tokens: d.Tokens, wallets: d.Wallets, clock: d.Clock, issuers: d.Issuers, issuerSecrets: d.IssuerSecrets, links: d.Links,
-		tasks: d.Tasks, activityPoll: d.ActivityPoll, done: d.Done}
+		tasks: d.Tasks, balances: d.Balances, activityPoll: d.ActivityPoll, done: d.Done}
 	// The runner routes take an agent key, not an owner token, so they sit outside /v1 and its guard, as /mcp does.
 	if d.Tasks != nil {
 		r.Group(func(runner chi.Router) {
