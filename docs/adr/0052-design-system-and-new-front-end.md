@@ -2,9 +2,9 @@
 status: accepted
 ---
 
-# The design system: shared tokens and bundled fonts, a new stylesheet, server-rendered fragments for the interactions (amends 0020)
+# The design system: shared tokens and bundled fonts, a new stylesheet, server-rendered fragments for the interactions (amends 0020 and 0051)
 
-Picked by Claude under the authority Denton gave when he asked for the Drizzle, Allowance and Shop3 design handoff to be applied to the three repositories, 2026-12-06. Amends [ADR 0020](0020-api-cli-and-plain-pages.md) (the page policy gains `font-src 'self'`) and builds on [ADR 0051](0051-agent-page-balances-route-cookie-stream-and-form-cap.md) (the agent page keeps its routes and its one script). First numbered 0040 on a branch cut before the sprint-3 decisions took 0040 to 0051.
+Picked by Claude under the authority Denton gave when he asked for the Drizzle, Allowance and Shop3 design handoff to be applied to the three repositories, 2026-12-06. Amends [ADR 0020](0020-api-cli-and-plain-pages.md) (the page policy gains `font-src 'self'`) and [ADR 0051](0051-agent-page-balances-route-cookie-stream-and-form-cap.md) (the agent page keeps its routes and its one script, and gains a sixth capped POST route, Close agent). First numbered 0040 on a branch cut before the sprint-3 decisions took 0040 to 0051.
 
 ## Context
 
@@ -15,6 +15,7 @@ One design system now covers Drizzle and Pour, Allowance and Shop3. It ships as 
 - **Replace the stylesheet.** `tokens.css` and `fonts/` are copied unchanged from the handoff into `internal/web/static`, `<html data-theme="allowance">` is set in the layout, and `style.css` is rewritten as one small set of classes on the tokens (rail, panel with a header band and icon chip, rows, wells, list table, buttons, inputs). The policy gains only `font-src 'self'`; no `style=` attribute appears in a template, so a bar's width is an SVG `width` attribute, not an inline style.
 - **Interactions stay server-rendered.** Every action is a plain form post or an htmx-boosted link answered by a full templ page, as before. The two pieces of behaviour that need the browser are static files under `script-src 'self'`: `copy.js` (Copy, with a selection fallback) and the live log's `activity.js` (ADR 0051). The shown-once key's "I saved the agent key" box is a `required` checkbox in the form that continues, so it gates Continue without script; Close agent asks again through a `<details>` confirm. Motion is CSS only and off under `prefers-reduced-motion`.
 - **The rules that are easy to get wrong** are encoded once: status is plain text and only exceptions carry colour (Frozen and money in flight in `warning`, Declined in `negative`, Closed in quiet grey); money out and holds are `negative` with a true minus (U+2212), and a declined purchase moved nothing, so it has no minus; the agent page shows one headline (left to spend today) with the one line it comes from; figures use tabular numerals; no blur (glass is Drizzle only).
+- **Close agent on the agent page.** The screen's Close agent is `POST /agents/{id}/close`, which sends `DELETE /v1/agents/{id}` with the form's own `Idempotency-Key`. Like the other five POST routes of ADR 0051 it is capped at 64 KiB, refuses a cross-site origin and another owner's agent, and is tested submitted twice and twenty times at once. It asks again through a `<details>` confirm, and a closed agent's page offers no forms.
 - **One read-side field.** `GET /v1/agents/{id}/balances` gains `spent_today`, read from the same daily counter `get_budget` shows, so "left to spend today" is never summed from a capped purchase list. The other missing figures are left out of the pages, never faked, and tracked as issues #68, #69 and #70.
 
 ## Considered Options
