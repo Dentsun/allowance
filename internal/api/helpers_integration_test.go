@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Dentsun/allowance/internal/api"
+	"github.com/Dentsun/allowance/internal/budget"
 	"github.com/Dentsun/allowance/internal/clock"
 	"github.com/Dentsun/allowance/internal/dbtest"
 	"github.com/Dentsun/allowance/internal/issuer"
@@ -42,6 +43,35 @@ type env struct {
 	links *links.Service
 	// tasks is the service the router runs tasks with, on the fake clock and the default limits.
 	tasks *tasks.Service
+	// wallet is the balance every agent wallet reads as; reader is the shared read the balances route uses.
+	wallet *fakeWallet
+	reader *budget.Reader
+}
+
+// fakeWallet is the chain as the balances route sees it: a fixed balance, an error, or a read that hangs until its
+// context ends.
+type fakeWallet struct {
+	mu     sync.Mutex
+	micros int64
+	err    error
+	hang   bool
+}
+
+func (f *fakeWallet) Balance(ctx context.Context, _ string) (int64, error) {
+	f.mu.Lock()
+	micros, err, hang := f.micros, f.err, f.hang
+	f.mu.Unlock()
+	if hang {
+		<-ctx.Done()
+		return 0, ctx.Err()
+	}
+	return micros, err
+}
+
+func (f *fakeWallet) set(fn func(*fakeWallet)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	fn(f)
 }
 
 // spyIssuer counts the calls the gateway makes to the issuer. loseOnboardReply makes the next Onboard reach the issuer
@@ -187,13 +217,15 @@ func newEnvWith(t *testing.T, pool *pgxpool.Pool, agentIssuer bool) *env {
 	}
 	l := links.New(pool, clk, offered, issuerSecrets, cards)
 	ts := tasks.New(clk, tasks.Limits{Steps: 30, Duration: 300 * time.Second, CostMicro: 500_000})
+	chain := &fakeWallet{micros: 12_500_000}
+	reader := budget.NewReader(pool, chain, l)
 	h := api.NewRouter(api.Deps{
 		Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: api.DeriveFingerprintKey(testKey),
 		Replies: replies, Wallets: wallets, Clock: clk,
 		Issuers:       map[string]api.IssuerTarget{issuer.Drizzle: {Verifier: v, BaseURL: "http://drizzle.test"}},
-		IssuerSecrets: issuerSecrets, Links: l, Tasks: ts, ActivityPoll: 20 * time.Millisecond,
+		IssuerSecrets: issuerSecrets, Links: l, Tasks: ts, Balances: reader, ActivityPoll: 20 * time.Millisecond,
 	})
-	return &env{t: t, pool: pool, h: h, clk: clk, issuer: f, verifier: v, spy: spy, links: l, tasks: ts}
+	return &env{t: t, pool: pool, h: h, clk: clk, issuer: f, verifier: v, spy: spy, links: l, tasks: ts, wallet: chain, reader: reader}
 }
 
 // call sends one request; token and key are left off when empty.

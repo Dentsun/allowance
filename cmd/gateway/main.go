@@ -117,14 +117,15 @@ func run() error {
 	pay := purchases.NewService(pool, clock.System{}, budget.NewService(pool, clock.System{}, chain), chain, signedPayments,
 		purchases.Settings{ChainID: cfg.ChainID, Token: cfg.TokenAddress, HTTPHosts: cfg.SellerHTTPHosts, PaymentProviders: cfg.PaymentProviders, Cards: agentLinks})
 
+	balances := budget.NewReader(pool, chain, agentLinks)
 	taskSvc := tasks.New(clock.System{}, tasks.Limits{Steps: cfg.TaskMaxSteps, Duration: cfg.TaskMaxDuration, CostMicro: cfg.TaskMaxCostMicro})
 
 	// Before the router, so the activity streams end on shutdown instead of holding srv.Shutdown to its deadline.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	router := api.NewRouter(api.Deps{Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: api.DeriveFingerprintKey(cfg.JWTKey), Replies: replies, Wallets: wallets,
-		Issuers: issuers, IssuerSecrets: issuerSecrets, Links: agentLinks, Tasks: taskSvc, Done: ctx.Done(),
-		MCP: mcp.NewHandler(mcp.Deps{Pool: pool, Pay: pay, Reader: budget.NewReader(pool, chain, agentLinks), Tasks: taskSvc})})
+		Issuers: issuers, IssuerSecrets: issuerSecrets, Links: agentLinks, Tasks: taskSvc, Balances: balances, Done: ctx.Done(),
+		MCP: mcp.NewHandler(mcp.Deps{Pool: pool, Pay: pay, Reader: balances, Tasks: taskSvc})})
 	srv := &http.Server{
 		Addr:              net.JoinHostPort(cfg.HTTPHost, strconv.Itoa(cfg.HTTPPort)),
 		Handler:           web.New(web.Deps{API: router, Tokens: tokens}),

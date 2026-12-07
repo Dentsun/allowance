@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/Dentsun/allowance/internal/budget"
 	"github.com/Dentsun/allowance/internal/clock"
 	"github.com/Dentsun/allowance/internal/db"
 	"github.com/Dentsun/allowance/internal/links"
@@ -33,6 +34,7 @@ type server struct {
 	issuerSecrets wallet.Keystore
 	links         *links.Service
 	tasks         *tasks.Service
+	balances      *budget.Reader
 	// activityPoll is how often an activity stream polls; done closes on shutdown.
 	activityPoll time.Duration
 	done         <-chan struct{}

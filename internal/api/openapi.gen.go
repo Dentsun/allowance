@@ -389,6 +389,27 @@ type AgentWithKey struct {
 // AgentWithKeyStatus defines model for AgentWithKey.Status.
 type AgentWithKeyStatus string
 
+// Balances defines model for Balances.
+type Balances struct {
+	// Card Connected is false and everything else is left out for an agent with no card.
+	Card   CardBalance   `json:"card"`
+	Wallet WalletBalance `json:"wallet"`
+}
+
+// CardBalance Connected is false and everything else is left out for an agent with no card.
+type CardBalance struct {
+	// Available USD. Only when the status is active.
+	Available *string `json:"available,omitempty"`
+	Connected bool    `json:"connected"`
+	Currency  *string `json:"currency,omitempty"`
+
+	// Held USD held by the issuer for payments in flight. Only when the status is active.
+	Held *string `json:"held,omitempty"`
+
+	// Status The card link status (active, closing, closed), or unavailable when the issuer did not answer in time.
+	Status *string `json:"status,omitempty"`
+}
+
 // Credentials defines model for Credentials.
 type Credentials struct {
 	Email    string `json:"email"`
@@ -399,7 +420,7 @@ type Credentials struct {
 type Error struct {
 	Message string `json:"message"`
 
-	// Reason One of invalid_request, unauthorized, invalid_credentials, not_found, method_not_allowed, email_taken, agent_closed, idempotency_conflict, request_too_large, connection_rejected, missing_scope, account_not_single, connection_in_use, issuer_unavailable, no_connection, already_connected, not_connected, issuer_conflict, insufficient_funds, task_open, task_not_open, internal_error.
+	// Reason One of invalid_request, unauthorized, invalid_credentials, not_found, method_not_allowed, email_taken, agent_closed, idempotency_conflict, request_too_large, connection_rejected, missing_scope, account_not_single, connection_in_use, issuer_unavailable, no_connection, already_connected, not_connected, issuer_conflict, insufficient_funds, task_open, task_not_open, balance_unavailable, internal_error.
 	Reason string `json:"reason"`
 }
 
@@ -588,6 +609,18 @@ type TaskCreate struct {
 
 // TaskCreateBrain A label for who drives the task. Defaults to llm.
 type TaskCreateBrain string
+
+// WalletBalance defines model for WalletBalance.
+type WalletBalance struct {
+	Address string `json:"address"`
+
+	// Available What the wallet can still pay, USDC, a decimal string with at least 2 decimals.
+	Available string `json:"available"`
+	Currency  string `json:"currency"`
+
+	// Reserved What open reservations and pending withdrawals have already promised.
+	Reserved string `json:"reserved"`
+}
 
 // Id defines model for Id.
 type Id = openapi_types.UUID
@@ -807,6 +840,9 @@ type ServerInterface interface {
 	// StreamActivity Watch one agent's activity live
 	// (GET /v1/agents/{id}/activity/stream)
 	StreamActivity(w http.ResponseWriter, r *http.Request, id Id, params StreamActivityParams)
+	// GetAgentBalances Read one agent's wallet and card balances
+	// (GET /v1/agents/{id}/balances)
+	GetAgentBalances(w http.ResponseWriter, r *http.Request, id Id)
 	// DisconnectAgentIssuer Disconnect the agent from the issuer
 	// (DELETE /v1/agents/{id}/issuer)
 	DisconnectAgentIssuer(w http.ResponseWriter, r *http.Request, id Id, params DisconnectAgentIssuerParams)
@@ -911,6 +947,12 @@ func (_ Unimplemented) ListActivity(w http.ResponseWriter, r *http.Request, id I
 // StreamActivity Watch one agent's activity live
 // (GET /v1/agents/{id}/activity/stream)
 func (_ Unimplemented) StreamActivity(w http.ResponseWriter, r *http.Request, id Id, params StreamActivityParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetAgentBalances Read one agent's wallet and card balances
+// (GET /v1/agents/{id}/balances)
+func (_ Unimplemented) GetAgentBalances(w http.ResponseWriter, r *http.Request, id Id) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -1332,6 +1374,32 @@ func (siw *ServerInterfaceWrapper) StreamActivity(w http.ResponseWriter, r *http
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.StreamActivity(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetAgentBalances operation middleware
+func (siw *ServerInterfaceWrapper) GetAgentBalances(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id Id
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetAgentBalances(w, r, id)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -2378,6 +2446,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/v1/agents/{id}/issuer/card", wrapper.ReplaceAgentIssuerCard)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/v1/agents/{id}/balances", wrapper.GetAgentBalances)
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/v1/agents/{id}/purchases", wrapper.ListAgentPurchases)

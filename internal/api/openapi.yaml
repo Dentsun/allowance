@@ -395,6 +395,32 @@ paths:
           $ref: '#/components/responses/IssuerRefused'
         '502':
           $ref: '#/components/responses/IssuerUnavailable'
+  /v1/agents/{id}/balances:
+    get:
+      operationId: getAgentBalances
+      summary: Read one agent's wallet and card balances
+      description: >
+        The same read get_budget gives the agent, bounded at 5 seconds per source. A card that cannot be read shows the
+        status "unavailable" and no amounts, and the wallet part still answers. A wallet that cannot be read is a 503.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: The balances.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Balances'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          description: The wallet balance could not be read from the chain in time (reason balance_unavailable). Repeat the request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /v1/agents/{id}/purchases:
     get:
       operationId: listAgentPurchases
@@ -989,6 +1015,46 @@ components:
         amount:
           type: string
           description: USD, a decimal string in whole cents, above zero.
+    Balances:
+      type: object
+      required: [wallet, card]
+      properties:
+        wallet:
+          $ref: '#/components/schemas/WalletBalance'
+        card:
+          $ref: '#/components/schemas/CardBalance'
+    WalletBalance:
+      type: object
+      required: [address, available, reserved, currency]
+      properties:
+        address:
+          type: string
+        available:
+          type: string
+          description: What the wallet can still pay, USDC, a decimal string with at least 2 decimals.
+        reserved:
+          type: string
+          description: What open reservations and pending withdrawals have already promised.
+        currency:
+          type: string
+    CardBalance:
+      type: object
+      required: [connected]
+      description: Connected is false and everything else is left out for an agent with no card.
+      properties:
+        connected:
+          type: boolean
+        status:
+          type: string
+          description: The card link status (active, closing, closed), or unavailable when the issuer did not answer in time.
+        available:
+          type: string
+          description: USD. Only when the status is active.
+        held:
+          type: string
+          description: USD held by the issuer for payments in flight. Only when the status is active.
+        currency:
+          type: string
     AgentIssuer:
       type: object
       required: [issuer, status, card, synced, onboarded_at]
@@ -1174,7 +1240,7 @@ components:
           description: >
             One of invalid_request, unauthorized, invalid_credentials, not_found, method_not_allowed,
             email_taken, agent_closed, idempotency_conflict, request_too_large, connection_rejected, missing_scope,
-            account_not_single, connection_in_use, issuer_unavailable, no_connection, already_connected, not_connected, issuer_conflict, insufficient_funds, task_open, task_not_open, internal_error.
+            account_not_single, connection_in_use, issuer_unavailable, no_connection, already_connected, not_connected, issuer_conflict, insufficient_funds, task_open, task_not_open, balance_unavailable, internal_error.
         message:
           type: string
   responses:
