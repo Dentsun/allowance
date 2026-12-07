@@ -182,7 +182,7 @@ templ agentsView(p agentsPage) {
 											<span class="title-line">
 												<a class="name" href={ templ.URL(agentURL(a, "")) } hx-boost="false">{ a.Name }</a>
 												if w := statusWord(a.Status); w != "" {
-													<span class="status-warning">{ w }</span>
+													<span class={ templ.KV("status-warning", a.Status == api.AgentStatusFrozen), templ.KV("label", a.Status != api.AgentStatusFrozen) }>{ w }</span>
 												}
 											</span>
 											<span class="code">{ a.KeyPrefix }…</span>

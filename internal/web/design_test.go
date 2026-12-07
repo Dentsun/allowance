@@ -106,12 +106,13 @@ func agentFixture(name string, status api.AgentStatus) api.Agent {
 }
 
 func TestDesign_AgentsList(t *testing.T) {
-	body := renderString(t, agentsView(agentsPage{Idem: "k", Agents: []api.Agent{agentFixture("Shopping agent", api.AgentStatusActive), agentFixture("NFT collector", api.AgentStatusFrozen)}}))
+	body := renderString(t, agentsView(agentsPage{Idem: "k", Agents: []api.Agent{agentFixture("Shopping agent", api.AgentStatusActive), agentFixture("NFT collector", api.AgentStatusFrozen), agentFixture("Old agent", api.AgentStatusClosed)}}))
 	checkFrame(t, "agents", body)
 	for _, want := range []string{
 		`<a class="btn primary" href="#create">Create agent</a>`,
 		`class="panel-head"><h2><span class="chip"><svg`,
 		`<span class="status-warning">Frozen</span>`, // the exception is named, in words
+		`<span class="label">Closed</span>`,          // a settled state is quiet grey
 		`<tr class="quiet">`,                         // and drawn quieter
 		`hx-boost="false">Shopping agent</a>`,        // the agent page runs its own script, so it is a full load
 		`0x5FbD…0aa3`, `alw_7Hk2…`, `$40.00`, `$50.00`, `Only shop3.local`,
