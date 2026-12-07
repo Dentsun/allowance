@@ -167,12 +167,15 @@ type WalletKey struct {
 }
 
 type Withdrawal struct {
-	ID          uuid.UUID
-	AgentID     uuid.UUID
-	ToAddress   string
-	AmountMicro int64
-	Nonce       []byte
-	TxHash      string
-	Status      string
-	CreatedAt   time.Time
+	ID             uuid.UUID
+	AgentID        uuid.UUID
+	ToAddress      string
+	AmountMicro    int64
+	Nonce          []byte
+	TxHash         string
+	Status         string
+	CreatedAt      time.Time
+	IdempotencyKey string
+	ValidBefore    time.Time
+	UpdatedAt      time.Time
 }

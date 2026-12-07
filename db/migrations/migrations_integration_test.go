@@ -152,8 +152,14 @@ func TestSchema_Integration_SafetyConstraints(t *testing.T) {
 		// ADR 0040: one open task per agent.
 		{"second open task for one agent", `insert into tasks (agent_id, prompt, brain) values ($1, 'p', 'llm')`, []any{agentID}, ""},
 		{"unknown brain", `insert into tasks (agent_id, prompt, brain, status) values ($1, 'p', 'gpt', 'done')`, []any{agentID}, "23514"},
+		{"withdrawal with an unknown status", `insert into withdrawals (agent_id, to_address, amount_micro, nonce, status, idempotency_key, valid_before)
+			values ($1, '0x02', 1, $2, 'lost', 'w0', now())`, []any{agentID, make([]byte, 32)}, "23514"},
+		{"withdrawal with a 31-byte nonce", `insert into withdrawals (agent_id, to_address, amount_micro, nonce, idempotency_key, valid_before)
+			values ($1, '0x02', 1, $2, 'w1', now())`, []any{agentID, make([]byte, 31)}, "23514"},
+		{"second withdrawal with one idempotency key", `insert into withdrawals (agent_id, to_address, amount_micro, nonce, idempotency_key, valid_before)
+			values ($1, '0x02', 1, $2, 'w2', now())`, []any{agentID, make([]byte, 32)}, ""},
 	}
-	// The first reservation must succeed; the second is the 23505 case.
+	// A case with no code must succeed once; its second insert is the 23505 case.
 	for _, c := range checks {
 		_, err := pool.Exec(ctx, c.sql, c.args...)
 		if c.code == "" {

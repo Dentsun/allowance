@@ -126,7 +126,7 @@ func Run(ctx context.Context, c Config) error {
 			return err
 		}
 		_, _ = fmt.Fprintf(c.Out, "turn %d: %d input and %d output tokens, cost %s, total %s\n", turn, usage.InputTokens, usage.OutputTokens, money.Format(cost), money.Format(spent))
-		if status != api.Running {
+		if status != api.TaskStatusRunning {
 			return fmt.Errorf("%w: it is %s", ErrTaskEnded, status)
 		}
 		history = append(history, Message{Role: RoleAssistant, Text: reply.Text, Calls: reply.Calls, Raw: reply.Raw})

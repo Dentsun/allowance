@@ -18,13 +18,16 @@ import (
 
 	"github.com/Dentsun/allowance/internal/api"
 	"github.com/Dentsun/allowance/internal/budget"
+	"github.com/Dentsun/allowance/internal/chaintest"
 	"github.com/Dentsun/allowance/internal/clock"
+	"github.com/Dentsun/allowance/internal/db"
 	"github.com/Dentsun/allowance/internal/dbtest"
 	"github.com/Dentsun/allowance/internal/issuer"
 	"github.com/Dentsun/allowance/internal/issuer/fake"
 	"github.com/Dentsun/allowance/internal/links"
 	"github.com/Dentsun/allowance/internal/owners"
 	"github.com/Dentsun/allowance/internal/tasks"
+	"github.com/Dentsun/allowance/internal/purchases"
 	"github.com/Dentsun/allowance/internal/wallet"
 )
 
@@ -186,14 +189,19 @@ func newEnv(t *testing.T) *env { return newEnvOn(t, dbtest.New(t)) }
 // idempotency transaction then deadlocks and the test fails instead of passing by luck.
 func newLimitedEnv(t *testing.T) *env { return newEnvOn(t, dbtest.NewLimited(t, 2)) }
 
-func newEnvOn(t *testing.T, pool *pgxpool.Pool) *env { return newEnvWith(t, pool, true) }
+func newEnvOn(t *testing.T, pool *pgxpool.Pool) *env { return newEnvWith(t, pool, true, nil, nil) }
 
 // newEnvWithoutAgentIssuer is an env whose gateway offers no issuer for connecting agents.
-func newEnvWithoutAgentIssuer(t *testing.T) *env { return newEnvWith(t, dbtest.New(t), false) }
+func newEnvWithoutAgentIssuer(t *testing.T) *env {
+	return newEnvWith(t, dbtest.New(t), false, nil, nil)
+}
 
-func newEnvWith(t *testing.T, pool *pgxpool.Pool, agentIssuer bool) *env {
+// newEnvWith builds an env. A nil clk starts a fake clock at t0; a nil withdrawals leaves withdrawals off.
+func newEnvWith(t *testing.T, pool *pgxpool.Pool, agentIssuer bool, clk *clock.Fake, withdrawals *purchases.Service) *env {
 	t.Helper()
-	clk := clock.NewFake(t0)
+	if clk == nil {
+		clk = clock.NewFake(t0)
+	}
 	tokens, err := owners.NewTokens(testKey, clk)
 	if err != nil {
 		t.Fatal(err)
@@ -223,7 +231,7 @@ func newEnvWith(t *testing.T, pool *pgxpool.Pool, agentIssuer bool) *env {
 		Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: api.DeriveFingerprintKey(testKey),
 		Replies: replies, Wallets: wallets, Clock: clk,
 		Issuers:       map[string]api.IssuerTarget{issuer.Drizzle: {Verifier: v, BaseURL: "http://drizzle.test"}},
-		IssuerSecrets: issuerSecrets, Links: l, Tasks: ts, Balances: reader, ActivityPoll: 20 * time.Millisecond,
+		IssuerSecrets: issuerSecrets, Links: l, Tasks: ts, Balances: reader, ActivityPoll: 20 * time.Millisecond, Withdrawals: withdrawals,
 	})
 	return &env{t: t, pool: pool, h: h, clk: clk, issuer: f, verifier: v, spy: spy, links: l, tasks: ts, wallet: chain, reader: reader}
 }
@@ -328,4 +336,38 @@ func newIssuerKeystore(t *testing.T) wallet.Keystore {
 func (e *env) signUpToken(email string) string {
 	_, token := e.signUp(email)
 	return token
+}
+
+// newChainEnv is an env whose withdrawals run on the shared Anvil with the unlocked-account relayer. Its fake clock
+// starts at the real time, synced to the head block, because the token compares validBefore with real block times;
+// the reconciler settles withdrawals once the clock is moved past its 10-second wait.
+func newChainEnv(t *testing.T, pool *pgxpool.Pool) (*env, *chaintest.Chain, *purchases.Reconciler) {
+	t.Helper()
+	anvil := chaintest.New(t)
+	clk := clock.NewFake(time.Now())
+	syncToHead(t, anvil, clk)
+	signer := wallet.NewSoftwareSigner(newWalletKeystore(t), func(ctx context.Context, ref string) ([]byte, error) {
+		return db.New(pool).GetWalletKey(ctx, ref)
+	})
+	chain := wallet.NewChain(anvil.Client, chaintest.ChainID, chaintest.Token, clk, signer)
+	sealer, err := wallet.NewKeystore(testKey, "signed payments")
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := purchases.NewService(pool, clk, budget.NewService(pool, clk, chain), chain, sealer,
+		purchases.Settings{ChainID: chaintest.ChainID, Token: chaintest.Token, Relayer: wallet.NewUnlockedRelayer(anvil.RPC, chaintest.Token)})
+	return newEnvWith(t, pool, true, clk, svc), anvil, purchases.NewReconciler(svc)
+}
+
+// syncToHead moves the clock up to the chain's head time if the chain is ahead: every mint is a block, and Anvil
+// never repeats a block timestamp, so its clock runs ahead of the host's after a burst.
+func syncToHead(t *testing.T, anvil *chaintest.Chain, clk *clock.Fake) {
+	t.Helper()
+	head, err := anvil.Client.HeaderByNumber(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ahead := time.Unix(int64(head.Time), 0).Sub(clk.Now()); ahead > 0 { //nolint:gosec // a block time fits int64
+		clk.Advance(ahead)
+	}
 }

@@ -21,9 +21,12 @@ select used_micro from limit_usage where agent_id = $1 and usage_date = $2;
 -- name: LowerUsage :exec
 update limit_usage set used_micro = used_micro - sqlc.arg(amount_micro)::bigint where agent_id = $1 and usage_date = $2;
 
+-- Pending and submitted withdrawals hold wallet money as open reservations do (ADR 0045).
 -- name: WalletReservedTotal :one
-select coalesce(sum(amount_micro), 0)::bigint from reservations
-where agent_id = $1 and source = 'wallet' and status = 'reserved';
+select ((select coalesce(sum(amount_micro), 0) from reservations
+         where agent_id = sqlc.arg(agent_id)::uuid and source = 'wallet' and status = 'reserved')
+      + (select coalesce(sum(amount_micro), 0) from withdrawals
+         where agent_id = sqlc.arg(agent_id)::uuid and status in ('pending', 'submitted')))::bigint;
 
 -- name: InsertPurchase :one
 insert into purchases (agent_id, seller_host, rail, source, dedupe_key, amount_micro, currency, status, reason, raw, task_id)

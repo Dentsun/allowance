@@ -29,6 +29,9 @@ const (
 	reasonTaskOpen            = "task_open"
 	reasonTaskNotOpen         = "task_not_open"
 	reasonBalanceUnavailable  = "balance_unavailable"
+	reasonInsufficientWallet  = "insufficient_wallet_funds"
+	reasonWithdrawalsOff      = "withdrawals_off"
+	reasonChainUnavailable    = "chain_unavailable"
 	reasonInternalError       = "internal_error"
 )
 
@@ -55,6 +58,9 @@ var messages = map[string]string{ //nolint:gosec // fixed sentences, not credent
 	reasonTaskOpen:            "This agent already has an open task. Stop it or wait for it to end.",
 	reasonTaskNotOpen:         "This task has ended, or for a cost report, has not been claimed yet.",
 	reasonBalanceUnavailable:  "The wallet balance could not be read in time. Try again.",
+	reasonInsufficientWallet:  "The wallet balance, less open reservations and pending withdrawals, is below this amount.",
+	reasonWithdrawalsOff:      "Withdrawals are not available on this gateway.",
+	reasonChainUnavailable:    "The chain could not be read. Try again.",
 	reasonInternalError:       "Something went wrong on the server.",
 }
 

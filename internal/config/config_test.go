@@ -2,11 +2,15 @@ package config_test
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ethereum/go-ethereum/crypto"
 
 	"github.com/Dentsun/allowance/internal/config"
 )
@@ -35,6 +39,7 @@ func setEnv(t *testing.T, databaseURL, httpPort string) {
 	t.Setenv("ALLOWANCE_TASK_MAX_STEPS", "")
 	t.Setenv("ALLOWANCE_TASK_MAX_SECONDS", "")
 	t.Setenv("ALLOWANCE_TASK_MAX_COST", "")
+	t.Setenv("ALLOWANCE_RELAYER_KEY", "")
 	t.Setenv("ALLOWANCE_DATABASE_URL", databaseURL)
 	t.Setenv("ALLOWANCE_HTTP_PORT", httpPort)
 	t.Setenv("ALLOWANCE_JWT_KEY", jwtKey)
@@ -481,5 +486,79 @@ func TestLoad_PaymentProviders(t *testing.T) {
 	t.Setenv("ALLOWANCE_PAYMENT_PROVIDERS", "mock=http://shop:8082/mock-acquirer")
 	if cfg, err = config.Load(); err != nil || cfg.PaymentProviders["mock"] != "http://shop:8082/mock-acquirer" {
 		t.Fatalf("local http: %v, %v", cfg.PaymentProviders, err)
+	}
+}
+
+// relayerKeyHex makes a fresh key in the test, so no key is ever in the repo.
+func relayerKeyHex(t *testing.T) (*ecdsa.PrivateKey, string) {
+	t.Helper()
+	k, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k, hex.EncodeToString(crypto.FromECDSA(k))
+}
+
+func TestLoad_RelayerKey(t *testing.T) {
+	key, raw := relayerKeyHex(t)
+	const wantErr = "config: ALLOWANCE_RELAYER_KEY must be 32 bytes of hex"
+	cases := []struct {
+		name, value string
+		want        *ecdsa.PrivateKey
+		err         bool
+	}{
+		{"unset", "", nil, false},
+		{"valid", raw, key, false},
+		{"with 0x", "0x" + raw, key, false},
+		{"bad length", raw[:62], nil, true},
+		{"non-hex", "zz" + raw[2:], nil, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			setEnv(t, "", "")
+			t.Setenv("ALLOWANCE_RELAYER_KEY", c.value)
+			cfg, err := config.Load()
+			switch {
+			case c.err:
+				if err == nil || err.Error() != wantErr {
+					t.Fatalf("error %v, want %q", err, wantErr)
+				}
+			case err != nil:
+				t.Fatal(err)
+			case c.want == nil && cfg.RelayerKey != nil:
+				t.Fatal("a key was set from an empty variable")
+			case c.want != nil && (cfg.RelayerKey == nil || !cfg.RelayerKey.Equal(c.want)):
+				t.Fatal("the key read is not the key given")
+			}
+		})
+	}
+}
+
+func TestConfig_RelayerKeyNeverPrinted(t *testing.T) {
+	_, raw := relayerKeyHex(t)
+	setEnv(t, "", "")
+	t.Setenv("ALLOWANCE_RELAYER_KEY", raw)
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	outputs := map[string]string{}
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s"} {
+		outputs[verb] = fmt.Sprintf(verb, cfg)
+		outputs[verb+" pointer"] = fmt.Sprintf(verb, &cfg)
+	}
+	var buf bytes.Buffer
+	slog.New(slog.NewJSONHandler(&buf, nil)).Info("loaded", "config", cfg)
+	outputs["slog"] = buf.String()
+	d := cfg.RelayerKey.D.Text(16)
+	for name, out := range outputs {
+		if strings.Contains(strings.ToLower(out), raw) || strings.Contains(strings.ToLower(out), d) {
+			t.Errorf("%s leaks the relayer key", name)
+		}
+	}
+
+	t.Setenv("ALLOWANCE_RELAYER_KEY", raw[:60]+"zzzz")
+	if _, err := config.Load(); err == nil || strings.Contains(err.Error(), raw[:60]) {
+		t.Fatalf("a bad key's error repeats it: %v", err)
 	}
 }

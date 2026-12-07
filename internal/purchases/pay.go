@@ -50,6 +50,7 @@ const (
 type Chain interface {
 	Domain(ctx context.Context) (wallet.Domain, error)
 	SignX402(ctx context.Context, ref, from string, req x402.Requirements, id uuid.UUID) (x402.ExactEVMPayload, error)
+	SignAuthorization(ctx context.Context, ref string, a wallet.Authorization) ([]byte, error)
 	AuthorizationUsed(ctx context.Context, from string, nonce [32]byte) (bool, error)
 	Invalidate(address string)
 }
@@ -64,6 +65,8 @@ type Settings struct {
 	PaymentProviders map[string]string
 	// Cards opens an agent's card number. Nil means no card is offered, and every checkout has no funding source.
 	Cards CardOpener
+	// Relayer sends withdrawals and pays their gas. Nil means withdrawals are off.
+	Relayer wallet.Relayer
 }
 
 // CardOpener opens the card number sealed on an agent's issuer link; *links.Service is the real one.
@@ -83,6 +86,7 @@ type Service struct {
 	httpHosts []string
 	providers map[string]string
 	cards     CardOpener
+	relayer   wallet.Relayer
 	client    *http.Client
 
 	// PollEvery is how often a waiting call looks again: for the chain to answer, or for another call's purchase.
@@ -96,7 +100,7 @@ func NewService(pool *pgxpool.Pool, clk clock.Clock, b *budget.Service, chain Ch
 	return &Service{
 		pool: pool, clock: clk, budget: b, chain: chain, sealer: sealer,
 		network: x402.Network(cfg.ChainID), asset: cfg.Token.Hex(), httpHosts: cfg.HTTPHosts, client: newSellerClient(),
-		providers: cfg.PaymentProviders, cards: cfg.Cards,
+		providers: cfg.PaymentProviders, cards: cfg.Cards, relayer: cfg.Relayer,
 		PollEvery: defaultPollEvery, AwaitFor: defaultAwaitFor,
 	}
 }

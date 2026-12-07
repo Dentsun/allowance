@@ -79,7 +79,7 @@ func TestScenario_B8_SameTaskSamePurchases(t *testing.T) {
 
 	email, token, agent := newFundedAgent(t, "b8-llm", sc.Agents[0])
 	task := runLLMTask(t, email, token, agent, sc, "two bought, the third declined")
-	if task.Status != api.Done {
+	if task.Status != api.TaskStatusDone {
 		t.Errorf("LLM task status = %s, want done", task.Status)
 	}
 	if got := purchasesOf(t, token, agent.ID); !slices.Equal(got, scripted) {
@@ -99,7 +99,7 @@ func TestScenario_B8_OutsideClientCallsLoggedToItsTask(t *testing.T) {
 	}
 	task := tasks[0]
 	// Every tool call but start_task is one step, finish_task included.
-	if task.Brain != api.TaskBrainOutside || task.Status != api.Done || task.Summary == "" || int(task.Steps) != len(sc.Steps)+1 {
+	if task.Brain != api.TaskBrainOutside || task.Status != api.TaskStatusDone || task.Summary == "" || int(task.Steps) != len(sc.Steps)+1 {
 		t.Errorf("task = brain %s, status %s, steps %d, summary %q; want an outside task, done, %d steps and a summary", task.Brain, task.Status, task.Steps, task.Summary, len(sc.Steps)+1)
 	}
 

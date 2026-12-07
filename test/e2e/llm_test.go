@@ -16,7 +16,7 @@ func TestLLM_FakeModel_CompletesB4Task(t *testing.T) {
 	email, token, agent := newFundedAgent(t, "llm", sc.Agents[0])
 
 	task := runLLMTask(t, email, token, agent, sc, "three bought, the fourth declined")
-	if task.Status != api.Done || task.Cost == "0.00" || task.Summary == "" || int(task.Steps) != len(sc.Steps)+1 {
+	if task.Status != api.TaskStatusDone || task.Cost == "0.00" || task.Summary == "" || int(task.Steps) != len(sc.Steps)+1 {
 		t.Errorf("task = status %s, cost %s, steps %d, summary %q; want done, a cost above zero, %d steps and a summary", task.Status, task.Cost, task.Steps, task.Summary, len(sc.Steps)+1)
 	}
 	purchases := purchasesOf(t, token, agent.ID)

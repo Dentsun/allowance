@@ -1,5 +1,5 @@
 // Package ownerclient is a small client for the owner REST API, used by the CLI and the scripted runner. Every
-// mutating call carries a fresh Idempotency-Key.
+// mutating call carries an Idempotency-Key: a fresh one, or for a withdrawal the one the caller gives.
 package ownerclient
 
 import (
@@ -45,6 +45,15 @@ func New(base string) *Client {
 }
 
 func (c *Client) do(ctx context.Context, method, path string, in, out any) error {
+	key := ""
+	if method != http.MethodGet {
+		key = uuid.NewString()
+	}
+	return c.doKey(ctx, method, path, key, in, out)
+}
+
+// doKey sends one request with key as its Idempotency-Key; an empty key sends none.
+func (c *Client) doKey(ctx context.Context, method, path, key string, in, out any) error {
 	var body io.Reader
 	if in != nil {
 		b, err := json.Marshal(in)
@@ -63,8 +72,8 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}
-	if method != http.MethodGet {
-		req.Header.Set("Idempotency-Key", uuid.NewString())
+	if key != "" {
+		req.Header.Set("Idempotency-Key", key)
 	}
 	resp, err := c.http.Do(req) //nolint:gosec // the gateway URL is the operator's own setting
 	if err != nil {
@@ -164,4 +173,16 @@ func (c *Client) DisconnectAgentIssuer(ctx context.Context, id uuid.UUID) (api.A
 func (c *Client) ReplaceAgentIssuerCard(ctx context.Context, id uuid.UUID) (api.AgentIssuer, error) {
 	var out api.AgentIssuer
 	return out, c.do(ctx, http.MethodPost, "/v1/agents/"+id.String()+"/issuer/card", nil, &out)
+}
+
+// Withdraw asks for a withdrawal from the agent's wallet under key, so repeating it with the same key withdraws once.
+func (c *Client) Withdraw(ctx context.Context, agentID uuid.UUID, key string, in api.WithdrawalCreate) (api.Withdrawal, error) {
+	var out api.Withdrawal
+	return out, c.doKey(ctx, http.MethodPost, "/v1/agents/"+agentID.String()+"/wallet/withdrawals", key, in, &out)
+}
+
+// ListWithdrawals returns the agent's withdrawals, newest first, with their current status.
+func (c *Client) ListWithdrawals(ctx context.Context, agentID uuid.UUID) ([]api.Withdrawal, error) {
+	var out []api.Withdrawal
+	return out, c.do(ctx, http.MethodGet, "/v1/agents/"+agentID.String()+"/wallet/withdrawals", nil, &out)
 }

@@ -301,10 +301,13 @@ func (q *Queries) SellerAllowed(ctx context.Context, arg SellerAllowedParams) (b
 }
 
 const walletReservedTotal = `-- name: WalletReservedTotal :one
-select coalesce(sum(amount_micro), 0)::bigint from reservations
-where agent_id = $1 and source = 'wallet' and status = 'reserved'
+select ((select coalesce(sum(amount_micro), 0) from reservations
+         where agent_id = $1::uuid and source = 'wallet' and status = 'reserved')
+      + (select coalesce(sum(amount_micro), 0) from withdrawals
+         where agent_id = $1::uuid and status in ('pending', 'submitted')))::bigint
 `
 
+// Pending and submitted withdrawals hold wallet money as open reservations do (ADR 0045).
 func (q *Queries) WalletReservedTotal(ctx context.Context, agentID uuid.UUID) (int64, error) {
 	row := q.db.QueryRow(ctx, walletReservedTotal, agentID)
 	var column_1 int64
