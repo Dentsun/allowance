@@ -36,6 +36,8 @@ type Runner struct {
 	OwnerPassword string
 	// RPCURL and Token say where agent wallets are funded (see devchain).
 	RPCURL, Token string
+	// Hosted is ALLOWANCE_HOSTED: the gateway is a public demo with no operator money, so a scenario may not mint (ADR 0053).
+	Hosted bool
 	// Faults runs `fault` steps; it may be nil for a scenario that has none.
 	Faults Faults
 	// Shop is Shop3 as this process reaches it, such as http://127.0.0.1:8082, for the sessions pay_checkout steps name.
@@ -99,6 +101,13 @@ func newTraceID() string {
 // Run provisions the scenario's agents and runs its steps in order. It stops at the first step that does not
 // match and always resumes any service it paused.
 func (r Runner) Run(ctx context.Context, sc *Scenario) (err error) {
+	if r.Hosted {
+		for _, a := range sc.Agents {
+			if a.Fund != "" {
+				return fmt.Errorf("%s: agent %s has a fund line, and the runner mints nothing when ALLOWANCE_HOSTED is set: a hosted agent is funded by the faucet", sc.Name, a.ID)
+			}
+		}
+	}
 	x := &run{Runner: r, sc: sc, owner: ownerclient.New(r.Gateway), agents: map[string]uuid.UUID{},
 		sessions: map[string]*sdk.ClientSession{}, paused: map[string]bool{}, shop: map[string]string{},
 		allocated: map[string]int64{}, traces: map[string]string{}, orders: map[string]string{}}

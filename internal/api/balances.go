@@ -2,11 +2,10 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/Dentsun/allowance/internal/budget"
 	"github.com/Dentsun/allowance/internal/db"
@@ -39,28 +38,50 @@ func (s *server) GetAgentBalances(w http.ResponseWriter, r *http.Request, id Id)
 		writeInternal(w, r, "read balances", err)
 		return
 	}
-	now := s.clock.Now().UTC()
-	spent, err := s.q(r).GetUsage(r.Context(), db.GetUsageParams{AgentID: agent.ID, UsageDate: time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)})
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		writeInternal(w, r, "read today's usage", err)
+	day := usageDay(s.clock.Now())
+	// One statement returns the counter and the split, so spent_today and the two rails come from one snapshot.
+	rows, err := s.q(r).ListTodayForOwner(r.Context(), db.ListTodayForOwnerParams{OwnerID: owner, AgentID: &agent.ID, Day: day})
+	if err == nil && len(rows) != 1 {
+		err = fmt.Errorf("today: %d rows", len(rows))
+	}
+	if err != nil {
+		writeInternal(w, r, "read today's split", err)
 		return
 	}
-	out := Balances{
-		Wallet:     WalletBalance{Address: agent.WalletAddress, Available: money.Format(b.Wallet.Available()), Reserved: money.Format(b.Wallet.Reserved), Currency: "USDC"},
-		Card:       CardBalance{Connected: b.Card.Connected},
-		SpentToday: money.Format(spent),
-	}
+	writeJSON(w, http.StatusOK, Balances{Wallet: walletBalanceOf(agent, b), Card: cardBalanceOf(b), SpentToday: money.Format(rows[0].UsedMicro), Today: todayOf(rows[0])})
+}
+
+// usageDay is the UTC day the daily counter and the Today read count on.
+func usageDay(now time.Time) time.Time {
+	now = now.UTC()
+	return time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+}
+
+func todayOf(row db.ListTodayForOwnerRow) Today {
+	return Today{CardMicro: row.CardMicro, WalletMicro: row.WalletMicro, Declined: row.Declined}
+}
+
+func walletBalanceOf(agent db.Agent, b budget.Balances) WalletBalance {
+	return WalletBalance{Address: agent.WalletAddress, Available: money.Format(b.Wallet.Available()), Reserved: money.Format(b.Wallet.Reserved), Currency: "USDC"}
+}
+
+func cardBalanceOf(b budget.Balances) CardBalance {
+	out := CardBalance{Connected: b.Card.Connected}
 	if b.Card.Status != "" {
 		status := b.Card.Status
-		out.Card.Status = &status
+		out.Status = &status
+	}
+	if b.Card.Last4 != "" {
+		last4 := b.Card.Last4
+		out.Last4 = &last4
 	}
 	if b.Card.Connected {
 		usd := "USD"
-		out.Card.Currency = &usd
+		out.Currency = &usd
 	}
 	if b.Card.Status == links.StatusActive {
 		available, held := money.Format(b.Card.Available), money.Format(b.Card.Held)
-		out.Card.Available, out.Card.Held = &available, &held
+		out.Available, out.Held = &available, &held
 	}
-	writeJSON(w, http.StatusOK, out)
+	return out
 }

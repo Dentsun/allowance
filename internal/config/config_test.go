@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -41,6 +43,16 @@ func setEnv(t *testing.T, databaseURL, httpPort string) {
 	t.Setenv("ALLOWANCE_TASK_MAX_SECONDS", "")
 	t.Setenv("ALLOWANCE_TASK_MAX_COST", "")
 	t.Setenv("ALLOWANCE_RELAYER_KEY", "")
+	t.Setenv("ALLOWANCE_HOSTED", "")
+	t.Setenv("ALLOWANCE_PUBLIC_URL", "")
+	t.Setenv("ALLOWANCE_MODEL_API_KEY", "")
+	t.Setenv("ALLOWANCE_TRUSTED_PROXIES", "")
+	t.Setenv("ALLOWANCE_SIGNUP_PER_HOUR", "")
+	t.Setenv("ALLOWANCE_AGENT_RPS", "")
+	t.Setenv("ALLOWANCE_AGENT_BURST", "")
+	t.Setenv("ALLOWANCE_FAUCET_KEY", "")
+	t.Setenv("ALLOWANCE_FAUCET_GRANT", "")
+	t.Setenv("ALLOWANCE_FAUCET_PER_DAY", "")
 	t.Setenv("ALLOWANCE_DATABASE_URL", databaseURL)
 	t.Setenv("ALLOWANCE_HTTP_PORT", httpPort)
 	t.Setenv("ALLOWANCE_JWT_KEY", jwtKey)
@@ -578,6 +590,215 @@ func TestConfig_RelayerKeyNeverPrinted(t *testing.T) {
 	}
 
 	t.Setenv("ALLOWANCE_RELAYER_KEY", raw[:60]+"zzzz")
+	if _, err := config.Load(); err == nil || strings.Contains(err.Error(), raw[:60]) {
+		t.Fatalf("a bad key's error repeats it: %v", err)
+	}
+}
+
+func TestConfig_Hosted_OffByDefault(t *testing.T) {
+	setEnv(t, "", "")
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Hosted || cfg.PublicURL != "" {
+		t.Errorf("Hosted = %v, PublicURL = %q, want off and empty", cfg.Hosted, cfg.PublicURL)
+	}
+	// The local runner's shell holds a model key; a gateway that is not hosted still starts.
+	t.Setenv("ALLOWANCE_MODEL_API_KEY", "sk-ant-test-value")
+	if _, err := config.Load(); err != nil {
+		t.Fatalf("a model key refused a gateway that is not hosted: %v", err)
+	}
+}
+
+func setHosted(t *testing.T, publicURL string) {
+	t.Helper()
+	setEnv(t, "", "")
+	t.Setenv("ALLOWANCE_HOSTED", "true")
+	t.Setenv("ALLOWANCE_PUBLIC_URL", publicURL)
+}
+
+func TestConfig_Hosted_RefusesModelKey(t *testing.T) {
+	setHosted(t, "https://demo.example")
+	t.Setenv("ALLOWANCE_MODEL_API_KEY", "sk-ant-must-not-echo")
+	_, err := config.Load()
+	if err == nil {
+		t.Fatal("a hosted gateway started with a model key")
+	}
+	if !strings.Contains(err.Error(), "ALLOWANCE_MODEL_API_KEY") || strings.Contains(err.Error(), "sk-ant-must-not-echo") {
+		t.Errorf("error = %q, want the variable named and its value not echoed", err)
+	}
+}
+
+func TestConfig_Hosted_PublicURLMustBeHTTPSOutsideLocal(t *testing.T) {
+	for _, tc := range []struct {
+		name, url, env, want string
+	}{
+		{name: "missing", url: ""},
+		{name: "http outside local", url: "http://demo.example"},
+		{name: "http when local", url: "http://127.0.0.1:8081", env: "local", want: "http://127.0.0.1:8081"},
+		{name: "https, slash trimmed", url: "https://demo.example/", want: "https://demo.example"},
+		{name: "credentials", url: "https://u:p@demo.example"}, //nolint:gosec // a test URL, not a credential
+		{name: "query", url: "https://demo.example?x=1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setHosted(t, tc.url)
+			t.Setenv("ALLOWANCE_ENV", tc.env)
+			cfg, err := config.Load()
+			if tc.want == "" {
+				if err == nil {
+					t.Fatalf("Load accepted the public URL %q", tc.url)
+				}
+				if !strings.Contains(err.Error(), "ALLOWANCE_PUBLIC_URL") || strings.Contains(err.Error(), "u:p") {
+					t.Errorf("error = %q, want the variable named and no credentials", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !cfg.Hosted || cfg.PublicURL != tc.want {
+				t.Errorf("Hosted = %v, PublicURL = %q, want true and %q", cfg.Hosted, cfg.PublicURL, tc.want)
+			}
+		})
+	}
+}
+
+func TestConfig_Hosted_AllowsIssuerAndPaymentProviders(t *testing.T) {
+	setHosted(t, "https://demo.example")
+	t.Setenv("ALLOWANCE_ISSUER_DRIZZLE_URL", "https://drizzle.example")
+	t.Setenv("ALLOWANCE_PAYMENT_PROVIDERS", "network-sim=https://ns.example")
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.IssuerDrizzleURL != "https://drizzle.example" || cfg.PaymentProviders["network-sim"] != "https://ns.example" {
+		t.Errorf("IssuerDrizzleURL = %q, PaymentProviders = %v, want both kept", cfg.IssuerDrizzleURL, cfg.PaymentProviders)
+	}
+}
+
+func TestConfig_Hosted_InvalidFlagRefused(t *testing.T) {
+	setHosted(t, "https://demo.example")
+	t.Setenv("ALLOWANCE_HOSTED", "yes")
+	if _, err := config.Load(); err == nil || !strings.Contains(err.Error(), "ALLOWANCE_HOSTED") {
+		t.Fatalf("Load accepted ALLOWANCE_HOSTED=yes: %v", err)
+	}
+	for raw, want := range map[string]bool{"": false, "true": true, "1": true, "false": false, "0": false} {
+		if got, err := config.ParseHosted(raw); err != nil || got != want {
+			t.Errorf("ParseHosted(%q) = %v, %v, want %v", raw, got, err, want)
+		}
+	}
+	if _, err := config.ParseHosted("yes"); err == nil {
+		t.Error("ParseHosted accepted yes")
+	}
+}
+
+func TestLoadRateLimits(t *testing.T) {
+	setEnv(t, "", "")
+	cfg, err := config.Load()
+	if err != nil || cfg.SignupPerHour != 5 || cfg.AgentRPS != 5 || cfg.AgentBurst != 20 || cfg.TrustedProxies != nil {
+		t.Fatalf("defaults: %d an hour, %d/s burst %d, proxies %v, %v; want 5, 5, 20 and none", cfg.SignupPerHour, cfg.AgentRPS, cfg.AgentBurst, cfg.TrustedProxies, err)
+	}
+	t.Setenv("ALLOWANCE_SIGNUP_PER_HOUR", "1000")
+	t.Setenv("ALLOWANCE_AGENT_RPS", "50")
+	t.Setenv("ALLOWANCE_AGENT_BURST", "200")
+	t.Setenv("ALLOWANCE_TRUSTED_PROXIES", "10.0.0.0/8, 172.16.0.1/12,fd00::/8")
+	cfg, err = config.Load()
+	want := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("172.16.0.0/12"), netip.MustParsePrefix("fd00::/8")}
+	if err != nil || cfg.SignupPerHour != 1000 || cfg.AgentRPS != 50 || cfg.AgentBurst != 200 || !slices.Equal(cfg.TrustedProxies, want) {
+		t.Fatalf("overrides: %d, %d, %d, %v, %v", cfg.SignupPerHour, cfg.AgentRPS, cfg.AgentBurst, cfg.TrustedProxies, err)
+	}
+	for _, name := range []string{"ALLOWANCE_SIGNUP_PER_HOUR", "ALLOWANCE_AGENT_RPS", "ALLOWANCE_AGENT_BURST"} {
+		for _, bad := range []string{"0", "-1", "1.5", "abc", "1000001"} {
+			t.Setenv(name, bad)
+			if _, err := config.Load(); err == nil {
+				t.Errorf("%s=%q was accepted", name, bad)
+			}
+		}
+		t.Setenv(name, "")
+	}
+}
+
+func TestConfig_BadTrustedProxyCIDR_Refused(t *testing.T) {
+	setEnv(t, "", "")
+	for _, bad := range []string{"10.0.0.1", "10.0.0.0/33", "not-a-cidr", "10.0.0.0/8,", ",10.0.0.0/8", "10.0.0.0/8,,fd00::/8"} {
+		t.Setenv("ALLOWANCE_TRUSTED_PROXIES", bad)
+		_, err := config.Load()
+		if err == nil || !strings.Contains(err.Error(), "ALLOWANCE_TRUSTED_PROXIES") {
+			t.Errorf("ALLOWANCE_TRUSTED_PROXIES=%q: %v, want a refusal that names the variable", bad, err)
+		}
+	}
+}
+
+func TestLoad_Faucet(t *testing.T) {
+	key, raw := relayerKeyHex(t)
+	setHosted(t, "https://demo.example")
+	t.Setenv("ALLOWANCE_FAUCET_KEY", "0x"+raw)
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.FaucetOn() || !cfg.FaucetKey.Equal(key) || cfg.FaucetGrantMicro != 2_000_000 || cfg.FaucetPerDay != 50 {
+		t.Fatalf("on %v, grant %d, per day %d; want on with the key, 2.00 and 50", cfg.FaucetOn(), cfg.FaucetGrantMicro, cfg.FaucetPerDay)
+	}
+	t.Setenv("ALLOWANCE_FAUCET_GRANT", "0.10")
+	t.Setenv("ALLOWANCE_FAUCET_PER_DAY", "10000")
+	if cfg, err = config.Load(); err != nil || cfg.FaucetGrantMicro != 100_000 || cfg.FaucetPerDay != 10000 {
+		t.Fatalf("lowest grant and highest count: %d, %d, %v", cfg.FaucetGrantMicro, cfg.FaucetPerDay, err)
+	}
+	for name, c := range map[string]struct{ variable, value string }{
+		"grant below 0.10":   {"ALLOWANCE_FAUCET_GRANT", "0.09"},
+		"grant above 10.00":  {"ALLOWANCE_FAUCET_GRANT", "10.01"},
+		"grant not a number": {"ALLOWANCE_FAUCET_GRANT", "two"},
+		"zero a day":         {"ALLOWANCE_FAUCET_PER_DAY", "0"},
+		"over 10000 a day":   {"ALLOWANCE_FAUCET_PER_DAY", "10001"},
+		"key too short":      {"ALLOWANCE_FAUCET_KEY", raw[:62]},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setHosted(t, "https://demo.example")
+			t.Setenv("ALLOWANCE_FAUCET_KEY", raw)
+			t.Setenv(c.variable, c.value)
+			if _, err := config.Load(); err == nil || !strings.Contains(err.Error(), c.variable) {
+				t.Fatalf("error %v, want one naming %s", err, c.variable)
+			}
+		})
+	}
+}
+
+func TestFaucet_OffOutsideHosted(t *testing.T) {
+	_, raw := relayerKeyHex(t)
+	setEnv(t, "", "")
+	t.Setenv("ALLOWANCE_FAUCET_KEY", raw)
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.FaucetOn() {
+		t.Fatal("the faucet is on in a gateway that is not hosted")
+	}
+	setHosted(t, "https://demo.example")
+	if cfg, err = config.Load(); err != nil || cfg.FaucetOn() {
+		t.Fatalf("hosted without a key: on %v, %v; want off", cfg.FaucetOn(), err)
+	}
+}
+
+func TestConfig_FaucetKeyNeverPrinted(t *testing.T) {
+	_, raw := relayerKeyHex(t)
+	setHosted(t, "https://demo.example")
+	t.Setenv("ALLOWANCE_FAUCET_KEY", raw)
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	slog.New(slog.NewJSONHandler(&buf, nil)).Info("loaded", "config", cfg)
+	d := cfg.FaucetKey.D.Text(16)
+	for i, out := range []string{fmt.Sprintf("%v", cfg), fmt.Sprintf("%+v", &cfg), fmt.Sprintf("%#v", cfg), buf.String()} {
+		if low := strings.ToLower(out); strings.Contains(low, raw) || strings.Contains(low, d) {
+			t.Errorf("output %d leaks the faucet key", i)
+		}
+	}
+	t.Setenv("ALLOWANCE_FAUCET_KEY", raw[:60]+"zzzz")
 	if _, err := config.Load(); err == nil || strings.Contains(err.Error(), raw[:60]) {
 		t.Fatalf("a bad key's error repeats it: %v", err)
 	}

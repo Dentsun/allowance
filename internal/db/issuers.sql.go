@@ -100,6 +100,32 @@ func (q *Queries) GetAgentIssuerLink(ctx context.Context, agentID uuid.UUID) (Ag
 	return i, err
 }
 
+const getAgentLinkCardView = `-- name: GetAgentLinkCardView :one
+select connection_id, issuer_agent_id, status, onboarded_at, card_last4 from agent_issuer_links where agent_id = $1
+`
+
+type GetAgentLinkCardViewRow struct {
+	ConnectionID  uuid.UUID
+	IssuerAgentID string
+	Status        string
+	OnboardedAt   *time.Time
+	CardLast4     string
+}
+
+// What a read of the card needs. card_last4 is the only card column: the sealed number never leaves its own queries.
+func (q *Queries) GetAgentLinkCardView(ctx context.Context, agentID uuid.UUID) (GetAgentLinkCardViewRow, error) {
+	row := q.db.QueryRow(ctx, getAgentLinkCardView, agentID)
+	var i GetAgentLinkCardViewRow
+	err := row.Scan(
+		&i.ConnectionID,
+		&i.IssuerAgentID,
+		&i.Status,
+		&i.OnboardedAt,
+		&i.CardLast4,
+	)
+	return i, err
+}
+
 const getIssuerConnection = `-- name: GetIssuerConnection :one
 select id, owner_id, issuer, base_url, client_id, secret_enc, issuer_account_id, status, checked_at, created_at from issuer_connections where owner_id = $1 and issuer = $2 and status <> 'removed'
 `

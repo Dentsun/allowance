@@ -35,9 +35,17 @@ func verifyKey(pool *pgxpool.Pool) auth.TokenVerifier {
 // agentFrom returns the agent the middleware authenticated for this call.
 func agentFrom(req *sdk.CallToolRequest) (db.Agent, bool) {
 	extra := req.GetExtra()
-	if extra == nil || extra.TokenInfo == nil {
+	if extra == nil {
 		return db.Agent{}, false
 	}
-	agent, ok := extra.TokenInfo.Extra[agentExtra].(db.Agent)
+	return agentOf(extra.TokenInfo)
+}
+
+// agentOf returns the agent verifyKey put in the token info.
+func agentOf(info *auth.TokenInfo) (db.Agent, bool) {
+	if info == nil {
+		return db.Agent{}, false
+	}
+	agent, ok := info.Extra[agentExtra].(db.Agent)
 	return agent, ok
 }

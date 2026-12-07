@@ -27,6 +27,7 @@ import (
 	"github.com/Dentsun/allowance/internal/links"
 	"github.com/Dentsun/allowance/internal/owners"
 	"github.com/Dentsun/allowance/internal/purchases"
+	"github.com/Dentsun/allowance/internal/ratelimit"
 	"github.com/Dentsun/allowance/internal/tasks"
 	"github.com/Dentsun/allowance/internal/wallet"
 )
@@ -49,6 +50,8 @@ type env struct {
 	// wallet is the balance every agent wallet reads as; reader is the shared read the balances route uses.
 	wallet *fakeWallet
 	reader *budget.Reader
+	// deps built h; withLimits rebuilds h from it with rate limits on.
+	deps api.Deps
 }
 
 // fakeWallet is the chain as the balances route sees it: a fixed balance, an error, or a read that hangs until its
@@ -58,10 +61,19 @@ type fakeWallet struct {
 	micros int64
 	err    error
 	hang   bool
+	calls  int
+}
+
+// reads is how many balance reads reached the chain.
+func (f *fakeWallet) reads() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
 }
 
 func (f *fakeWallet) Balance(ctx context.Context, _ string) (int64, error) {
 	f.mu.Lock()
+	f.calls++
 	micros, err, hang := f.micros, f.err, f.hang
 	f.mu.Unlock()
 	if hang {
@@ -77,7 +89,8 @@ func (f *fakeWallet) set(fn func(*fakeWallet)) {
 	fn(f)
 }
 
-// spyIssuer counts the calls the gateway makes to the issuer. loseOnboardReply makes the next Onboard reach the issuer
+// spyIssuer counts the calls the gateway makes to the issuer. hangBalance holds the issuer agent IDs whose Balance read
+// blocks until its context ends. loseOnboardReply makes the next Onboard reach the issuer
 // and then fail with ErrUnavailable, as a timeout after the issuer acted does. failNextSyncRules makes the next
 // SyncRules fail before it reaches the issuer. loseMoveReply does the same for the next Allocate or Return. onFreeze runs
 // before each Freeze.
@@ -89,6 +102,19 @@ type spyIssuer struct {
 	failNextSyncRules bool
 	loseMoveReply     bool
 	onFreeze          func(frozen bool)
+	hangBalance       map[string]bool
+}
+
+func (s *spyIssuer) Balance(ctx context.Context, c issuer.Connection, id string) (issuer.Balance, error) {
+	s.saw("Balance")
+	s.mu.Lock()
+	hang := s.hangBalance[id]
+	s.mu.Unlock()
+	if hang {
+		<-ctx.Done()
+		return issuer.Balance{}, ctx.Err()
+	}
+	return s.Issuer.Balance(ctx, c, id)
 }
 
 func (s *spyIssuer) saw(method string) {
@@ -196,8 +222,9 @@ func newEnvWithoutAgentIssuer(t *testing.T) *env {
 	return newEnvWith(t, dbtest.New(t), false, nil, nil)
 }
 
-// newEnvWith builds an env. A nil clk starts a fake clock at t0; a nil withdrawals leaves withdrawals off.
-func newEnvWith(t *testing.T, pool *pgxpool.Pool, agentIssuer bool, clk *clock.Fake, withdrawals *purchases.Service) *env {
+// newEnvWith builds an env. A nil clk starts a fake clock at t0; a nil withdrawals leaves withdrawals off. Each opt
+// changes the router's Deps before the router is built.
+func newEnvWith(t *testing.T, pool *pgxpool.Pool, agentIssuer bool, clk *clock.Fake, withdrawals *purchases.Service, opts ...func(*api.Deps)) *env {
 	t.Helper()
 	if clk == nil {
 		clk = clock.NewFake(t0)
@@ -227,13 +254,22 @@ func newEnvWith(t *testing.T, pool *pgxpool.Pool, agentIssuer bool, clk *clock.F
 	ts := tasks.New(clk, tasks.Limits{Steps: 30, Duration: 300 * time.Second, CostMicro: 500_000})
 	chain := &fakeWallet{micros: 12_500_000}
 	reader := budget.NewReader(pool, chain, l)
-	h := api.NewRouter(api.Deps{
+	deps := api.Deps{
 		Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: api.DeriveFingerprintKey(testKey),
 		Replies: replies, Wallets: wallets, Clock: clk,
 		Issuers:       map[string]api.IssuerTarget{issuer.Drizzle: {Verifier: v, BaseURL: "http://drizzle.test"}},
 		IssuerSecrets: issuerSecrets, Links: l, Tasks: ts, Balances: reader, ActivityPoll: 20 * time.Millisecond, Withdrawals: withdrawals,
-	})
-	return &env{t: t, pool: pool, h: h, clk: clk, issuer: f, verifier: v, spy: spy, links: l, tasks: ts, wallet: chain, reader: reader}
+	}
+	for _, opt := range opts {
+		opt(&deps)
+	}
+	return &env{t: t, pool: pool, h: api.NewRouter(deps), deps: deps, clk: clk, issuer: f, verifier: v, spy: spy, links: l, tasks: ts, wallet: chain, reader: reader}
+}
+
+// withLimits turns on the sign-up and agent rate limits; a nil limiter stays off.
+func (e *env) withLimits(signup, agent *ratelimit.Limiter) {
+	e.deps.SignupLimit, e.deps.AgentLimit = signup, agent
+	e.h = api.NewRouter(e.deps)
 }
 
 // call sends one request; token and key are left off when empty.

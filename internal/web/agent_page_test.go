@@ -2,6 +2,7 @@ package web
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"io"
@@ -44,6 +45,8 @@ type agentAPI struct {
 	balances, tasks, purchases, activity string
 	balancesStatus                       int
 	taskBusy                             bool
+	moveRefusal                          string // a body allocations and returns answer with, "" for success
+	moveStatus                           int    // the refusal's status, 0 for 422
 	agentStatus                          string // the agent's status in reads, "" for active
 }
 
@@ -98,6 +101,13 @@ func (f *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(runningJSON))
 	case "POST /tasks/" + taskID + "/stop":
 		_, _ = w.Write([]byte(strings.Replace(runningJSON, `"running"`, `"stopped"`, 1)))
+	case "POST /issuer/allocations", "POST /issuer/returns":
+		if f.moveRefusal != "" {
+			w.WriteHeader(cmp.Or(f.moveStatus, http.StatusUnprocessableEntity))
+			_, _ = w.Write([]byte(f.moveRefusal))
+			return
+		}
+		_, _ = w.Write([]byte(`{}`))
 	case "GET /activity":
 		_, _ = w.Write([]byte(f.activity))
 	case "GET /purchases":
@@ -384,7 +394,7 @@ func TestAgentPage_ForwardsOnlyTheKnownBrains(t *testing.T) {
 func TestAgentPage_FormTooLarge_413AndNothingSent(t *testing.T) {
 	g := newAgentRig(t)
 	big := url.Values{"prompt": {strings.Repeat("a", 200_000)}, "idem": {"k"}}
-	for _, path := range []string{"/tasks", "/rules", "/freeze", "/rotate", "/close", "/tasks/" + taskID + "/stop"} {
+	for _, path := range []string{"/tasks", "/rules", "/freeze", "/rotate", "/close", "/tasks/" + taskID + "/stop", "/card/allocate", "/card/return"} {
 		rec := g.do(http.MethodPost, "/agents/"+agentID+path, big, g.cookie)
 		if rec.Code != http.StatusRequestEntityTooLarge {
 			t.Errorf("POST %s with 200 KB = %d, want 413", path, rec.Code)
@@ -504,7 +514,7 @@ func TestAgentPage_ClosedAgentOffersNoActions(t *testing.T) {
 	if !strings.Contains(body, `<p class="label">Closed</p>`) {
 		t.Error("a closed agent says Closed, quietly")
 	}
-	for _, form := range []string{"/freeze", "/rotate", "/close", "/rules", `/tasks"`} {
+	for _, form := range []string{"/freeze", "/rotate", "/close", "/rules", `/tasks"`, "/card/allocate", "/card/return"} {
 		if strings.Contains(body, `action="/agents/`+agentID+form) {
 			t.Errorf("a closed agent still offers the %s form", form)
 		}
@@ -523,6 +533,203 @@ func TestAgentPage_CloseNeedsASessionAndSaysAReusedKey(t *testing.T) {
 		rec := g.do(http.MethodPost, "/agents/"+agentID+path, url.Values{"idem": {"reused-key"}, "frozen": {"true"}}, g.cookie)
 		if !strings.Contains(rec.Body.String(), "already submitted") {
 			t.Errorf("%s with a reused key should ask for a reload: %s", path, rec.Body)
+		}
+	}
+}
+
+// mcpClientSection is the "Connect an MCP client" section of body, or "" when there is none. The page header shows the
+// key's prefix, so the key checks look at this section only.
+func mcpClientSection(body string) string {
+	i := strings.Index(body, `id="mcp-client"`)
+	if i < 0 {
+		return ""
+	}
+	section, _, _ := strings.Cut(body[i:], "</section>")
+	return section
+}
+
+// P4: the hosted snippet tells a visitor how to connect a client, and never holds the agent's key.
+func TestAgentPage_Hosted_SnippetHasNoKey(t *testing.T) {
+	g := newAgentRig(t)
+	g.h = New(Deps{API: g.api, Tokens: g.api.tokens, Hosted: true, PublicURL: "https://demo.example"})
+	base := "/agents/" + agentID
+	section := mcpClientSection(g.do(http.MethodGet, base, nil, g.cookie).Body.String())
+	for _, want := range []string{"https://demo.example/mcp", "ALLOWANCE_AGENT_KEY", clientGuideURL} {
+		if !strings.Contains(section, want) {
+			t.Errorf("the MCP client section lacks %q: %s", want, section)
+		}
+	}
+	for _, leak := range []string{agentKey, "alw_"} {
+		if strings.Contains(section, leak) {
+			t.Errorf("the MCP client section holds %q", leak)
+		}
+	}
+
+	rotated := g.do(http.MethodPost, base+"/rotate", url.Values{"idem": {"k-rotate"}}, g.cookie).Body.String()
+	if n := strings.Count(rotated, agentKey); n != 1 {
+		t.Errorf("the rotate reply shows the key %d times, want once, in the rotated panel", n)
+	}
+	if section := mcpClientSection(rotated); section == "" || strings.Contains(section, agentKey) {
+		t.Errorf("after a rotate the MCP client section is missing or holds the key: %q", section)
+	}
+
+	g.api.agentStatus = "closed"
+	if mcpClientSection(g.do(http.MethodGet, base, nil, g.cookie).Body.String()) != "" {
+		t.Error("a closed agent shows the MCP client section")
+	}
+	plain := newAgentRig(t)
+	if mcpClientSection(plain.do(http.MethodGet, base, nil, plain.cookie).Body.String()) != "" {
+		t.Error("a gateway that is not hosted shows the MCP client section")
+	}
+}
+
+// ADR 0057: the page shows the four digits the balances read carries, in the card well, the Rules row and the
+// purchases, and never a number: it has no digits beyond those four to show.
+func TestAgentPage_PaysWithLast4_NoNumberInHTML(t *testing.T) {
+	g := newAgentRig(t)
+	g.api.balances = strings.Replace(bothJSON, `"currency":"USD"`, `"currency":"USD","last4":"4242"`, 1)
+	g.api.purchases = `[` + strings.Replace(strings.Replace(declinedJSON[1:len(declinedJSON)-1], `"source":"wallet"`, `"source":"card"`, 1), `"rail":"x402"`, `"rail":"checkout"`, 1) + `]`
+	body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
+
+	for _, want := range []string{
+		`<span class="code">•••• 4242</span>`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the page lacks %q", want)
+		}
+	}
+	if n := strings.Count(body, `<span class="code">•••• 4242</span>`); n != 3 || strings.Count(body, "••••") != 3 {
+		t.Errorf("%d places show the digits, want the card well, the Rules row and the purchase", n)
+	}
+	if run := regexp.MustCompile(`\b\d{13,19}\b`).FindString(body); run != "" {
+		t.Errorf("a card-number-shaped digit run is on the page: %s", run)
+	}
+}
+
+func TestAgentPage_NoLast4_ShowsNoDigits(t *testing.T) {
+	g := newAgentRig(t)
+	if body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String(); strings.Contains(body, "••••") {
+		t.Error("a card whose read carries no last four must show no masked digits")
+	}
+}
+
+// ADR 0058: the Today band splits the day's spending by rail in a two-colour bar and a legend, and counts the payments
+// the rules declined. The bar's two parts are whole percents of the daily limit and never add up to more than 100.
+func TestAgentPage_TodayBand_LegendAndDeclined(t *testing.T) {
+	g := newAgentRig(t)
+	g.api.balances = strings.Replace(bothJSON, `"spent_today":"3.50"`, `"spent_today":"3.50","today":{"card_micro":2000000,"wallet_micro":1500000,"declined":2}`, 1)
+	body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
+	for _, want := range []string{
+		"Card $2.00", "USDC $1.50", "2 payments declined by your rules today",
+		`<rect class="bar-card" width="20" height="6"></rect>`, `<rect class="bar-wallet" x="20" width="15" height="6"></rect>`,
+		`aria-label="35 percent of the daily limit spent"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the Today band lacks %s", want)
+		}
+	}
+
+	g.api.balances = strings.Replace(bothJSON, `"spent_today":"3.50"`, `"spent_today":"10.00","today":{"card_micro":9000000,"wallet_micro":9000000,"declined":1}`, 1)
+	body = g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
+	if !strings.Contains(body, `<rect class="bar-wallet" x="90" width="10" height="6"></rect>`) || !strings.Contains(body, "1 payment declined by your rules today") {
+		t.Errorf("a split past the limit is clipped to 100 percent, and one decline is said in the singular: %s", body)
+	}
+
+	g.api.balances = bothJSON
+	if body = g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String(); !strings.Contains(body, "Card $0.00") || !strings.Contains(body, "No payments declined by your rules today") {
+		t.Error("a day with no spending shows zero on both rails and no declines")
+	}
+}
+
+func TestAgentPage_CardForms_SendTheFormsKeyAndAmount(t *testing.T) {
+	g := newAgentRig(t)
+	for _, c := range []struct{ route, api, notice string }{
+		{"/card/allocate", "/issuer/allocations", "Added to the card."},
+		{"/card/return", "/issuer/returns", "Returned to your Drizzle main balance."},
+	} {
+		rec := g.do(http.MethodPost, "/agents/"+agentID+c.route, url.Values{"amount": {" 5.00 "}, "idem": {"k" + c.route}}, g.cookie)
+		call := "POST /v1/agents/" + agentID + c.api
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), c.notice) || g.api.keys[call] != "k"+c.route || g.api.bodies[call] != `{"amount":"5.00"}`+"\n" {
+			t.Errorf("%s: %d key %q body %q", c.route, rec.Code, g.api.keys[call], g.api.bodies[call])
+		}
+	}
+}
+
+// The API's own sentence for a move it refuses is shown as it is, and a reused key asks for a reload.
+func TestAgentPage_CardForms_RefusalsAreTheAPIsSentence(t *testing.T) {
+	g := newAgentRig(t)
+	for reason, sentence := range map[string]string{
+		"insufficient_funds":  "There is not enough money at the issuer for this move.",
+		"connection_rejected": "The issuer did not accept this client ID and secret.",
+	} {
+		g.api.moveRefusal = `{"reason":"` + reason + `","message":"` + sentence + `"}`
+		rec := g.do(http.MethodPost, "/agents/"+agentID+"/card/allocate", url.Values{"amount": {"500.00"}, "idem": {"k-" + reason}}, g.cookie)
+		if body := rec.Body.String(); rec.Code != http.StatusOK || !strings.Contains(body, sentence) || strings.Contains(body, "Added to the card") {
+			t.Errorf("%s = %d: want the API's sentence: %s", reason, rec.Code, body)
+		}
+	}
+	g.api.moveRefusal = ""
+	rec := g.do(http.MethodPost, "/agents/"+agentID+"/card/return", url.Values{"amount": {"1.00"}, "idem": {"reused-key"}}, g.cookie)
+	if !strings.Contains(rec.Body.String(), "already submitted") {
+		t.Errorf("a reused key should ask for a reload: %s", rec.Body)
+	}
+}
+
+// A move whose outcome is unknown re-renders its form with the same key and amount, so a retry the issuer already
+// applied moves nothing twice; a plain refusal gets a new key, since the owner will change the amount.
+func TestAgentPage_CardForms_UnknownOutcome_RetryKeepsTheKey(t *testing.T) {
+	idem := regexp.MustCompile(`name="idem" value="([^"]*)"`)
+	for _, tc := range []struct {
+		name, body string
+		status     int
+		keep       bool
+	}{
+		{"issuer unavailable", `{"reason":"issuer_unavailable","message":"The issuer could not be reached or answered with an error. Try again."}`, http.StatusBadGateway, true},
+		{"issuer conflict", `{"reason":"issuer_conflict","message":"Repeat the original request."}`, http.StatusConflict, true},
+		{"server error", `{"reason":"internal_error","message":"Something went wrong on the server."}`, http.StatusInternalServerError, true},
+		{"insufficient funds", `{"reason":"insufficient_funds","message":"There is not enough money at the issuer for this move."}`, 0, false},
+		{"invalid amount", `{"reason":"invalid_request","message":"The request is not valid."}`, http.StatusBadRequest, false},
+	} {
+		g := newAgentRig(t)
+		g.api.moveRefusal, g.api.moveStatus = tc.body, tc.status
+		body := g.do(http.MethodPost, "/agents/"+agentID+"/card/allocate", url.Values{"amount": {"7.25"}, "idem": {"move-key"}}, g.cookie).Body.String()
+		form := body[strings.Index(body, `action="/agents/`+agentID+`/card/allocate"`):]
+		key := idem.FindStringSubmatch(form)
+		kept := key != nil && key[1] == "move-key"
+		if kept != tc.keep || strings.Contains(form[:strings.Index(form, "</form>")], `value="7.25"`) != tc.keep {
+			t.Errorf("%s: allocate form kept key and amount = %v, want %v", tc.name, kept, tc.keep)
+		}
+		if ret := idem.FindStringSubmatch(body[strings.Index(body, `action="/agents/`+agentID+`/card/return"`):]); ret == nil || ret[1] == "move-key" {
+			t.Errorf("%s: the return form must carry its own new key", tc.name)
+		}
+	}
+}
+
+// Add and Return show only on an active card link of an active agent; the other states show the balance only.
+func TestAgentPage_CardForms_OnlyOnAnActiveLink(t *testing.T) {
+	forms := []string{`action="/agents/` + agentID + `/card/allocate"`, `action="/agents/` + agentID + `/card/return"`}
+	for _, tc := range []struct {
+		name, agent, card string
+		shown             bool
+	}{
+		{"active", "", "", true},
+		{"agent frozen", "frozen", "", false},
+		{"agent closed", "closed", "", false},
+		{"link closing", "", `{"connected":true,"status":"closing","currency":"USD"}`, false},
+		{"link closed", "", `{"connected":true,"status":"closed","currency":"USD"}`, false},
+		{"card unavailable", "", `{"connected":true,"status":"unavailable","currency":"USD"}`, false},
+		{"no card", "", `{"connected":false}`, false},
+	} {
+		g := newAgentRig(t)
+		g.api.agentStatus = tc.agent
+		if tc.card != "" {
+			g.api.balances = `{"wallet":{"address":"0xabc","available":"1.00","reserved":"0.00","currency":"USDC"},"card":` + tc.card + `}`
+		}
+		body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
+		for _, f := range forms {
+			if strings.Contains(body, f) != tc.shown {
+				t.Errorf("%s: form %s shown = %v, want %v", tc.name, f, !tc.shown, tc.shown)
+			}
 		}
 	}
 }

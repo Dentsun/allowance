@@ -15,9 +15,11 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/time/rate"
 
 	"github.com/Dentsun/allowance/db/migrations"
 	"github.com/Dentsun/allowance/internal/api"
@@ -32,6 +34,7 @@ import (
 	"github.com/Dentsun/allowance/internal/mcp"
 	"github.com/Dentsun/allowance/internal/owners"
 	"github.com/Dentsun/allowance/internal/purchases"
+	"github.com/Dentsun/allowance/internal/ratelimit"
 	"github.com/Dentsun/allowance/internal/tasks"
 	"github.com/Dentsun/allowance/internal/telemetry"
 	"github.com/Dentsun/allowance/internal/wallet"
@@ -134,8 +137,21 @@ func run() error {
 	} else {
 		slog.Info("withdrawals on", "relayer_mode", relayer.Mode())
 	}
-	pay := purchases.NewService(pool, clock.System{}, budget.NewService(pool, clock.System{}, chain), chain, signedPayments,
-		purchases.Settings{ChainID: cfg.ChainID, Token: cfg.TokenAddress, HTTPHosts: cfg.SellerHTTPHosts, PaymentProviders: cfg.PaymentProviders, Cards: agentLinks, Relayer: relayer})
+	settings := purchases.Settings{ChainID: cfg.ChainID, Token: cfg.TokenAddress, HTTPHosts: cfg.SellerHTTPHosts, PaymentProviders: cfg.PaymentProviders, Cards: agentLinks, Relayer: relayer}
+	// Never log the pool key or its address (ADR 0055). Off, the reconciler fails any grant left pending with pool_empty.
+	var faucet *api.Faucet
+	if cfg.FaucetOn() {
+		if relayer == nil {
+			return errors.New("the faucet sends through the withdrawal relayer: set ALLOWANCE_RELAYER_KEY, or unset ALLOWANCE_FAUCET_KEY")
+		}
+		settings.Faucet = wallet.NewChain(eth, cfg.ChainID, cfg.TokenAddress, clock.System{}, wallet.NewKeySigner(cfg.FaucetKey))
+		settings.FaucetPool = crypto.PubkeyToAddress(cfg.FaucetKey.PublicKey)
+		faucet = &api.Faucet{GrantMicro: cfg.FaucetGrantMicro, PerDay: cfg.FaucetPerDay}
+		slog.Info("faucet on", "grant_micro", cfg.FaucetGrantMicro, "per_day", cfg.FaucetPerDay)
+	} else {
+		slog.Info("faucet off")
+	}
+	pay := purchases.NewService(pool, clock.System{}, budget.NewService(pool, clock.System{}, chain), chain, signedPayments, settings)
 
 	balances := budget.NewReader(pool, chain, agentLinks)
 	taskSvc := tasks.New(clock.System{}, tasks.Limits{Steps: cfg.TaskMaxSteps, Duration: cfg.TaskMaxDuration, CostMicro: cfg.TaskMaxCostMicro})
@@ -143,12 +159,16 @@ func run() error {
 	// Before the router, so the activity streams end on shutdown instead of holding srv.Shutdown to its deadline.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// One agent limiter serves /mcp and the runner routes, so an agent has one allowance across both.
+	agentLimit := ratelimit.New(rate.Limit(cfg.AgentRPS), cfg.AgentBurst, clock.System{})
+	signupLimit := ratelimit.New(rate.Every(time.Hour/time.Duration(cfg.SignupPerHour)), cfg.SignupPerHour, clock.System{})
 	router := api.NewRouter(api.Deps{Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: api.DeriveFingerprintKey(cfg.JWTKey), Replies: replies, Wallets: wallets,
-		Issuers: issuers, IssuerSecrets: issuerSecrets, Links: agentLinks, Tasks: taskSvc, Balances: balances, Done: ctx.Done(), Withdrawals: pay,
-		MCP: mcp.NewHandler(mcp.Deps{Pool: pool, Pay: pay, Reader: balances, Tasks: taskSvc})})
+		Issuers: issuers, IssuerSecrets: issuerSecrets, Links: agentLinks, Tasks: taskSvc, Balances: balances, Done: ctx.Done(), Withdrawals: pay, Faucet: faucet,
+		SignupLimit: signupLimit, AgentLimit: agentLimit, TrustedProxies: cfg.TrustedProxies,
+		MCP: mcp.NewHandler(mcp.Deps{Pool: pool, Pay: pay, Reader: balances, Tasks: taskSvc, Limit: agentLimit})})
 	srv := &http.Server{
 		Addr:              net.JoinHostPort(cfg.HTTPHost, strconv.Itoa(cfg.HTTPPort)),
-		Handler:           web.New(web.Deps{API: router, Tokens: tokens}),
+		Handler:           web.New(web.Deps{API: router, Tokens: tokens, Hosted: cfg.Hosted, PublicURL: cfg.PublicURL}),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 

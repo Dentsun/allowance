@@ -169,7 +169,7 @@ func (s *Service) Reserve(ctx context.Context, req Request) (Outcome, error) {
 		}
 	}
 
-	out, err := record(ctx, q, req, day, d)
+	out, err := record(ctx, q, req, now, day, d)
 	if err != nil {
 		return Outcome{}, err
 	}
@@ -290,10 +290,11 @@ func (s *Service) CheckWalletFunds(ctx context.Context, q *db.Queries, agent db.
 }
 
 // record writes the purchase (and its reservation when approved) and returns the Outcome.
-func record(ctx context.Context, q *db.Queries, req Request, day time.Time, d *Decline) (Outcome, error) {
+func record(ctx context.Context, q *db.Queries, req Request, now, day time.Time, d *Decline) (Outcome, error) {
 	p := db.InsertPurchaseParams{
 		AgentID: req.AgentID, SellerHost: req.SellerHost, Rail: req.Rail, Source: req.Source, DedupeKey: req.DedupeKey,
 		AmountMicro: req.AmountMicro, Currency: req.Currency, Status: "reserved", Raw: []byte("{}"), TaskID: req.TaskID,
+		CreatedAt: now, // the clock's, so the Today read counts a decline on the day the clock says
 	}
 	if d != nil {
 		raw, err := json.Marshal(map[string]*Decline{"decline": d})

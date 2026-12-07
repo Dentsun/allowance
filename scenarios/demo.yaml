@@ -1,0 +1,26 @@
+# Demo: a visitor's agent on the hosted gateway spends the testnet USDC the faucet gave it, with no model and no operator
+# money. No agent has a fund: line, because the runner refuses to mint when ALLOWANCE_HOSTED is set; the faucet pool
+# sends each new agent its grant (2.00 by default) from the reconciler's 30-second pass.
+name: Demo
+description: A new hosted agent waits for its faucet grant, pays the sample seller $1.50 from it, and reads the purchase back
+agents:
+  - id: visitor
+    rules: {per_purchase: "1.50", daily: "5.00", allowed_sellers: [seller]}
+steps:
+  # The scenario format has no polling step, so this is a fixed wait: the pass runs every 30 seconds and the grant
+  # lands in one block, so 90 seconds leaves three passes.
+  - wait: 90s
+  - tool: get_budget
+    expect:
+      wallet: {available: "2.00", reserved: "0.00"}
+  - tool: pay_x402
+    args: {url: "http://seller:8080/nft/1", request_id: demo-1}
+    expect: {status: approved, amount: "1.50", currency: USDC, source: wallet, payment_ref: "<txhash>", retryable: "<absent>"}
+  - tool: get_budget
+    expect:
+      wallet: {available: "0.50", reserved: "0.00"}
+      rules: {spent_today: "1.50"}
+  - tool: list_purchases
+    expect:
+      purchases:
+        - {status: approved, amount: "1.50"}

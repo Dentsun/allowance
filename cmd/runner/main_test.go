@@ -46,7 +46,7 @@ func TestRun_RefusesWhatItCannotRun(t *testing.T) {
 
 func env(kv ...string) func(string) string {
 	m := map[string]string{}
-	for i := 0; i < len(kv); i += 2 {
+	for i := 0; i+1 < len(kv); i += 2 {
 		m[kv[i]] = kv[i+1]
 	}
 	return func(k string) string { return m[k] }
@@ -62,6 +62,30 @@ func TestLLM_RefusesInCI(t *testing.T) {
 	err := run(context.Background(), []string{"--brain=llm"}, llmEnv("CI", "true"), io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "CI") {
 		t.Errorf("err = %v, want a refusal that names CI", err)
+	}
+}
+
+// A hosted gateway runs no model: the refusal comes before CI, the environment and any key is read.
+func TestLLM_HostedRefusesBeforeReadingKey(t *testing.T) {
+	old := newModel
+	newModel = func(brain.Secret, string, int64) brain.Model {
+		t.Error("newModel was called on a hosted gateway")
+		return nil
+	}
+	defer func() { newModel = old }()
+	for _, hosted := range []string{"true", "yes"} {
+		base := llmEnv("ALLOWANCE_HOSTED", hosted, "CI", "true")
+		seen := map[string]bool{}
+		spy := func(k string) string { seen[k] = true; return base(k) }
+		err := run(context.Background(), []string{"--brain=llm"}, spy, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "ALLOWANCE_HOSTED") {
+			t.Errorf("ALLOWANCE_HOSTED=%s: err = %v, want a refusal that names ALLOWANCE_HOSTED", hosted, err)
+		}
+		for _, k := range []string{"ALLOWANCE_MODEL_API_KEY", "CI"} {
+			if seen[k] {
+				t.Errorf("ALLOWANCE_HOSTED=%s: %s was read before the hosted refusal", hosted, k)
+			}
+		}
 	}
 }
 
@@ -134,5 +158,31 @@ func TestLLM_WrongKey_RunFailsPlainlyAndKeyNeverLogged(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), secret) || strings.Contains(out.String(), secret) {
 		t.Errorf("the key leaked: err = %v, out = %s", err, &out)
+	}
+}
+
+const fundedScenario = "name: x\nagents:\n  - id: a\n    rules: {per_purchase: \"1.50\", daily: \"5.00\", any_seller: true}\n    fund: \"5.00\"\nsteps:\n  - {tool: get_budget}\n"
+
+// A hosted gateway has no operator money to mint: the script brain refuses a fund line before it contacts the gateway.
+func TestRunner_FundStep_RefusedWhenHosted(t *testing.T) {
+	var calls int
+	gw := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls++ }))
+	defer gw.Close()
+	file := filepath.Join(t.TempDir(), "funded.yaml")
+	if err := os.WriteFile(file, []byte(fundedScenario), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, hosted := range []string{"true", "1"} {
+		err := run(context.Background(), []string{"--scenario=" + file, "--gateway=" + gw.URL}, env("ALLOWANCE_HOSTED", hosted), io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "ALLOWANCE_HOSTED") {
+			t.Errorf("ALLOWANCE_HOSTED=%s: err = %v, want a refusal that names ALLOWANCE_HOSTED", hosted, err)
+		}
+	}
+	err := run(context.Background(), []string{"--scenario=" + file, "--gateway=" + gw.URL}, env("ALLOWANCE_HOSTED", "maybe"), io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "ALLOWANCE_HOSTED") {
+		t.Errorf("an unparseable ALLOWANCE_HOSTED: err = %v, want a refusal that names it", err)
+	}
+	if calls != 0 {
+		t.Errorf("the gateway was called %d times; the refusal must come first", calls)
 	}
 }

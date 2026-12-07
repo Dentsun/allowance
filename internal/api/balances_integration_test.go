@@ -6,12 +6,15 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"regexp"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/Dentsun/allowance/internal/api"
+	"github.com/Dentsun/allowance/internal/issuer/fake"
 )
 
 func (e *env) balances(token string, agent uuid.UUID) (int, api.Balances) {
@@ -102,3 +105,64 @@ func TestBalances_SpentTodayIsTheDailyCounter(t *testing.T) {
 		t.Errorf("spent today = %q, want 3.25 (yesterday's 9.00 does not count)", b.SpentToday)
 	}
 }
+
+// The digits come from the agent's own link row, so a row that changes is what the read shows, whatever the link's status.
+func TestBalances_Card_Last4FromLinkRow(t *testing.T) {
+	e := newEnv(t)
+	token, _ := e.connectedOwner("last4@example.com", 100)
+	agent := e.onboarded(token, "5.00")
+
+	_, b := e.balances(token, agent)
+	if b.Card.Last4 == nil || *b.Card.Last4 != "0002" {
+		t.Fatalf("card = %+v, want the last four of the card the fake issuer made (0002)", b.Card)
+	}
+	for _, status := range []string{"active", "closing"} {
+		if _, err := e.pool.Exec(context.Background(), "update agent_issuer_links set card_last4 = '4242', status = $2 where agent_id = $1", agent, status); err != nil {
+			t.Fatal(err)
+		}
+		_, b = e.balances(token, agent)
+		if b.Card.Last4 == nil || *b.Card.Last4 != "4242" || b.Card.Status == nil || *b.Card.Status != status {
+			t.Errorf("with a %s link: card = %+v, want 4242 and that status", status, b.Card)
+		}
+	}
+}
+
+func TestBalances_Card_Last4AfterReplaceCard(t *testing.T) {
+	e := newEnv(t)
+	token, _ := e.connectedOwner("replace@example.com", 100)
+	agent := e.onboarded(token, "5.00")
+	e.issuer.SetOutcome(e.issuerID(agent), fake.OutcomeNotPermitted)
+
+	if rec := e.call(http.MethodPost, issuerPath(agent, "/card"), token, "k1", ""); rec.Code != http.StatusOK {
+		t.Fatalf("replace card: %d %s", rec.Code, rec.Body)
+	}
+	if _, b := e.balances(token, agent); b.Card.Last4 == nil || *b.Card.Last4 != "0036" {
+		t.Errorf("card = %+v, want the new card's last four (0036)", b.Card)
+	}
+}
+
+// P4: the read shows four digits and never the stored number, nor any run of 13 to 19 digits.
+func TestBalances_NeverReturnsCardNumber(t *testing.T) {
+	e := newEnv(t)
+	token, _ := e.connectedOwner("pan@example.com", 100)
+	agent := e.onboarded(token, "5.00")
+	number, err := e.links.OpenCard(e.linkRow(agent))
+	if err != nil || len(number) < 13 {
+		t.Fatalf("open card: %q %v", number, err)
+	}
+
+	rec := e.call(http.MethodGet, "/v1/agents/"+agent.String()+"/balances", token, "", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d", rec.Code)
+	}
+	body := rec.Body.String()
+	if strings.Contains(body, number) || cardShapedRun.MatchString(body) {
+		t.Errorf("the balances body holds a card number: %s", body)
+	}
+	if !strings.Contains(body, `"last4":"`+number[len(number)-4:]+`"`) {
+		t.Errorf("the balances body lacks the last four: %s", body)
+	}
+}
+
+// A run of 13 to 19 digits that no letter or digit touches; a wallet address's hex digits never form one.
+var cardShapedRun = regexp.MustCompile(`\b\d{13,19}\b`)

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -31,6 +32,10 @@ type fakeAPI struct {
 	bearer string   // Authorization of the last agents read
 	origin string   // RemoteAddr and Host of the last agents read
 	linked string   // status of the one connection the fake holds, "" for none
+	// forwarded is every X-Forwarded-For line of the last sign-up
+	forwarded []string
+	agents    string // the body of GET /v1/agents, when a test needs its own list
+	query     string // the query of the last agents read
 }
 
 func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -47,6 +52,14 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewDecoder(r.Body).Decode(&in)
 	switch r.Method + " " + r.URL.Path {
 	case "POST /v1/owners":
+		f.mu.Lock()
+		f.forwarded = r.Header.Values("X-Forwarded-For")
+		f.mu.Unlock()
+		if in["email"] == "limited@example.com" {
+			w.Header().Set("Retry-After", "1800")
+			fail(http.StatusTooManyRequests, "too_many_signups")
+			return
+		}
 		if in["email"] == "taken@example.com" {
 			fail(http.StatusConflict, "email_taken")
 			return
@@ -62,10 +75,15 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"token": tok, "expires_at": exp})
 	case "GET /v1/agents":
 		f.mu.Lock()
-		f.bearer, f.origin = r.Header.Get("Authorization"), r.RemoteAddr+" "+r.Host
+		f.bearer, f.origin, f.query = r.Header.Get("Authorization"), r.RemoteAddr+" "+r.Host, r.URL.RawQuery
+		list := f.agents
 		f.mu.Unlock()
 		if _, err := f.tokens.Verify(strings.TrimPrefix(f.bearer, "Bearer ")); err != nil {
 			fail(http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		if list != "" {
+			_, _ = w.Write([]byte(list))
 			return
 		}
 		_, _ = w.Write([]byte(`[{"id":"0190a000-0000-7000-8000-000000000001","name":"<script>alert(1)</script>","status":"active","wallet_address":"0xabc","key_prefix":"alw_ABCD","rules":{"per_purchase":"1.50","daily":"10.00","any_seller":false,"allowed_sellers":["seller"],"blocked_categories":[],"version":1},"created_at":"2026-12-05T00:00:00Z"}]`))
@@ -229,6 +247,52 @@ func TestLogin_SetsAHardenedCookieOrShowsAnError(t *testing.T) {
 	g.h.ServeHTTP(rec, tls)
 	if c := sessionCookie(t, rec); c == nil || !c.Secure {
 		t.Errorf("over TLS the cookie must be Secure: %v", c)
+	}
+}
+
+// A TLS-terminating proxy hides r.TLS, so a hosted gateway marks every cookie write Secure: set, renew and clear.
+func TestSessionCookie_HostedAlwaysSecure(t *testing.T) {
+	g := newRig(t)
+	g.h = New(Deps{API: g.api, Tokens: g.toks, Hosted: true, PublicURL: "https://demo.example"})
+	if c := g.login(t); !c.Secure {
+		t.Errorf("log-in cookie %+v is not Secure", c)
+	}
+	c := g.login(t)
+	if renewed := sessionCookie(t, g.do(http.MethodGet, "/agents", nil, c)); renewed == nil || !renewed.Secure {
+		t.Errorf("renewed cookie %+v is not Secure", renewed)
+	}
+	if cleared := sessionCookie(t, g.do(http.MethodPost, "/logout", nil, c)); cleared == nil || !cleared.Secure || cleared.MaxAge >= 0 {
+		t.Errorf("clearing cookie %+v is not a Secure clear", cleared)
+	}
+}
+
+const signupDemo = "This is a demo: wallets hold testnet USDC and card money is simulated."
+
+func TestSignup_Hosted_SaysItIsADemo(t *testing.T) {
+	g := newRig(t)
+	g.h = New(Deps{API: g.api, Tokens: g.toks, Hosted: true, PublicURL: "https://demo.example"})
+	if body := g.do(http.MethodGet, "/signup", nil, nil).Body.String(); !strings.Contains(body, signupDemo) {
+		t.Errorf("hosted sign-up page lacks the demo sentence: %s", body)
+	}
+	if body := newRig(t).do(http.MethodGet, "/signup", nil, nil).Body.String(); strings.Contains(body, signupDemo) {
+		t.Error("the sign-up page says demo on a gateway that is not hosted")
+	}
+}
+
+const connectionsDemo = "Connect your own account on the Drizzle demo; its card money is simulated."
+
+func TestConnections_Hosted_DrizzleOfferedWithDemoNote(t *testing.T) {
+	g := newRig(t)
+	g.h = New(Deps{API: g.api, Tokens: g.toks, Hosted: true, PublicURL: "https://demo.example"})
+	body := g.do(http.MethodGet, "/connections", nil, g.login(t)).Body.String()
+	for _, want := range []string{connectionsDemo, `action="/connections"`, "Link Drizzle"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("hosted connections page lacks %q", want)
+		}
+	}
+	plain := newRig(t)
+	if body := plain.do(http.MethodGet, "/connections", nil, plain.login(t)).Body.String(); strings.Contains(body, connectionsDemo) {
+		t.Error("the connections page has the demo note on a gateway that is not hosted")
 	}
 }
 
@@ -488,5 +552,33 @@ func TestCreateAgent_ContinueIsGatedOnTheSavedKeyBox(t *testing.T) {
 	rec := g.do(http.MethodPost, "/agents", url.Values{"name": {"new one"}, "per_purchase": {"1.50"}, "daily": {"10.00"}, "idem": {"k"}}, g.login(t))
 	if !strings.Contains(rec.Body.String(), `<input type="checkbox" required>`) || !strings.Contains(rec.Body.String(), `action="/agents/0190a000-0000-7000-8000-000000000002"`) {
 		t.Errorf("Continue should submit to the new agent only after the box is ticked: %s", rec.Body)
+	}
+}
+
+func TestSignup_OverTheLimit_429WithRetryAfterAndTheSentence(t *testing.T) {
+	g := newRig(t)
+	rec := g.do(http.MethodPost, "/signup", url.Values{"email": {"limited@example.com"}, "password": {password}}, nil)
+	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != "1800" {
+		t.Fatalf("signup = %d, Retry-After %q; want 429 and the API's 1800", rec.Code, rec.Header().Get("Retry-After"))
+	}
+	if body := rec.Body.String(); !strings.Contains(body, "Too many sign-ups from this address. Try again later.") || !strings.Contains(body, `action="/signup"`) {
+		t.Errorf("the page does not show the sentence on the form: %s", body)
+	}
+	if sessionCookie(t, rec) != nil {
+		t.Error("a refused sign-up set a session cookie")
+	}
+}
+
+// Behind a proxy the API reads the client from X-Forwarded-For, so the page passes every line on; otherwise each
+// visitor would share the proxy's sign-up limit.
+func TestSignup_TheAPISeesTheForwardedFor(t *testing.T) {
+	g := newRig(t)
+	req := httptest.NewRequest(http.MethodPost, "/signup", strings.NewReader(url.Values{"email": {"new@example.com"}, "password": {password}}.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Add("X-Forwarded-For", "6.6.6.6")
+	req.Header.Add("X-Forwarded-For", "198.51.100.1")
+	g.h.ServeHTTP(httptest.NewRecorder(), req)
+	if !slices.Equal(g.api.forwarded, []string{"6.6.6.6", "198.51.100.1"}) {
+		t.Errorf("the API saw X-Forwarded-For %q", g.api.forwarded)
 	}
 }

@@ -25,6 +25,7 @@ import (
 	"github.com/Dentsun/allowance/internal/dbtest"
 	"github.com/Dentsun/allowance/internal/links"
 	"github.com/Dentsun/allowance/internal/purchases"
+	"github.com/Dentsun/allowance/internal/ratelimit"
 	"github.com/Dentsun/allowance/internal/tasks"
 	"github.com/Dentsun/allowance/internal/wallet"
 	"github.com/Dentsun/allowance/internal/x402"
@@ -90,7 +91,10 @@ type rig struct {
 	srv     *httptest.Server
 }
 
-func newRig(t *testing.T) *rig {
+func newRig(t *testing.T) *rig { return newRigLimited(t, nil) }
+
+// newRigLimited is a rig whose /mcp limits each agent with limit; nil means no limit.
+func newRigLimited(t *testing.T, limit *ratelimit.Limiter) *rig {
 	t.Helper()
 	pool := dbtest.New(t)
 	q := db.New(pool)
@@ -109,7 +113,7 @@ func newRig(t *testing.T) *rig {
 	cards := &fakeCards{}
 	reader := budget.NewReader(pool, balance, cards)
 	ts := tasks.New(clk, tasks.Limits{Steps: 30, Duration: 300 * time.Second, CostMicro: 500_000})
-	srv := httptest.NewServer(NewHandler(Deps{Pool: pool, Pay: pay, Reader: reader, Clock: clk, Tasks: ts}))
+	srv := httptest.NewServer(NewHandler(Deps{Pool: pool, Pay: pay, Reader: reader, Clock: clk, Tasks: ts, Limit: limit}))
 	t.Cleanup(srv.Close)
 	return &rig{t: t, pool: pool, q: q, owner: owner.ID, balance: balance, cards: cards, reader: reader, budget: b, pay: pay, tasks: ts, srv: srv}
 }

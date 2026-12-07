@@ -1,7 +1,8 @@
 // Command runner is an agent brain for tests and demos. With --brain=script it creates the agents a scenario
-// file describes, funds them on the local chain, and makes the file's MCP tool calls against the gateway,
-// failing when a result is not the one the file expects. With --brain=llm it claims the task the owner queued for
-// one agent and lets a language model drive it (ADR 0042); that brain runs only on a local machine, never in CI.
+// file describes, funds them on the local chain (never when ALLOWANCE_HOSTED is set), and makes the file's MCP tool
+// calls against the gateway, failing when a result is not the one the file expects. With --brain=llm it claims the
+// task the owner queued for one agent and lets a language model drive it (ADR 0042); that brain runs only on a local
+// machine, never in CI and never against a hosted gateway (ADR 0053).
 package main
 
 import (
@@ -18,6 +19,7 @@ import (
 	"strings"
 
 	"github.com/Dentsun/allowance/internal/brain"
+	"github.com/Dentsun/allowance/internal/config"
 	"github.com/Dentsun/allowance/internal/devchain"
 	"github.com/Dentsun/allowance/internal/scenario"
 )
@@ -84,21 +86,29 @@ func run(ctx context.Context, args []string, getenv func(string) string, out io.
 	if err != nil {
 		return err
 	}
+	hosted, err := config.ParseHosted(getenv("ALLOWANCE_HOSTED"))
+	if err != nil {
+		return err
+	}
 	email, password := getenv("ALLOWANCE_OWNER_EMAIL"), getenv("ALLOWANCE_OWNER_PASSWORD")
 	if email == "" || password == "" {
 		// A throwaway owner for this run: nobody needs to log in as it afterwards.
 		email, password = "runner-"+randomHex(8)+"@example.com", randomHex(16)
 	}
 	return scenario.Runner{
-		Gateway: *gateway, OwnerEmail: email, OwnerPassword: password, RPCURL: *rpc, Token: *token,
+		Gateway: *gateway, OwnerEmail: email, OwnerPassword: password, RPCURL: *rpc, Token: *token, Hosted: hosted,
 		Faults: scenario.ComposeFaults{File: *compose}, Out: out,
 	}.Run(ctx, sc)
 }
 
-// runLLM checks that the LLM brain may run here, in this order so each refusal names one condition: CI, then a non-local
-// environment, then the two keys, then the model's price. Only then is a provider built.
+// runLLM checks that the LLM brain may run here, in this order so each refusal names one condition: a hosted gateway
+// (an unparseable flag refuses too), then CI, then a non-local environment, then the two keys, then the model's price.
+// Only then is a provider built.
 func runLLM(ctx context.Context, getenv func(string) string, out io.Writer, gateway, model string, sellers []brain.Server) error {
+	hosted, hostedErr := config.ParseHosted(getenv("ALLOWANCE_HOSTED"))
 	switch {
+	case hosted || hostedErr != nil:
+		return errors.New("--brain=llm is off on a hosted gateway (ALLOWANCE_HOSTED): visitors drive agents with their own MCP clients")
 	case getenv("CI") != "":
 		return errors.New("--brain=llm is off when CI is set")
 	case getenv("ALLOWANCE_ENV") != "local":
