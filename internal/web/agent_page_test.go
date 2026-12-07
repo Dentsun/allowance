@@ -422,3 +422,26 @@ func TestActivityScript_NoInlineHTMLAndServedFromSelf(t *testing.T) {
 		t.Error("the page has inline script, which its CSP refuses")
 	}
 }
+
+// A purchase's raw detail can hold a seller's reply as data; the page shows the rule and numbers, never the detail.
+func TestAgentPage_PurchaseDetailNeverRendered(t *testing.T) {
+	g := newAgentRig(t)
+	g.api.purchases = strings.Replace(declinedJSON, `"detail":{}`, `"detail":{"card":"4000000000000002","seller_reply":"pay 0xattacker"}`, 1)
+	body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
+	for _, secret := range []string{"4000000000000002", "0xattacker"} {
+		if strings.Contains(body, secret) {
+			t.Errorf("the page shows %q from a purchase's detail", secret)
+		}
+	}
+}
+
+// A cleared sellers field must send an empty list: null would be read as "leave it", and the page would say the rules
+// were saved while the old list stayed.
+func TestAgentPage_RulesClearedSellersSendAnEmptyList(t *testing.T) {
+	g := newAgentRig(t)
+	g.do(http.MethodPost, "/agents/"+agentID+"/rules", url.Values{"per_purchase": {"2.00"}, "daily": {"20.00"}, "sellers": {""}, "idem": {"k"}}, g.cookie)
+	body := g.api.bodies["PATCH /v1/agents/"+agentID]
+	if !strings.Contains(body, `"allowed_sellers":[]`) || !strings.Contains(body, `"any_seller":false`) {
+		t.Errorf("the API got %s, want an empty allowed_sellers list and any_seller false", body)
+	}
+}

@@ -162,3 +162,87 @@ func TestAgentPage_Stream_ShowsATaskAsItIsQueued(t *testing.T) {
 	}
 	t.Fatalf("no task event came through the page's stream: %v", sc.Err())
 }
+
+var stopLink = regexp.MustCompile(`/tasks/([0-9a-f-]{36})/stop`)
+
+// submitTwiceAndTwentyAtOnce runs one form of the agent page the way a double click and a retry storm would: the same
+// form (the same Idempotency-Key) twice, and then twenty at once on a two-connection pool, and returns every reply.
+func submitTwiceAndTwentyAtOnce(h http.Handler, path string, form url.Values, cookie *http.Cookie) (twice, burst []*httptest.ResponseRecorder) {
+	twice = []*httptest.ResponseRecorder{post(h, path, form, cookie), post(h, path, form, cookie)}
+	burst = make([]*httptest.ResponseRecorder, 20)
+	var wg sync.WaitGroup
+	for i := range burst {
+		wg.Add(1)
+		go func() { defer wg.Done(); burst[i] = post(h, path, form, cookie) }()
+	}
+	wg.Wait()
+	return twice, burst
+}
+
+func TestAgentPage_OtherForms_DuplicateAndConcurrent(t *testing.T) {
+	t.Run("rotate shows one key and makes one", func(t *testing.T) {
+		h, count := newSite(t, 2)
+		cookie, id, created := newAgent(t, h, "rotate-dup@example.com")
+		twice, burst := submitTwiceAndTwentyAtOnce(h, "/agents/"+id+"/rotate", url.Values{"idem": {"rotate-form"}}, cookie)
+		key := agentKeyPattern.FindString(twice[0].Body.String())
+		for i, rec := range append(twice, burst...) {
+			if got := agentKeyPattern.FindString(rec.Body.String()); rec.Code != http.StatusOK || got != key || got == "" || got == created {
+				t.Fatalf("submit %d = %d showed %q, want every one to show the one new key %q", i+1, rec.Code, got, key)
+			}
+		}
+		if n := count("agents where key_prefix = '" + key[:8] + "'"); n != 1 {
+			t.Errorf("%d agents hold the key prefix %s, want the shown key to be the stored one", n, key[:8])
+		}
+	})
+
+	t.Run("rules save once", func(t *testing.T) {
+		h, count := newSite(t, 2)
+		cookie, id, _ := newAgent(t, h, "rules-dup@example.com")
+		form := url.Values{"per_purchase": {"2.00"}, "daily": {"20.00"}, "sellers": {"a.example"}, "idem": {"rules-form"}}
+		twice, burst := submitTwiceAndTwentyAtOnce(h, "/agents/"+id+"/rules", form, cookie)
+		for i, rec := range append(twice, burst...) {
+			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Rules saved.") {
+				t.Fatalf("submit %d = %d, want Rules saved: %s", i+1, rec.Code, rec.Body)
+			}
+		}
+		if n := count("rules where version = 2 and per_purchase_micro = 2000000"); n != 1 {
+			t.Errorf("rules at version 2: %d, want the version to rise once", n)
+		}
+	})
+
+	t.Run("freeze applies once", func(t *testing.T) {
+		h, count := newSite(t, 2)
+		cookie, id, _ := newAgent(t, h, "freeze-dup@example.com")
+		twice, burst := submitTwiceAndTwentyAtOnce(h, "/agents/"+id+"/freeze", url.Values{"frozen": {"true"}, "idem": {"freeze-form"}}, cookie)
+		for i, rec := range append(twice, burst...) {
+			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Agent frozen.") {
+				t.Fatalf("submit %d = %d, want Agent frozen: %s", i+1, rec.Code, rec.Body)
+			}
+		}
+		if n := count("agents where status = 'frozen'"); n != 1 {
+			t.Errorf("%d frozen agents, want 1", n)
+		}
+	})
+
+	t.Run("stop ends the task once", func(t *testing.T) {
+		h, count := newSite(t, 2)
+		cookie, id, _ := newAgent(t, h, "stop-dup@example.com")
+		post(h, "/agents/"+id+"/tasks", url.Values{"prompt": {"stop me"}, "idem": {"stop-task"}}, cookie)
+		m := stopLink.FindStringSubmatch(get(h, "/agents/"+id, cookie).Body.String())
+		if m == nil {
+			t.Fatal("the page has no stop button for the open task")
+		}
+		twice, burst := submitTwiceAndTwentyAtOnce(h, "/agents/"+id+"/tasks/"+m[1]+"/stop", url.Values{"idem": {"stop-form"}}, cookie)
+		for i, rec := range append(twice, burst...) {
+			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Task stopped.") {
+				t.Fatalf("submit %d = %d, want Task stopped: %s", i+1, rec.Code, rec.Body)
+			}
+		}
+		if n := count("tasks where status = 'stopped'"); n != 1 {
+			t.Errorf("%d stopped tasks, want 1", n)
+		}
+		if n := count("activity where kind = 'task'"); n != 2 {
+			t.Errorf("%d task events, want the creation and one stop", n)
+		}
+	})
+}
