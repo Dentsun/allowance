@@ -29,6 +29,8 @@ const usage = `usage: allowancectl <command>
   agent list
   agent freeze <id> | unfreeze <id>
   agent allow-seller <id> <host>
+  agent withdraw <id> <to-address> <amount> [--key K]   withdraw USDC from the agent's wallet
+  agent withdrawals <id>
   fund <wallet-address> <amount>             mint mock USDC on the local chain (demo only)
 
 environment: ALLOWANCE_GATEWAY_URL (default http://127.0.0.1:8081), ALLOWANCE_OWNER_EMAIL, ALLOWANCE_OWNER_PASSWORD`
@@ -123,8 +125,64 @@ func agentCommand(ctx context.Context, c *ownerclient.Client, verb string, args 
 		}
 		_, _ = fmt.Fprintf(out, "%s may pay: %s\n", a.Id, strings.Join(a.Rules.AllowedSellers, ", "))
 		return nil
+	case "withdraw":
+		return withdraw(ctx, c, args, out)
+	case "withdrawals":
+		if len(args) != 1 {
+			return errors.New(usage)
+		}
+		id, err := uuid.Parse(args[0])
+		if err != nil {
+			return err
+		}
+		list, err := c.ListWithdrawals(ctx, id)
+		if err != nil {
+			return err
+		}
+		w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+		_, _ = fmt.Fprintln(w, "ID\tSTATUS\tAMOUNT\tTO\tTX")
+		for _, x := range list {
+			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", x.Id, x.Status, x.Amount, x.ToAddress, x.TxHash)
+		}
+		return w.Flush()
 	}
 	return errors.New(usage)
+}
+
+// withdraw sends one withdrawal; --key may come anywhere among the arguments. Without it a fresh key is made and
+// printed before the request, so a reply lost on the way back can be retried without a second withdrawal.
+func withdraw(ctx context.Context, c *ownerclient.Client, args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("agent withdraw", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	key := fs.String("key", "", "the Idempotency-Key")
+	var positional []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			return err
+		}
+		if fs.NArg() == 0 {
+			break
+		}
+		positional = append(positional, fs.Arg(0))
+		args = fs.Args()[1:]
+	}
+	if len(positional) != 3 {
+		return errors.New(usage)
+	}
+	id, err := uuid.Parse(positional[0])
+	if err != nil {
+		return err
+	}
+	if *key == "" {
+		*key = uuid.NewString()
+		_, _ = fmt.Fprintf(out, "key         %s (repeat with --key %s to retry safely)\n", *key, *key)
+	}
+	w, err := c.Withdraw(ctx, id, *key, api.WithdrawalCreate{ToAddress: positional[1], Amount: positional[2]})
+	if err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(out, "withdrawal  %s\nstatus      %s\namount      %s USDC\nto          %s\n", w.Id, w.Status, w.Amount, w.ToAddress)
+	return nil
 }
 
 func create(ctx context.Context, c *ownerclient.Client, args []string, out io.Writer) error {
