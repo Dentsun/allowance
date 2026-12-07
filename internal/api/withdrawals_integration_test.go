@@ -116,6 +116,24 @@ func TestWithdraw_Duplicate(t *testing.T) {
 	wantError(t, e.withdraw(context.Background(), token, a.Id, "w1", withdrawalBody(to, "2.00")), http.StatusConflict, "idempotency_conflict")
 }
 
+// The idempotency row is swept after 24 hours; the withdrawal's own link still refuses the key for that agent.
+func TestWithdraw_KeyReusedAfterTheSweep_Conflict(t *testing.T) {
+	e, anvil, _ := newChainEnv(t, dbtest.New(t))
+	ownerID, token := e.signUp("w@example.com")
+	a := fundedAgent(e, anvil, token, 5*usdc)
+	body := withdrawalBody(newAddress(t), "1.00")
+	if r := e.withdraw(context.Background(), token, a.Id, "k-sweep", body); r.Code != http.StatusAccepted {
+		t.Fatalf("first: %d %s", r.Code, r.Body)
+	}
+	if _, err := e.pool.Exec(context.Background(), "delete from idempotency where owner_id = $1 and key = $2", ownerID, "k-sweep"); err != nil {
+		t.Fatal(err)
+	}
+	wantError(t, e.withdraw(context.Background(), token, a.Id, "k-sweep", body), http.StatusConflict, "idempotency_conflict")
+	if n := e.count("select count(*) from withdrawals where agent_id = $1", a.Id); n != 1 {
+		t.Fatalf("%d rows, want 1", n)
+	}
+}
+
 func TestWithdraw_Concurrent(t *testing.T) {
 	e, anvil, rec := newChainEnv(t, dbtest.NewLimited(t, 2))
 	_, token := e.signUp("w@example.com")

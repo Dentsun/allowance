@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -91,7 +92,12 @@ func TestTestnet_AgentBuysOneNFT(t *testing.T) {
 	if err != nil {
 		t.Fatalf("amount %q: %v", first.Amount, err)
 	}
-	if after := walletAvailable(t, s); before-after != paid {
+	// A public RPC may answer from a node a block behind the one that mined the payment, so the drop may show late.
+	after := walletAvailable(t, s)
+	for deadline := time.Now().Add(30 * time.Second); before-after < paid && time.Now().Before(deadline); after = walletAvailable(t, s) {
+		time.Sleep(2 * time.Second)
+	}
+	if before-after != paid {
 		t.Fatalf("available went from %s to %s, want down by %s once", money.Format(before), money.Format(after), first.Amount)
 	}
 	t.Logf("request_id %s, purchase %s, transaction %s", requestID, first.PurchaseID, first.PaymentRef)
