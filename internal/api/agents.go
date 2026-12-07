@@ -142,6 +142,10 @@ func (s *server) CreateAgent(w http.ResponseWriter, r *http.Request, _ CreateAge
 		}
 		err = q.AddAllowedSeller(r.Context(), db.AddAllowedSellerParams{AgentID: agent.ID, Host: host})
 	}
+	// Last, so the day row it locks is held only until the commit.
+	if err == nil && s.faucet != nil {
+		err = s.grantFaucet(r.Context(), q, agent.ID)
+	}
 	if err != nil {
 		writeInternal(w, r, "create agent: insert", err)
 		return

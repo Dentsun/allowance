@@ -47,6 +47,8 @@ type Deps struct {
 	Done <-chan struct{}
 	// Withdrawals runs owner withdrawals from agent wallets. Nil makes a withdrawal answer 503 withdrawals_off.
 	Withdrawals *purchases.Service
+	// Faucet grants each new agent testnet USDC (ADR 0055). Nil means the faucet is off.
+	Faucet *Faucet
 }
 
 // NewRouter returns the gateway's routes: /healthz and /readyz, /mcp when given, and the /v1 API behind its middlewares.
@@ -69,7 +71,7 @@ func NewRouter(d Deps) http.Handler {
 		d.ActivityPoll = time.Second
 	}
 	srv := &server{pool: d.Pool, tokens: d.Tokens, wallets: d.Wallets, clock: d.Clock, issuers: d.Issuers, issuerSecrets: d.IssuerSecrets, links: d.Links,
-		tasks: d.Tasks, balances: d.Balances, activityPoll: d.ActivityPoll, done: d.Done, withdrawals: d.Withdrawals}
+		tasks: d.Tasks, balances: d.Balances, activityPoll: d.ActivityPoll, done: d.Done, withdrawals: d.Withdrawals, faucet: d.Faucet}
 	// The runner routes take an agent key, not an owner token, so they sit outside /v1 and its guard, as /mcp does.
 	if d.Tasks != nil {
 		r.Group(func(runner chi.Router) {

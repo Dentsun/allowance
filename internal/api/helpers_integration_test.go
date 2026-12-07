@@ -196,8 +196,9 @@ func newEnvWithoutAgentIssuer(t *testing.T) *env {
 	return newEnvWith(t, dbtest.New(t), false, nil, nil)
 }
 
-// newEnvWith builds an env. A nil clk starts a fake clock at t0; a nil withdrawals leaves withdrawals off.
-func newEnvWith(t *testing.T, pool *pgxpool.Pool, agentIssuer bool, clk *clock.Fake, withdrawals *purchases.Service) *env {
+// newEnvWith builds an env. A nil clk starts a fake clock at t0; a nil withdrawals leaves withdrawals off. Each opt
+// changes the router's Deps before the router is built.
+func newEnvWith(t *testing.T, pool *pgxpool.Pool, agentIssuer bool, clk *clock.Fake, withdrawals *purchases.Service, opts ...func(*api.Deps)) *env {
 	t.Helper()
 	if clk == nil {
 		clk = clock.NewFake(t0)
@@ -227,12 +228,16 @@ func newEnvWith(t *testing.T, pool *pgxpool.Pool, agentIssuer bool, clk *clock.F
 	ts := tasks.New(clk, tasks.Limits{Steps: 30, Duration: 300 * time.Second, CostMicro: 500_000})
 	chain := &fakeWallet{micros: 12_500_000}
 	reader := budget.NewReader(pool, chain, l)
-	h := api.NewRouter(api.Deps{
+	deps := api.Deps{
 		Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: api.DeriveFingerprintKey(testKey),
 		Replies: replies, Wallets: wallets, Clock: clk,
 		Issuers:       map[string]api.IssuerTarget{issuer.Drizzle: {Verifier: v, BaseURL: "http://drizzle.test"}},
 		IssuerSecrets: issuerSecrets, Links: l, Tasks: ts, Balances: reader, ActivityPoll: 20 * time.Millisecond, Withdrawals: withdrawals,
-	})
+	}
+	for _, opt := range opts {
+		opt(&deps)
+	}
+	h := api.NewRouter(deps)
 	return &env{t: t, pool: pool, h: h, clk: clk, issuer: f, verifier: v, spy: spy, links: l, tasks: ts, wallet: chain, reader: reader}
 }
 
