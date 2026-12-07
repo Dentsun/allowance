@@ -54,6 +54,25 @@ type AllowedSeller struct {
 	PayeeAddress string
 }
 
+type FaucetDay struct {
+	UsageDate time.Time
+	Granted   int32
+}
+
+type FaucetGrant struct {
+	ID          uuid.UUID
+	AgentID     uuid.UUID
+	AmountMicro int64
+	Status      string
+	Reason      string
+	Nonce       []byte
+	TxHash      string
+	UsageDate   time.Time
+	ValidBefore *time.Time
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
 type Idempotency struct {
 	OwnerID     uuid.UUID
 	Key         string
