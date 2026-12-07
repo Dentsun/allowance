@@ -57,7 +57,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, out io.
 	var sellers []brain.Server
 	fs.Func("seller-mcp", "name=url of a seller MCP server the llm brain may use; repeatable", func(v string) error {
 		name, url, ok := strings.Cut(v, "=")
-		if !ok || !sellerName.MatchString(name) || !(strings.HasPrefix(url, "http://") || strings.HasPrefix(url, "https://")) {
+		if !ok || !sellerName.MatchString(name) || (!strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://")) {
 			return errors.New("--seller-mcp must be name=url with a lowercase name and an http or https URL")
 		}
 		sellers = append(sellers, brain.Server{Name: name, URL: url})

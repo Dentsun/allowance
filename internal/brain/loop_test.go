@@ -306,7 +306,7 @@ func TestRun_SellerServer_ToolsArePrefixedAndResultsMarkedAsData(t *testing.T) {
 }
 
 func TestLLM_KeyNeverLogged(t *testing.T) {
-	const secret = "sk-ant-api03-THE-SECRET-VALUE"
+	const secret = "sk-ant-api03-THE-SECRET-VALUE" //nolint:gosec // test value
 	k := brain.Secret(secret)
 	for _, s := range []string{
 		fmt.Sprint(k), fmt.Sprintf("%v %+v %#v %s", k, k, k, k),

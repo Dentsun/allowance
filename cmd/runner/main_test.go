@@ -106,7 +106,7 @@ func TestLLM_BadSellerFlag_Refused(t *testing.T) {
 // A real provider against an httptest server that rejects the key: the run fails with the plain sentence and the
 // key appears nowhere the operator can see.
 func TestLLM_WrongKey_RunFailsPlainlyAndKeyNeverLogged(t *testing.T) {
-	const secret = "sk-ant-the-key-that-must-not-leak"
+	const secret = "sk-ant-the-key-that-must-not-leak" //nolint:gosec // test value
 	gateway := http.NewServeMux()
 	gateway.HandleFunc("POST /runner/tasks/claim", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"id":"0197d0a8-0000-7000-8000-000000000001","prompt":"p","status":"running","max_seconds":30,"max_cost":"0.50"}`)
