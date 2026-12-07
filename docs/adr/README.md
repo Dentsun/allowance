@@ -65,6 +65,7 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 - 0045 Withdrawals: owner-only, under the wallet lock, signed by the agent wallet and sent by a relayer
 - 0046 Refunds: the reconciler reads the shop's order hourly and releases the reservation once
 - 0047 The Drizzle adapter follows Drizzle's sub-account contract (drizzle ADR 0077)
+- 0048 Two balances: one shared read, and every chain or issuer read bounded at 5 seconds
 - 0049 The task gate is one SDK middleware with a conditional step; runners claim and report cost by agent key
 
 ## Adding one

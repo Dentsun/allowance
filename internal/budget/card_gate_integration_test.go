@@ -5,7 +5,9 @@ package budget_test
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -115,4 +117,51 @@ func TestCardGate_ClosingLink_NoFundingSource(t *testing.T) {
 	d := r.declined(t, req(a, "card", unit), reasons.NoFundingSource, budget.RuleFundingSource)
 	wantValues(t, d, map[string]int64{"amount_micro": unit})
 	r.approved(t, req(a, "wallet", unit))
+}
+
+// One daily counter covers both rails: twenty payments at once, ten by card and ten from the wallet, against a limit
+// of ten units, approve exactly ten between them and leave the counter at the limit.
+func TestTwoSources_ConcurrentCardAndWallet_DailyLimitHolds(t *testing.T) {
+	r := newRig(t, dbtest.NewLimited(t, 2))
+	a := r.agent(t, agentOpts{per: 5 * unit, daily: 10 * unit})
+	r.linked(t, a)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	outs := make([]budget.Outcome, 20)
+	errs := make([]error, 20)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range outs {
+		source := "card"
+		if i%2 == 1 {
+			source = "wallet"
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			outs[i], errs[i] = r.svc.Reserve(ctx, req(a, source, unit))
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	approved := map[string]int{}
+	for i, out := range outs {
+		if errs[i] != nil {
+			t.Fatalf("call %d: %v", i, errs[i])
+		}
+		if out.Decline == nil {
+			approved[out.Purchase.Source]++
+		} else if out.Decline.Rule != budget.RuleDailyLimit {
+			t.Errorf("call %d declined by %s, want the daily limit", i, out.Decline.Rule)
+		}
+	}
+	if total := approved["card"] + approved["wallet"]; total != 10 {
+		t.Errorf("%d approved (%v), want exactly 10 across both sources", total, approved)
+	}
+	if got := r.used(t, a, today()); got != 10*unit {
+		t.Errorf("counter = %d, want %d", got, 10*unit)
+	}
 }

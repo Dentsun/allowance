@@ -124,7 +124,7 @@ func run() error {
 	defer stop()
 	router := api.NewRouter(api.Deps{Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: api.DeriveFingerprintKey(cfg.JWTKey), Replies: replies, Wallets: wallets,
 		Issuers: issuers, IssuerSecrets: issuerSecrets, Links: agentLinks, Tasks: taskSvc, Done: ctx.Done(),
-		MCP: mcp.NewHandler(mcp.Deps{Pool: pool, Pay: pay, Balances: chain, Tasks: taskSvc})})
+		MCP: mcp.NewHandler(mcp.Deps{Pool: pool, Pay: pay, Reader: budget.NewReader(pool, chain, agentLinks), Tasks: taskSvc})})
 	srv := &http.Server{
 		Addr:              net.JoinHostPort(cfg.HTTPHost, strconv.Itoa(cfg.HTTPPort)),
 		Handler:           web.New(web.Deps{API: router, Tokens: tokens}),
