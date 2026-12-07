@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -52,6 +53,7 @@ type testShop struct {
 	droppedKeys  []string
 	sessionReads int
 	seq          int
+	traced       map[string]string // "METHOD /path" to the traceparent that request carried
 
 	priceBump   bool                // the total rises by 100 cents after the first read of a session
 	psp         string              // the provider the sessions name; empty means mock
@@ -222,7 +224,20 @@ func (s *testShop) reads() int {
 	return s.sessionReads
 }
 
+// traceparents returns the traceparent header of each request the shop has seen, by method and path.
+func (s *testShop) traceparents() map[string]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return maps.Clone(s.traced)
+}
+
 func (s *testShop) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	if s.traced == nil {
+		s.traced = map[string]string{}
+	}
+	s.traced[r.Method+" "+r.URL.Path] = r.Header.Get("traceparent")
+	s.mu.Unlock()
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == "/v1/merchant":
 		s.mu.Lock()
