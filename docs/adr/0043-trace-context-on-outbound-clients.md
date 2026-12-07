@@ -27,3 +27,9 @@ B18 follows one purchase from `pay_checkout` to the issuer's hold in one trace, 
 - Two direct dependencies, pinned to lines that build on Go 1.25.4.
 - B14's full check waits for Drizzle's settlement; until A5.5 passes it, only the gateway check runs.
 - The smoke wiring that starts a collector is ADR 0044's, not this ADR's.
+
+## Amendment when built (A5.2, 2026-12-06)
+
+- **`otelhttp` is v0.70.0, not v0.69.0.** `otlptracehttp` v1.46.0 requires it, and it builds on Go 1.25.4 (Shop3 and Drizzle run it); `go.opentelemetry.io/otel/sdk` v1.46.0 joins as the third direct module, because the tracer provider is the SDK's. Resolving this also raised `golang.org/x/oauth2` from v0.35.0 to v0.36.0 and added `golang.org/x/net`, `google.golang.org/grpc` and `google.golang.org/protobuf` as indirect modules.
+- **The chain RPC's span carries no URL.** `otelhttp` records the full URL on a client span, and a chain RPC provider's key is often in its path or query (P4), so the RPC client uses a small transport that starts a span named `chain rpc` with no URL and injects `traceparent`. The other clients use `otelhttp`, whose spans hold the URL.
+- **Without an exporter the provider still makes span contexts,** so `traceparent` is sent and a caller's trace continues; only the export is off.
