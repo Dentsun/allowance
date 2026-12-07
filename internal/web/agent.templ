@@ -182,10 +182,18 @@ templ todayPanel(p agentPage) {
 						<span class="label">Closed, so nothing more can be spent</span>
 					}
 				</div>
-				<svg class="bar" viewBox="0 0 100 6" preserveAspectRatio="none" role="img" aria-label={ t.Percent + " percent of the daily limit spent" }>
-					<rect class="bar-track" width="100" height="6" rx="3"></rect>
-					<rect class="bar-fill" width={ t.Percent } height="6" rx="3"></rect>
-				</svg>
+				<div class="stack tight bar-group">
+					<svg class="bar" viewBox="0 0 100 6" preserveAspectRatio="none" role="img" aria-label={ t.Percent + " percent of the daily limit spent" }>
+						<rect class="bar-track" width="100" height="6" rx="3"></rect>
+						<rect class="bar-card" width={ t.CardPct } height="6"></rect>
+						<rect class="bar-wallet" x={ t.CardPct } width={ t.WalletPct } height="6"></rect>
+					</svg>
+					<ul class="legend tabular">
+						<li><span class="swatch swatch-card"></span>Card { usd(t.Card) }</li>
+						<li><span class="swatch swatch-wallet"></span>USDC { usd(t.Wallet) }</li>
+					</ul>
+					<span class="hint">{ declinedToday(t.Declined) }</span>
+				</div>
 			} else {
 				<p class="empty">Today's spending could not be read right now. Reload to try again.</p>
 			}
@@ -399,8 +407,13 @@ func cardText(c api.CardBalance) string {
 	return "connected."
 }
 
-// today is the Today band: what the daily limit has left, from the one daily counter both rails reserve against.
-type today struct{ Left, Spent, Percent string }
+// today is the Today band: what the daily limit has left, from the one daily counter both rails reserve against, and
+// how that spending splits between the rails (ADR 0058). The two bar percentages are whole numbers that never add up
+// to more than 100.
+type today struct {
+	Left, Spent, Percent, Card, Wallet, CardPct, WalletPct string
+	Declined                                               int64
+}
 
 // todayOf is false when the counter or the limit cannot be read, so the page never shows a computed guess.
 func todayOf(p agentPage) (today, bool) {
@@ -412,8 +425,25 @@ func todayOf(p agentPage) (today, bool) {
 	if errSpent != nil || errLimit != nil || limit <= 0 {
 		return today{}, false
 	}
-	pct := min(spent*100/limit, 100)
-	return today{Left: money.Format(max(limit-spent, 0)), Spent: money.Format(spent), Percent: strconv.FormatInt(pct, 10)}, true
+	split := p.Balances.Today
+	cardPct := min(split.CardMicro*100/limit, 100)
+	walletPct := min(split.WalletMicro*100/limit, 100-cardPct)
+	return today{
+		Left: money.Format(max(limit-spent, 0)), Spent: money.Format(spent), Percent: strconv.FormatInt(min(spent*100/limit, 100), 10),
+		Card: money.Format(split.CardMicro), Wallet: money.Format(split.WalletMicro),
+		CardPct: strconv.FormatInt(cardPct, 10), WalletPct: strconv.FormatInt(walletPct, 10), Declined: split.Declined,
+	}, true
+}
+
+// declinedToday says how many payments the owner's rules refused today.
+func declinedToday(n int64) string {
+	switch n {
+	case 0:
+		return "No payments declined by your rules today"
+	case 1:
+		return "1 payment declined by your rules today"
+	}
+	return strconv.FormatInt(n, 10) + " payments declined by your rules today"
 }
 
 // before is what a balance was before money set aside was taken out of it, so the page shows the whole equation.

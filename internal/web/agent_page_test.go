@@ -556,3 +556,31 @@ func TestAgentPage_NoLast4_ShowsNoDigits(t *testing.T) {
 		t.Error("a card whose read carries no last four must show no masked digits")
 	}
 }
+
+// ADR 0058: the Today band splits the day's spending by rail in a two-colour bar and a legend, and counts the payments
+// the rules declined. The bar's two parts are whole percents of the daily limit and never add up to more than 100.
+func TestAgentPage_TodayBand_LegendAndDeclined(t *testing.T) {
+	g := newAgentRig(t)
+	g.api.balances = strings.Replace(bothJSON, `"spent_today":"3.50"`, `"spent_today":"3.50","today":{"card_micro":2000000,"wallet_micro":1500000,"declined":2}`, 1)
+	body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
+	for _, want := range []string{
+		"Card $2.00", "USDC $1.50", "2 payments declined by your rules today",
+		`<rect class="bar-card" width="20" height="6"></rect>`, `<rect class="bar-wallet" x="20" width="15" height="6"></rect>`,
+		`aria-label="35 percent of the daily limit spent"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the Today band lacks %s", want)
+		}
+	}
+
+	g.api.balances = strings.Replace(bothJSON, `"spent_today":"3.50"`, `"spent_today":"10.00","today":{"card_micro":9000000,"wallet_micro":9000000,"declined":1}`, 1)
+	body = g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
+	if !strings.Contains(body, `<rect class="bar-wallet" x="90" width="10" height="6"></rect>`) || !strings.Contains(body, "1 payment declined by your rules today") {
+		t.Errorf("a split past the limit is clipped to 100 percent, and one decline is said in the singular: %s", body)
+	}
+
+	g.api.balances = bothJSON
+	if body = g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String(); !strings.Contains(body, "Card $0.00") || !strings.Contains(body, "No payments declined by your rules today") {
+		t.Error("a day with no spending shows zero on both rails and no declines")
+	}
+}

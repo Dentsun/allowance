@@ -211,7 +211,14 @@ templ agentsView(p agentsPage) {
 											</div>
 										</td>
 									<td class="tabular">{ usd(a.Rules.PerPurchase) }</td>
-									<td class="tabular">{ usd(a.Rules.Daily) }</td>
+									<td>
+										<div class="cell">
+											<span class="tabular">{ usd(a.Rules.Daily) }</span>
+											if a.Balances != nil {
+												<span class="hint tabular">{ usd(spentToday(a.Balances.Today)) } spent today</span>
+											}
+										</div>
+									</td>
 									<td>{ sellers(a.Rules) }</td>
 								</tr>
 							}
@@ -267,6 +274,17 @@ templ overviewBand(o overview) {
 					<span class="t-figure-lg">{ o.USDC } USDC</span>
 				</div>
 			</div>
+			<div class="two-up">
+				<div class="well-box">
+					<div class="well-head"><span class="with-icon">@iconCard() Card spent today</span></div>
+					<span class="t-figure-lg">{ usd(o.TodayCard) }</span>
+				</div>
+				<div class="well-box">
+					<div class="well-head"><span class="with-icon">@iconCoin() USDC spent today</span><span>Testnet</span></div>
+					<span class="t-figure-lg">{ o.TodayUSDC } USDC</span>
+				</div>
+			</div>
+			<p class="hint">{ declinedToday(o.Declined) }</p>
 			if o.Missed > 0 {
 				<p class="status-warning">{ count(o.Missed, "agent") } did not answer in time, so the totals leave out what could not be read. Reload to try again.</p>
 			}
@@ -435,12 +453,13 @@ func count(n int, noun string) string {
 // overview is the card and USDC totals over what the API answered, and how many agents did not answer: one with no
 // balances (its wallet was not read) or whose card was not read. Each total adds only the part that was read.
 type overview struct {
-	Card, USDC string
-	Missed     int
+	Card, USDC, TodayCard, TodayUSDC string
+	Declined                         int64
+	Missed                           int
 }
 
 func overviewOf(agents []api.Agent) overview {
-	var card, usdc int64
+	var card, usdc, todayCard, todayUSDC, declined int64
 	var missed int
 	for _, a := range agents {
 		b := a.Balances
@@ -454,6 +473,9 @@ func overviewOf(agents []api.Agent) overview {
 			continue
 		}
 		usdc += wallet
+		todayCard += b.Today.CardMicro
+		todayUSDC += b.Today.WalletMicro
+		declined += b.Today.Declined
 		if b.Card.Status != nil && *b.Card.Status == "unavailable" {
 			missed++
 		} else if b.Card.Available != nil {
@@ -464,8 +486,14 @@ func overviewOf(agents []api.Agent) overview {
 			}
 		}
 	}
-	return overview{Card: money.Format(card), USDC: money.Format(usdc), Missed: missed}
+	return overview{
+		Card: money.Format(card), USDC: money.Format(usdc), Missed: missed,
+		TodayCard: money.Format(todayCard), TodayUSDC: money.Format(todayUSDC), Declined: declined,
+	}
 }
+
+// spentToday is what the daily limit counted today, the two rails together.
+func spentToday(t api.Today) string { return money.Format(t.CardMicro + t.WalletMicro) }
 
 // cardCell is one row's card balance, or the reason there is none.
 func cardCell(b *api.AgentBalances) string {

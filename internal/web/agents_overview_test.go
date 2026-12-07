@@ -95,3 +95,23 @@ func TestAgentsPage_RowsShowCardLast4UnderTheBalance(t *testing.T) {
 		t.Errorf("want the digits once, in mono, for the agent with a card (found %d)", n)
 	}
 }
+
+func TestAgentsPage_RowsAndOverviewShowToday(t *testing.T) {
+	_, body := agentsPageWith(t,
+		agentRow("1", "one", `{"wallet":`+walletOf10+`,"card":{"connected":true,"status":"active","available":"5.00","held":"0.00","currency":"USD"},"today":{"card_micro":3000000,"wallet_micro":500000,"declined":2}}`),
+		agentRow("2", "two", `{"wallet":`+walletOf2+`,"card":{"connected":false},"today":{"card_micro":0,"wallet_micro":1000000,"declined":1}}`),
+		agentRow("3", "chain down", ""),
+	)
+	for _, want := range []string{
+		`<span class="hint tabular">$3.50 spent today</span>`, `<span class="hint tabular">$1.00 spent today</span>`, // per row, beside the daily limit
+		`<span class="t-figure-lg">$3.00</span>`, `<span class="t-figure-lg">1.50 USDC</span>`, // the day's totals by rail
+		"3 payments declined by your rules today",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the agents page lacks %s", want)
+		}
+	}
+	if strings.Contains(body, "$0.00 spent today") {
+		t.Error("an agent that was not read shows no spent-today line")
+	}
+}

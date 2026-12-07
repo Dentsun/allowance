@@ -98,9 +98,15 @@ table.list { width: 100%; min-width: 640px; border-collapse: collapse; }
 
 /* Today: one headline figure, the line it comes from, and a bar of the limit spent. */
 .today { flex-direction: row; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: var(--space-6); padding: 28px var(--space-5); }
-.bar { flex: 1 1 300px; max-width: 440px; height: 6px; }
+.bar { width: 100%; height: 6px; }
 .bar-track { fill: rgba(255,255,255,0.1); }
-.bar-fill { fill: var(--ink-muted); }
+.bar-card { fill: var(--highlight); }
+.bar-wallet { fill: var(--accent); }
+.bar-group { flex: 1 1 300px; max-width: 440px; }
+.legend { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); margin: 0; padding: 0; list-style: none; font-size: 13px; line-height: 20px; color: var(--ink-muted); }
+.swatch { display: inline-block; width: 10px; height: 10px; margin-right: var(--space-2); border-radius: 2px; }
+.swatch-card { background: var(--highlight); }
+.swatch-wallet { background: var(--accent); }
 
 /* The live activity log: rows are built as text by activity.js. */
 .activity { list-style: none; margin: var(--space-3) 0 0; padding: 0; }
