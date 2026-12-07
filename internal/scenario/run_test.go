@@ -388,3 +388,51 @@ func TestRun_SmokeOnlyCheckIsNotRunInFakeMode(t *testing.T) {
 		t.Errorf("issuer calls = %v: against the real issuer the smoke-only check must run", iss.calls)
 	}
 }
+
+func TestRun_EvidenceHoldsEveryReplyAndTheKeysMade(t *testing.T) {
+	g := newFakeGateway(t)
+	sc, err := Parse([]byte(runDoc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runner(g, io.Discard, &recordedFaults{})
+	r.Evidence = &Evidence{}
+	if err := r.Run(context.Background(), sc); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(r.Evidence.Replies()); got != 7 {
+		t.Errorf("%d replies, want 7 (1 + 5 parallel + 1)", got)
+	}
+	for _, s := range r.Evidence.Replies() {
+		if !strings.Contains(s.Text, `"status"`) || !strings.Contains(s.Name, "pay_x402") {
+			t.Errorf("reply %+v does not read as a pay reply", s)
+		}
+	}
+	var keys []string
+	for _, k := range r.Evidence.Known() {
+		keys = append(keys, k.Label+"="+k.Value)
+	}
+	if strings.Join(keys, " ") != "agent key=alw_key1 agent key=alw_key2" || len(r.Evidence.AgentIDs()) != 2 {
+		t.Errorf("known %v, agents %v; want both agents' keys and IDs", keys, r.Evidence.AgentIDs())
+	}
+}
+
+func TestRun_EvidenceHoldsTheIssuerSecret(t *testing.T) {
+	g := newFakeGateway(t)
+	sc, err := Parse([]byte(issuerRunDoc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runner(g, io.Discard, nil)
+	r.Issuer, r.Evidence = &stubIssuer{}, &Evidence{}
+	if err := r.Run(context.Background(), sc); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, k := range r.Evidence.Known() {
+		found = found || (k.Label == "issuer secret" && k.Value == "stub-secret")
+	}
+	if !found {
+		t.Errorf("known = %v, want the issuer's pair secret", r.Evidence.Known())
+	}
+}

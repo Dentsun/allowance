@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/Dentsun/allowance/internal/api"
 )
 
@@ -110,5 +112,19 @@ func TestClient_SetDeliveryAddress(t *testing.T) {
 	}
 	if got.DeliveryAddress != "0x90f79bf6eb2c4f870365e785982e1f101e93b906" || key == "" {
 		t.Errorf("body %+v, idempotency key %q", got, key)
+	}
+}
+
+func TestClient_ListActivity(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/agents/0190a000-0000-7000-8000-000000000001/activity" || r.URL.Query().Get("limit") != "200" {
+			t.Errorf("%s %s, want GET .../activity?limit=200", r.Method, r.URL)
+		}
+		_, _ = w.Write([]byte(`[{"id":"0190a000-0000-7000-8000-000000000002","task_id":null,"kind":"tool_call","tool":"get_budget","input":{},"output":{"x":1},"created_at":"2030-01-01T00:00:00Z"}]`))
+	}))
+	defer srv.Close()
+	rows, err := New(srv.URL).ListActivity(context.Background(), uuid.MustParse("0190a000-0000-7000-8000-000000000001"))
+	if err != nil || len(rows) != 1 || rows[0].Tool != "get_budget" {
+		t.Fatalf("rows = %+v, %v", rows, err)
 	}
 }

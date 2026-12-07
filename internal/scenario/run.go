@@ -39,7 +39,9 @@ type Runner struct {
 	Shop string
 	// Issuer drives the card issuer for a scenario with an issuer setup; it may be nil for one without.
 	Issuer IssuerDriver
-	Out    io.Writer
+	// Evidence, when set, collects the tool replies and secrets of the run for a secret scan; it may be nil.
+	Evidence *Evidence
+	Out      io.Writer
 }
 
 // run is the state of one scenario run.
@@ -151,6 +153,7 @@ func (x *run) provision(ctx context.Context) error {
 			return fmt.Errorf("agent %s: %w", a.ID, err)
 		}
 		x.agents[a.ID] = id
+		x.Evidence.agent(id, key)
 		transport := &sdk.StreamableClientTransport{
 			Endpoint: x.Gateway + "/mcp", HTTPClient: &http.Client{Transport: bearer{key}, Timeout: callTimeout}, DisableStandaloneSSE: true,
 		}
@@ -252,7 +255,12 @@ func (r Runner) call(ctx context.Context, session *sdk.ClientSession, s Step) er
 	times := max(s.Times, 1)
 	replies := make([]any, times)
 	errs := make([]error, times)
-	one := func(i int) { replies[i], errs[i] = callTool(ctx, session, s.Tool, s.Args) }
+	one := func(i int) {
+		replies[i], errs[i] = callTool(ctx, session, s.Tool, s.Args)
+		if errs[i] == nil {
+			r.Evidence.reply(s.describe(), replies[i])
+		}
+	}
 	if s.Parallel {
 		var wg sync.WaitGroup
 		for i := range times {

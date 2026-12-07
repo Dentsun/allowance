@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"strings"
 )
 
 // Faults stands in for an outage by freezing a service of the local stack.
@@ -26,10 +27,21 @@ func (c ComposeFaults) Unpause(ctx context.Context, service string) error {
 	return c.run(ctx, "unpause", service)
 }
 
+// Logs returns everything a service has logged since the stack came up, for the secret scan.
+func (c ComposeFaults) Logs(ctx context.Context, service string) (string, error) {
+	out, err := c.compose(ctx, "logs", "--no-color", "--no-log-prefix", service)
+	return string(out), err
+}
+
 func (c ComposeFaults) run(ctx context.Context, verb, service string) error {
-	out, err := exec.CommandContext(ctx, "docker", "compose", "-f", c.File, verb, service).CombinedOutput() //nolint:gosec // the compose file is the operator's own setting and the service comes from a scenario file they chose to run
+	_, err := c.compose(ctx, verb, service)
+	return err
+}
+
+func (c ComposeFaults) compose(ctx context.Context, verb string, args ...string) ([]byte, error) {
+	out, err := exec.CommandContext(ctx, "docker", append([]string{"compose", "-f", c.File, verb}, args...)...).CombinedOutput() //nolint:gosec // the compose file is the operator's own setting and the service comes from a scenario file they chose to run
 	if err != nil {
-		return fmt.Errorf("docker compose %s %s: %w: %s", verb, service, err, out)
+		return nil, fmt.Errorf("docker compose %s %s: %w: %s", verb, strings.Join(args, " "), err, out)
 	}
-	return nil
+	return out, nil
 }
