@@ -1,12 +1,21 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/Dentsun/allowance/internal/brain"
 )
 
 func TestRun_RefusesWhatItCannotRun(t *testing.T) {
@@ -19,7 +28,7 @@ func TestRun_RefusesWhatItCannotRun(t *testing.T) {
 		args []string
 		want string
 	}{
-		"the llm brain":      {[]string{"--brain=llm", "--scenario=x.yaml"}, "not built"},
+		"the llm brain":      {[]string{"--brain=llm"}, "ALLOWANCE_ENV"},
 		"no scenario":        {[]string{"--brain=script"}, "--scenario"},
 		"a missing file":     {[]string{"--scenario=" + filepath.Join(dir, "nope.yaml")}, "nope.yaml"},
 		"an invalid file":    {[]string{"--scenario=" + bad}, "bogus"},
@@ -32,5 +41,98 @@ func TestRun_RefusesWhatItCannotRun(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: error = %v, want one mentioning %q", name, err, c.want)
 		}
+	}
+}
+
+func env(kv ...string) func(string) string {
+	m := map[string]string{}
+	for i := 0; i < len(kv); i += 2 {
+		m[kv[i]] = kv[i+1]
+	}
+	return func(k string) string { return m[k] }
+}
+
+// llmEnv is an environment where --brain=llm may run; a test removes or changes the one thing it is about.
+func llmEnv(override ...string) func(string) string {
+	base := []string{"ALLOWANCE_ENV", "local", "ALLOWANCE_MODEL_API_KEY", "sk-ant-test-value", "ALLOWANCE_AGENT_KEY", "alw_test"}
+	return env(append(base, override...)...)
+}
+
+func TestLLM_RefusesInCI(t *testing.T) {
+	err := run(context.Background(), []string{"--brain=llm"}, llmEnv("CI", "true"), io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "CI") {
+		t.Errorf("err = %v, want a refusal that names CI", err)
+	}
+}
+
+func TestLLM_RefusesOutsideLocal(t *testing.T) {
+	for _, e := range []string{"production", ""} {
+		err := run(context.Background(), []string{"--brain=llm"}, llmEnv("ALLOWANCE_ENV", e), io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "ALLOWANCE_ENV") {
+			t.Errorf("ALLOWANCE_ENV=%q: err = %v, want a refusal that names ALLOWANCE_ENV", e, err)
+		}
+	}
+}
+
+func TestLLM_MissingKey_PlainError(t *testing.T) {
+	cases := map[string]struct{ env, want string }{
+		"the model key": {"ALLOWANCE_MODEL_API_KEY", "ALLOWANCE_MODEL_API_KEY"},
+		"the agent key": {"ALLOWANCE_AGENT_KEY", "ALLOWANCE_AGENT_KEY"},
+	}
+	for name, c := range cases {
+		err := run(context.Background(), []string{"--brain=llm"}, llmEnv(c.env, ""), io.Discard)
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: err = %v, want one that names %s", name, err, c.want)
+		}
+	}
+}
+
+func TestLLM_UnpricedModel_Refused(t *testing.T) {
+	err := run(context.Background(), []string{"--brain=llm", "--model=claude-nobody-1"}, llmEnv(), io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "no price") {
+		t.Errorf("err = %v, want an unpriced-model refusal", err)
+	}
+}
+
+func TestLLM_BadSellerFlag_Refused(t *testing.T) {
+	for _, v := range []string{"shop", "=http://x", "Shop 3=http://x", "shop=ftp://x"} {
+		err := run(context.Background(), []string{"--brain=llm", "--seller-mcp=" + v}, llmEnv(), io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "seller-mcp") {
+			t.Errorf("--seller-mcp=%s: err = %v", v, err)
+		}
+	}
+}
+
+// A real provider against an httptest server that rejects the key: the run fails with the plain sentence and the
+// key appears nowhere the operator can see.
+func TestLLM_WrongKey_RunFailsPlainlyAndKeyNeverLogged(t *testing.T) {
+	const secret = "sk-ant-the-key-that-must-not-leak"
+	gateway := http.NewServeMux()
+	gateway.HandleFunc("POST /runner/tasks/claim", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"id":"0197d0a8-0000-7000-8000-000000000001","prompt":"p","status":"running","max_seconds":30,"max_cost":"0.50"}`)
+	})
+	mcpSrv := sdk.NewServer(&sdk.Implementation{Name: "allowance", Version: "v1"}, nil)
+	gateway.Handle("/mcp", sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return mcpSrv }, &sdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true}))
+	gw := httptest.NewServer(gateway)
+	defer gw.Close()
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, `{"type":"error","error":{"type":"authentication_error","message":"invalid key `+secret+`"}}`)
+	}))
+	defer provider.Close()
+
+	old := newModel
+	newModel = func(key brain.Secret, model string) brain.Model {
+		return brain.NewAnthropic(key, model, brain.DefaultMaxTokens, option.WithBaseURL(provider.URL), option.WithMaxRetries(0))
+	}
+	defer func() { newModel = old }()
+
+	var out bytes.Buffer
+	err := run(context.Background(), []string{"--brain=llm", "--gateway=" + gw.URL}, llmEnv("ALLOWANCE_MODEL_API_KEY", secret), &out)
+	if !errors.Is(err, brain.ErrKeyRejected) {
+		t.Fatalf("err = %v, want ErrKeyRejected", err)
+	}
+	if strings.Contains(err.Error(), secret) || strings.Contains(out.String(), secret) {
+		t.Errorf("the key leaked: err = %v, out = %s", err, &out)
 	}
 }
