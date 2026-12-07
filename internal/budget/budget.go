@@ -157,7 +157,7 @@ func (s *Service) Reserve(ctx context.Context, req Request) (Outcome, error) {
 		}
 	}
 	if d == nil && req.Source == "wallet" {
-		d, err = s.checkFunds(ctx, q, agent, req)
+		d, err = s.CheckWalletFunds(ctx, q, agent, req.AmountMicro)
 		if err != nil {
 			return Outcome{}, err
 		}
@@ -267,10 +267,12 @@ func (s *Service) reserveDaily(ctx context.Context, q *db.Queries, rules db.Rule
 		Values: map[string]int64{"amount_micro": req.AmountMicro, "limit_micro": rules.DailyMicro, "used_micro": used}}, nil
 }
 
-// checkFunds reads the open reservations before the balance: a commit that lands between the two reads can then
-// only make the agent look poorer, never richer (the money moves before its reservation commits).
-func (s *Service) checkFunds(ctx context.Context, q *db.Queries, agent db.Agent, req Request) (*Decline, error) {
-	reserved, err := q.WalletReservedTotal(ctx, req.AgentID)
+// CheckWalletFunds declines amountMicro when it is above the wallet balance less open wallet reservations and pending
+// withdrawals. The caller must hold the agent row lock in q's transaction. It reads the open reservations before the
+// balance: a commit that lands between the two reads can then only make the agent look poorer, never richer (the
+// money moves before its reservation commits).
+func (s *Service) CheckWalletFunds(ctx context.Context, q *db.Queries, agent db.Agent, amountMicro int64) (*Decline, error) {
+	reserved, err := q.WalletReservedTotal(ctx, agent.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -288,11 +290,11 @@ func (s *Service) checkFunds(ctx context.Context, q *db.Queries, agent db.Agent,
 		return nil, fmt.Errorf("%w: %w", ErrBalanceUnavailable, err)
 	}
 	available := balance - reserved
-	if req.AmountMicro <= available {
+	if amountMicro <= available {
 		return nil, nil
 	}
 	return &Decline{Reason: reasons.InsufficientFunds, Rule: RuleFunds, Values: map[string]int64{
-		"amount_micro": req.AmountMicro, "balance_micro": balance, "reserved_micro": reserved, "available_micro": available}}, nil
+		"amount_micro": amountMicro, "balance_micro": balance, "reserved_micro": reserved, "available_micro": available}}, nil
 }
 
 // record writes the purchase (and its reservation when approved) and returns the Outcome.
