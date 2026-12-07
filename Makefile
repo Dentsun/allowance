@@ -26,7 +26,7 @@ TEST_TIMEOUT ?= 5m
 # The full check (ADR 0038) runs Drizzle and Pour from DRIZZLE_DIR as its own Compose project, through its own make.
 # Compose reads SHOP3_DIR from the environment, relative to deploy/compose; from a git worktree give both as absolute paths.
 DRIZZLE_DIR ?= ../drizzle-and-pour
-DRIZZLE_STACKS := postgres kafka temporal services
+DRIZZLE_STACKS := postgres kafka temporal obs chain services
 SMOKE_EXTRA := deploy/compose/compose.shop3.yml deploy/compose/compose.smoke.yml
 # With its extension on Windows, where os/exec needs one.
 DRIZZLECTL = $(BIN)/drizzlectl$(shell go env GOEXE)
@@ -99,9 +99,11 @@ demo: up
 down:
 	$(COMPOSE) down -v
 
-# The issuer suite and the card scenarios against the real stacks: Drizzle and Pour's services, Shop3 on network-sim,
-# this gateway, one Anvil and this repo's MockUSDC (ADRs 0031 and 0038). Drizzle's ledger checks its invariants every
-# 5 seconds here. The stacks stay up until make smoke-down, given the same DRIZZLE_DIR and SHOP3_DIR. Never run it
+# The issuer suite and the card scenarios against the real stacks: Drizzle and Pour's services with its own Anvil,
+# MockUSDC and trace store, Shop3 on network-sim, this gateway, and this repo's Anvil and MockUSDC (ADRs 0031, 0038 and
+# 0044). Drizzle's chain comes up first, because its treasury exits at boot when no token is deployed; treasury is then
+# topped up on Drizzle's chain so the day closes can pay. Drizzle's ledger checks its invariants every 5 seconds here.
+# The stacks stay up until make smoke-down, given the same DRIZZLE_DIR and SHOP3_DIR. Never run it
 # while another Drizzle stack or Drizzle's Docker suite runs: they share its project name and host ports. A database
 # left by any Drizzle checkout keeps that checkout's migrations, which DRIZZLE_DIR's services may not match, so smoke
 # refuses to start on one rather than delete what may be another run's data.
@@ -111,8 +113,10 @@ smoke:
 	@! docker volume inspect drizzle-and-pour_pgdata >/dev/null 2>&1 || { echo "smoke: a Drizzle and Pour database already exists (volume drizzle-and-pour_pgdata); stop that stack first, with make smoke-down or Drizzle's make down"; exit 1; }
 	GOTOOLCHAIN=local go -C "$(DRIZZLE_DIR)" build -o "$(DRIZZLECTL)" ./apps/drizzlectl/cmd/drizzlectl
 	docker network inspect allowance-smoke >/dev/null 2>&1 || docker network create allowance-smoke
+	$(MAKE) -C "$(DRIZZLE_DIR)" up STACKS=chain
 	DRIZZLE_LEDGER_INVARIANT_INTERVAL=5s $(MAKE) -C "$(DRIZZLE_DIR)" up STACKS="$(DRIZZLE_STACKS)"
-	@for service in accounts-api network-sim; do \
+	"$(DRIZZLECTL)" treasury topup --amount 500.00
+	@for service in accounts-api network-sim otel-collector; do \
 		id=$$(docker ps -q --filter label=com.docker.compose.project=drizzle-and-pour --filter label=com.docker.compose.service=$$service); \
 		if [ -z "$$id" ]; then echo "smoke: Drizzle's $$service is not running"; exit 1; fi; \
 		case " $$(docker network inspect -f '{{range .Containers}}{{.Name}} {{end}}' allowance-smoke)" in \
@@ -123,8 +127,8 @@ smoke:
 	$(MAKE) up COMPOSE_EXTRA="$(SMOKE_EXTRA)"
 	"$(DRIZZLECTL)" scenario approved-tap
 	$(SMOKE_ENV) go test -tags smoke -count=1 ./internal/issuer/drizzle/
-	$(SMOKE_ENV) go test -tags "e2e shop3 smoke" -count=1 -timeout 20m -v -run 'TestScenario_B(10|11|12|13|15|16|17|20|21)_' ./test/e2e/ 2>&1 | \
-		grep -E '^(--- (PASS|FAIL)|PASS|FAIL|ok|panic)|scenarios_test.go'
+	$(SMOKE_ENV) go test -tags "e2e shop3 smoke" -count=1 -timeout 30m -v -run 'TestScenario_B(1[0-9]|2[01])_' ./test/e2e/ 2>&1 | \
+		grep -E '^(--- (PASS|FAIL)|PASS|FAIL|ok|panic)|_test.go:'
 
 # Every step runs even when one fails, so a half-started smoke is still taken down.
 smoke-down:
