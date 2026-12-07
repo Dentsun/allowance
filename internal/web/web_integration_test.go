@@ -11,14 +11,22 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Dentsun/allowance/internal/api"
+	"github.com/Dentsun/allowance/internal/budget"
 	"github.com/Dentsun/allowance/internal/clock"
 	"github.com/Dentsun/allowance/internal/dbtest"
 	"github.com/Dentsun/allowance/internal/owners"
+	"github.com/Dentsun/allowance/internal/tasks"
 	"github.com/Dentsun/allowance/internal/wallet"
 	"github.com/Dentsun/allowance/internal/web"
 )
+
+// fixedBalance is a chain where every wallet holds the same amount.
+type fixedBalance int64
+
+func (f fixedBalance) Balance(context.Context, string) (int64, error) { return int64(f), nil }
 
 var testKey = []byte(strings.Repeat("k", 32))
 
@@ -39,7 +47,9 @@ func newSite(t *testing.T, maxConns int) (http.Handler, func(string) int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	router := api.NewRouter(api.Deps{Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: api.DeriveFingerprintKey(testKey), Replies: replies, Wallets: wallets})
+	balances := budget.NewReader(pool, fixedBalance(12_500_000), nil)
+	taskSvc := tasks.New(clock.System{}, tasks.Limits{Steps: 30, Duration: 300 * time.Second, CostMicro: 500_000})
+	router := api.NewRouter(api.Deps{Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: api.DeriveFingerprintKey(testKey), Replies: replies, Wallets: wallets, Tasks: taskSvc, Balances: balances})
 	count := func(table string) int {
 		var n int
 		if err := pool.QueryRow(context.Background(), "select count(*) from "+table).Scan(&n); err != nil { //nolint:gosec // a fixed table name from this test

@@ -1,0 +1,200 @@
+package web
+
+import (
+	"strconv"
+
+	"github.com/Dentsun/allowance/internal/api"
+)
+
+templ notFoundView() {
+	@layout("Not found", true) {
+		<h1>Not found</h1>
+		<p>There is no such agent on this account. <a href="/agents">Back to the agents</a>.</p>
+	}
+}
+
+templ agentTrouble() {
+	@layout("Agent", true) {
+		<h1>Agent</h1>
+		<p class="error" role="alert">{ serverTrouble }</p>
+	}
+}
+
+// agentView is the agent detail page. Its content opts out of htmx boost: a boosted swap would not run activity.js
+// (the layout turns script tags off), so every load of this page is a full one.
+templ agentView(p agentPage) {
+	@layout(p.Agent.Name, true) {
+		<div hx-boost="false">
+			<h1>{ p.Agent.Name }</h1>
+			<p>
+				{ string(p.Agent.Status) }, wallet <code>{ p.Agent.WalletAddress }</code>, key <code>{ p.Agent.KeyPrefix }…</code>
+			</p>
+			if p.Notice != "" {
+				<p class="notice" role="status">{ p.Notice }</p>
+			}
+			if p.Error != "" {
+				<p class="error" role="alert">{ p.Error }</p>
+			}
+			if p.Rotated != nil {
+				<section class="card once" hx-history="false" aria-live="polite">
+					<h2>New key</h2>
+					<p>Copy the agent key now. It is shown only here and cannot be read again; the old key has stopped working.</p>
+					<p>Agent key: <code>{ p.Rotated.Key }</code></p>
+				</section>
+			}
+			<h2>Balances</h2>
+			<section class="card">
+				if p.Balances == nil {
+					<p>Balances could not be read right now. Reload to try again.</p>
+				} else {
+					<p>Wallet: { p.Balances.Wallet.Available } { p.Balances.Wallet.Currency } available, { p.Balances.Wallet.Reserved } reserved</p>
+					<p>Card: { cardText(p.Balances.Card) }</p>
+				}
+			</section>
+			<h2>Rules</h2>
+			<p>{ rulesSummary(p.Agent) }</p>
+			if p.Agent.Status != api.AgentStatus("closed") {
+				<form class="card" method="post" action={ templ.URL(agentURL(p.Agent, "/rules")) }>
+					<input type="hidden" name="idem" value={ newKey() }/>
+					<label for="per_purchase">Cap per purchase (USDC)</label>
+					<input id="per_purchase" type="text" name="per_purchase" value={ p.RulesForm.PerPurchase } inputmode="decimal" required/>
+					<label for="daily">Daily limit (USDC)</label>
+					<input id="daily" type="text" name="daily" value={ p.RulesForm.Daily } inputmode="decimal" required/>
+					<label for="sellers">Allowed sellers</label>
+					<input id="sellers" type="text" name="sellers" value={ p.RulesForm.Sellers } placeholder="seller.example, other.example"/>
+					<p class="hint">Host names, separated by commas, without a port. Saving replaces the whole list.</p>
+					<label><input type="checkbox" name="any_seller" checked?={ p.RulesForm.AnySeller }/> Allow any seller</label>
+					<button class="primary" type="submit">Save rules</button>
+				</form>
+				<div class="actions">
+					<form method="post" action={ templ.URL(agentURL(p.Agent, "/freeze")) }>
+						<input type="hidden" name="idem" value={ newKey() }/>
+						if p.Agent.Status == api.AgentStatus("frozen") {
+							<input type="hidden" name="frozen" value="false"/>
+							<button type="submit">Unfreeze</button>
+						} else {
+							<input type="hidden" name="frozen" value="true"/>
+							<button type="submit">Freeze</button>
+						}
+					</form>
+					<form method="post" action={ templ.URL(agentURL(p.Agent, "/rotate")) }>
+						<input type="hidden" name="idem" value={ newKey() }/>
+						<button type="submit">Rotate key</button>
+					</form>
+				</div>
+				<p class="hint">Freezing refuses every payment until you unfreeze. Rotating stops the current key at once and shows a new one here, once.</p>
+			}
+			<h2>Task</h2>
+			if len(p.Tasks) == 0 {
+				<p>No task yet.</p>
+			} else {
+				<table>
+					<thead>
+						<tr><th>Task</th><th>Status</th><th>Used</th><th>Summary</th><th></th></tr>
+					</thead>
+					<tbody>
+						for _, t := range p.Tasks {
+							<tr>
+								<td>{ t.Prompt }<br/><span class="hint">{ string(t.Brain) } runner, { t.CreatedAt.UTC().Format("2006-01-02 15:04:05") } UTC</span></td>
+								<td>{ string(t.Status) }</td>
+								<td>{ strconv.Itoa(int(t.Steps)) } of { strconv.Itoa(int(t.MaxSteps)) } steps<br/>{ t.Cost } of { t.MaxCost } USD</td>
+								<td>{ t.Summary }</td>
+								<td>
+									if t.Status == api.TaskStatus("queued") || t.Status == api.TaskStatus("running") {
+										<form method="post" action={ templ.URL(agentURL(p.Agent, "/tasks/"+t.Id.String()+"/stop")) }>
+											<input type="hidden" name="idem" value={ newKey() }/>
+											<button type="submit">Stop</button>
+										</form>
+									}
+								</td>
+							</tr>
+						}
+					</tbody>
+				</table>
+			}
+			if p.Agent.Status != api.AgentStatus("closed") {
+				<form class="card" method="post" action={ templ.URL(agentURL(p.Agent, "/tasks")) }>
+					<input type="hidden" name="idem" value={ newKey() }/>
+					<label for="prompt">Give the agent a task</label>
+					<textarea id="prompt" name="prompt" rows="3" maxlength="4000" required>{ p.TaskPrompt }</textarea>
+					<label for="brain">Who runs it</label>
+					<select id="brain" name="brain">
+						<option value="llm" selected?={ p.TaskBrain == "" || p.TaskBrain == "llm" }>The LLM runner</option>
+						<option value="script" selected?={ p.TaskBrain == "script" }>The scripted runner</option>
+						<option value="outside" selected?={ p.TaskBrain == "outside" }>An outside client (it claims the task with start_task)</option>
+					</select>
+					<p class="hint">One open task per agent. It runs under the gateway's step, time and cost limits, and a stopped task cannot be undone by the agent.</p>
+					<button class="primary" type="submit">Queue task</button>
+				</form>
+			}
+			<h2>Activity</h2>
+			<p class="hint" id="activity-status" role="status">Waiting for the live log…</p>
+			<p class="hint">Every tool call the agent makes, newest first, with secrets removed. New calls appear as they happen.</p>
+			<ul id="activity" class="activity" data-stream={ streamURL(p) }>
+				for _, a := range p.Activity {
+					<li>
+						<time datetime={ a.CreatedAt.UTC().Format("2006-01-02T15:04:05Z") }>{ a.CreatedAt.UTC().Format("15:04:05") }</time>
+						<strong>{ a.Label() }</strong>
+						<code class="io" title={ a.In() }>{ a.In() }</code>
+						<code class="io" title={ a.Out() }>{ a.Out() }</code>
+					</li>
+				}
+			</ul>
+			<h2>Purchases</h2>
+			if p.Unread {
+				<p class="error" role="alert">Some of this page could not be read. Reload to try again.</p>
+			}
+			if len(p.Purchases) == 0 {
+				<p>No purchases yet.</p>
+			} else {
+				<table>
+					<thead>
+						<tr><th>When</th><th>Seller</th><th>Amount</th><th>Paid from</th><th>Status</th><th>Why</th></tr>
+					</thead>
+					<tbody>
+						for _, pu := range p.Purchases {
+							<tr>
+								<td>{ pu.CreatedAt.UTC().Format("2006-01-02 15:04:05") } UTC</td>
+								<td>{ pu.SellerHost }</td>
+								<td>{ pu.Amount } { pu.Currency }</td>
+								<td>{ string(pu.Source) } ({ string(pu.Rail) })</td>
+								<td>{ string(pu.Status) }</td>
+								<td>
+									{ whyText(pu) }
+									if pu.Rule != "" && len(pu.Values) > 0 {
+										<br/><span class="hint">{ valuesText(pu.Values) }</span>
+									}
+								</td>
+							</tr>
+						}
+					</tbody>
+				</table>
+			}
+			<script src="/static/activity.js" defer></script>
+		</div>
+	}
+}
+
+func agentURL(a api.Agent, suffix string) string { return "/agents/" + a.Id.String() + suffix }
+
+func streamURL(p agentPage) string {
+	return "/agents/" + p.Agent.Id.String() + "/activity/stream?after=" + p.After
+}
+
+func cardText(c api.CardBalance) string {
+	status := ""
+	if c.Status != nil {
+		status = *c.Status
+	}
+	switch {
+	case status == "unavailable":
+		return "the card balance could not be read right now."
+	case status != "" && status != "active":
+		return "the card link is " + status + ", so card payments are off."
+	case !c.Connected:
+		return "No card is connected."
+	case c.Available == nil || c.Held == nil:
+		return "connected."
+	}
+	return *c.Available + " USD available, " + *c.Held + " held by the issuer"
+}

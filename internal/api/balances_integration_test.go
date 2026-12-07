@@ -13,14 +13,14 @@ import (
 	"github.com/Dentsun/allowance/internal/api"
 )
 
-func (e *env) balances(token string, agent uuid.UUID) (*http.Response, api.Balances) {
+func (e *env) balances(token string, agent uuid.UUID) (int, api.Balances) {
 	e.t.Helper()
 	rec := e.call(http.MethodGet, "/v1/agents/"+agent.String()+"/balances", token, "", "")
 	var b api.Balances
 	if rec.Code == http.StatusOK {
 		decode(e.t, rec, &b)
 	}
-	return rec.Result(), b
+	return rec.Code, b
 }
 
 func TestBalances_WalletAndCard(t *testing.T) {
@@ -28,9 +28,9 @@ func TestBalances_WalletAndCard(t *testing.T) {
 	token, _ := e.connectedOwner("bal@example.com", 100)
 	agent := e.onboarded(token, "25.00")
 
-	res, b := e.balances(token, agent)
-	if res.StatusCode != http.StatusOK {
-		t.Fatalf("status %d", res.StatusCode)
+	status, b := e.balances(token, agent)
+	if status != http.StatusOK {
+		t.Fatalf("status %d", status)
 	}
 	if b.Wallet.Available != "12.50" || b.Wallet.Reserved != "0.00" || b.Wallet.Currency != "USDC" {
 		t.Errorf("wallet = %+v, want 12.50 available, nothing reserved, USDC", b.Wallet)
@@ -59,13 +59,13 @@ func TestBalances_HungWallet_503WithinTheBound(t *testing.T) {
 	e.wallet.set(func(w *fakeWallet) { w.hang = true })
 
 	start := time.Now()
-	res, _ := e.balances(token, a.Id)
-	if res.StatusCode != http.StatusServiceUnavailable || time.Since(start) > 3*time.Second {
-		t.Errorf("status %d after %v, want 503 within the bound", res.StatusCode, time.Since(start))
+	status, _ := e.balances(token, a.Id)
+	if status != http.StatusServiceUnavailable || time.Since(start) > 3*time.Second {
+		t.Errorf("status %d after %v, want 503 within the bound", status, time.Since(start))
 	}
 	e.wallet.set(func(w *fakeWallet) { w.hang, w.err = false, errors.New("rpc down") })
-	if res, _ := e.balances(token, a.Id); res.StatusCode != http.StatusServiceUnavailable {
-		t.Errorf("a failing chain read: status %d, want 503", res.StatusCode)
+	if status, _ := e.balances(token, a.Id); status != http.StatusServiceUnavailable {
+		t.Errorf("a failing chain read: status %d, want 503", status)
 	}
 }
 
@@ -75,10 +75,10 @@ func TestBalances_OtherOwner404(t *testing.T) {
 	a := e.mustCreateAgent(token)
 	other := e.signUpToken("other@example.com")
 
-	if res, _ := e.balances(other, a.Id); res.StatusCode != http.StatusNotFound {
-		t.Errorf("another owner's agent: status %d, want 404", res.StatusCode)
+	if status, _ := e.balances(other, a.Id); status != http.StatusNotFound {
+		t.Errorf("another owner's agent: status %d, want 404", status)
 	}
-	if res, _ := e.balances("", a.Id); res.StatusCode != http.StatusUnauthorized {
-		t.Errorf("no token: status %d, want 401", res.StatusCode)
+	if status, _ := e.balances("", a.Id); status != http.StatusUnauthorized {
+		t.Errorf("no token: status %d, want 401", status)
 	}
 }

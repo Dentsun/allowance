@@ -1,0 +1,389 @@
+package web
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/Dentsun/allowance/internal/api"
+	"github.com/Dentsun/allowance/internal/money"
+)
+
+// maxFormBytes caps a form on the agent page's routes. The largest field is a 4000-character task prompt, which is at
+// most about 48 KB once percent-encoded; Go's default is 10 MB before the API's own 1 MiB limit.
+const maxFormBytes = 64 << 10
+
+const nilCursor = "00000000-0000-0000-0000-000000000000"
+
+// agentPage is everything the agent detail page shows, plus the outcome of the action that led to it. Rotated is set
+// once, in the reply to the rotate that made the key.
+type agentPage struct {
+	Agent        api.Agent
+	Balances     *api.Balances // nil when the wallet could not be read
+	Tasks        []api.Task
+	Activity     []activityRow
+	After        string // the newest row shown, where the live stream starts
+	Purchases    []api.Purchase
+	Unread       bool // a section other than the balances could not be read
+	Rotated      *api.AgentWithKey
+	Notice       string
+	Error        string
+	TaskPrompt   string // what the owner typed, kept when the task is refused
+	TaskBrain    string
+	RulesForm    rulesForm
+	RulesTouched bool
+}
+
+// rulesForm is the rules the owner typed, kept when the API refuses them.
+type rulesForm struct {
+	PerPurchase, Daily, Sellers string
+	AnySeller                   bool
+}
+
+// activityRow is an activity row with its input and output kept as the server wrote them, so the page and the live
+// log show the same text.
+type activityRow struct {
+	ID        uuid.UUID       `json:"id"`
+	Kind      string          `json:"kind"`
+	Tool      string          `json:"tool"`
+	Input     json.RawMessage `json:"input"`
+	Output    json.RawMessage `json:"output"`
+	CreatedAt time.Time       `json:"created_at"`
+}
+
+func (a activityRow) Label() string {
+	if a.Tool == "" {
+		return "task"
+	}
+	return a.Tool
+}
+
+func (a activityRow) In() string  { return compactJSON(a.Input) }
+func (a activityRow) Out() string { return compactJSON(a.Output) }
+
+func compactJSON(raw json.RawMessage) string {
+	var b bytes.Buffer
+	if json.Compact(&b, raw) != nil {
+		return ""
+	}
+	return b.String()
+}
+
+// capForm limits a form's size and parses it, so a field cut off by the limit is a 413 and never an empty value.
+func capForm(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
+		if err := r.ParseForm(); err != nil {
+			var tooBig *http.MaxBytesError
+			status := http.StatusBadRequest
+			if errors.As(err, &tooBig) {
+				status = http.StatusRequestEntityTooLarge
+			}
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte("This form is too large or not valid.\n"))
+			return
+		}
+		next(w, r)
+	}
+}
+
+// pathAgentID reads the agent in the path. Anything but a UUID is not an agent, so nothing else reaches an API path.
+func pathAgentID(r *http.Request) (uuid.UUID, bool) {
+	id, err := uuid.Parse(r.PathValue("id"))
+	return id, err == nil
+}
+
+func agentPath(id uuid.UUID, suffix string) string { return "/v1/agents/" + id.String() + suffix }
+
+func (s *server) agentDetail(w http.ResponseWriter, r *http.Request) {
+	token, ok := s.session(w, r)
+	if !ok {
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+	id, ok := pathAgentID(r)
+	if !ok {
+		s.notFound(w, r)
+		return
+	}
+	s.showAgent(w, r, token, id, agentPage{})
+}
+
+func (s *server) notFound(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotFound)
+	render(w, r, notFoundView())
+}
+
+// showAgent reads the agent, then its balances, tasks, activity and purchases together (the balances can take a few
+// seconds when the chain is slow, and should not hold the rest), and renders p over them.
+func (s *server) showAgent(w http.ResponseWriter, r *http.Request, token string, id uuid.UUID, p agentPage) {
+	status, body := s.call(r, http.MethodGet, agentPath(id, ""), token, "", nil)
+	switch {
+	case status == http.StatusUnauthorized:
+		s.clearSession(w, r)
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	case status == http.StatusNotFound:
+		s.notFound(w, r)
+		return
+	case status != http.StatusOK || json.Unmarshal(body, &p.Agent) != nil:
+		w.WriteHeader(http.StatusInternalServerError)
+		render(w, r, agentTrouble())
+		return
+	}
+	read := func(suffix string, into any) bool {
+		st, b := s.call(r, http.MethodGet, agentPath(id, suffix), token, "", nil)
+		return st == http.StatusOK && json.Unmarshal(b, into) == nil
+	}
+	var balances api.Balances
+	var haveBalances, haveTasks, haveActivity, havePurchases bool
+	var wg sync.WaitGroup
+	wg.Go(func() { haveBalances = read("/balances", &balances) })
+	wg.Go(func() { haveTasks = read("/tasks?limit=5", &p.Tasks) })
+	wg.Go(func() { haveActivity = read("/activity?limit=50", &p.Activity) })
+	wg.Go(func() { havePurchases = read("/purchases?limit=20", &p.Purchases) })
+	wg.Wait()
+	if haveBalances {
+		p.Balances = &balances
+	}
+	p.Unread = !haveTasks || !haveActivity || !havePurchases
+	p.After = nilCursor
+	if len(p.Activity) > 0 {
+		p.After = p.Activity[0].ID.String()
+	}
+	if !p.RulesTouched {
+		p.RulesForm = rulesFormOf(p.Agent)
+	}
+	render(w, r, agentView(p))
+}
+
+func rulesFormOf(a api.Agent) rulesForm {
+	return rulesForm{PerPurchase: a.Rules.PerPurchase, Daily: a.Rules.Daily, Sellers: strings.Join(a.Rules.AllowedSellers, ", "), AnySeller: a.Rules.AnySeller}
+}
+
+// act runs one owner action on the agent in the path and shows the agent page with its outcome. A success is a status
+// in ok; a refusal shows the sentence for its reason (or fallback) and leaves what the owner typed in the form via keep.
+func (s *server) act(w http.ResponseWriter, r *http.Request, ok []int, notice string, run func(token string, id uuid.UUID) (int, []byte), done func(*agentPage, []byte), keep func(*agentPage), refusals map[string]string) {
+	token, signedIn := s.session(w, r)
+	if !signedIn {
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+	id, valid := pathAgentID(r)
+	if !valid {
+		s.notFound(w, r)
+		return
+	}
+	status, body := run(token, id)
+	var p agentPage
+	switch {
+	case status == http.StatusUnauthorized:
+		s.clearSession(w, r)
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	case status == http.StatusNotFound:
+		s.notFound(w, r)
+		return
+	case contains(ok, status):
+		p.Notice = notice
+		if done != nil {
+			done(&p, body)
+		}
+	default:
+		reason := reasonOf(body)
+		switch msg := refusals[reason]; {
+		case reason != "" && msg != "":
+			p.Error = msg
+		case status >= 500:
+			p.Error = serverTrouble
+		default:
+			p.Error = refusals[""]
+		}
+		if keep != nil {
+			keep(&p)
+		}
+	}
+	s.showAgent(w, r, token, id, p)
+}
+
+func contains(list []int, v int) bool {
+	for _, x := range list {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+const sameFormTwice = "This form was already submitted. Reload the page and try again."
+
+func (s *server) freeze(w http.ResponseWriter, r *http.Request) {
+	frozen := r.PostFormValue("frozen") == "true"
+	notice := "Agent unfrozen."
+	if frozen {
+		notice = "Agent frozen."
+	}
+	s.act(w, r, []int{http.StatusOK}, notice, func(token string, id uuid.UUID) (int, []byte) {
+		return s.call(r, http.MethodPatch, agentPath(id, ""), token, formKey(r), api.AgentUpdate{Frozen: &frozen})
+	}, nil, nil, map[string]string{
+		"":                     "The agent was not changed.",
+		"agent_closed":         "This agent is closed.",
+		"idempotency_conflict": sameFormTwice,
+	})
+}
+
+func (s *server) rotate(w http.ResponseWriter, r *http.Request) {
+	s.act(w, r, []int{http.StatusOK}, "", func(token string, id uuid.UUID) (int, []byte) {
+		return s.call(r, http.MethodPost, agentPath(id, "/key"), token, formKey(r), nil)
+	}, func(p *agentPage, body []byte) {
+		var rotated api.AgentWithKey
+		if json.Unmarshal(body, &rotated) == nil {
+			p.Rotated = &rotated
+		}
+	}, nil, map[string]string{
+		"":                     "The key was not changed.",
+		"agent_closed":         "This agent is closed.",
+		"idempotency_conflict": sameFormTwice,
+	})
+}
+
+func (s *server) rules(w http.ResponseWriter, r *http.Request) {
+	form := rulesForm{
+		PerPurchase: strings.TrimSpace(r.PostFormValue("per_purchase")), Daily: strings.TrimSpace(r.PostFormValue("daily")),
+		Sellers: r.PostFormValue("sellers"), AnySeller: r.PostFormValue("any_seller") != "",
+	}
+	sellers := splitHosts(form.Sellers)
+	patch := api.RulesPatch{PerPurchase: &form.PerPurchase, Daily: &form.Daily, AllowedSellers: &sellers, AnySeller: &form.AnySeller}
+	s.act(w, r, []int{http.StatusOK}, "Rules saved.", func(token string, id uuid.UUID) (int, []byte) {
+		return s.call(r, http.MethodPatch, agentPath(id, ""), token, formKey(r), api.AgentUpdate{Rules: &patch})
+	}, nil, func(p *agentPage) { p.RulesForm, p.RulesTouched = form, true }, map[string]string{
+		"":                     "The rules were not saved. Check that the amounts look like 1.50 and each seller is a host name such as seller.example.",
+		"agent_closed":         "This agent is closed.",
+		"idempotency_conflict": sameFormTwice,
+	})
+}
+
+var brains = map[string]api.TaskCreateBrain{"llm": api.TaskCreateBrainLlm, "script": api.TaskCreateBrainScript, "outside": api.TaskCreateBrainOutside}
+
+func (s *server) giveTask(w http.ResponseWriter, r *http.Request) {
+	prompt, brain := strings.TrimSpace(r.PostFormValue("prompt")), r.PostFormValue("brain")
+	in := api.TaskCreate{Prompt: prompt}
+	if b, known := brains[brain]; known {
+		in.Brain = &b
+	} else {
+		brain = ""
+	}
+	s.act(w, r, []int{http.StatusCreated}, "Task queued. A runner or the agent itself picks it up.", func(token string, id uuid.UUID) (int, []byte) {
+		return s.call(r, http.MethodPost, agentPath(id, "/tasks"), token, formKey(r), in)
+	}, nil, func(p *agentPage) { p.TaskPrompt, p.TaskBrain = prompt, brain }, map[string]string{
+		"":                     "The task was not queued. Say what the agent should do in 1 to 4000 characters.",
+		"task_open":            "This agent already has an open task. Stop it or wait for it to end.",
+		"agent_closed":         "This agent is closed.",
+		"idempotency_conflict": sameFormTwice,
+	})
+}
+
+func (s *server) stopTask(w http.ResponseWriter, r *http.Request) {
+	task, err := uuid.Parse(r.PathValue("task"))
+	if err != nil {
+		s.notFound(w, r)
+		return
+	}
+	s.act(w, r, []int{http.StatusOK}, "Task stopped.", func(token string, id uuid.UUID) (int, []byte) {
+		return s.call(r, http.MethodPost, agentPath(id, "/tasks/"+task.String()+"/stop"), token, formKey(r), nil)
+	}, nil, nil, map[string]string{
+		"":                     "The task was not stopped.",
+		"task_not_open":        "That task has already ended.",
+		"idempotency_conflict": sameFormTwice,
+	})
+}
+
+// activityStream serves the owner API's activity stream to EventSource, which cannot send a bearer header: the
+// session cookie's token goes in as one and the API's own handler writes straight to the browser, so each event is
+// flushed as it is sent. Only the cursor is forwarded, and no cookie. The token is not renewed here, so a tab left
+// open does not keep a session alive past its 15 minutes.
+func (s *server) activityStream(w http.ResponseWriter, r *http.Request) {
+	c, err := r.Cookie(cookieName)
+	if err != nil {
+		http.Error(w, "Log in again.", http.StatusUnauthorized)
+		return
+	}
+	id, ok := pathAgentID(r)
+	if !ok {
+		http.Error(w, "Not found.", http.StatusNotFound)
+		return
+	}
+	path := agentPath(id, "/activity/stream")
+	if after := r.URL.Query().Get("after"); after != "" {
+		path += "?after=" + url.QueryEscape(after)
+	}
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, path, http.NoBody) //nolint:gosec // an in-process path built from a parsed UUID, never a network address
+	if err != nil {
+		http.Error(w, "Not found.", http.StatusNotFound)
+		return
+	}
+	req.RemoteAddr, req.Host = r.RemoteAddr, r.Host
+	req.Header.Set("Authorization", "Bearer "+c.Value)
+	if last := r.Header.Get("Last-Event-ID"); last != "" {
+		req.Header.Set("Last-Event-ID", last)
+	}
+	s.api.ServeHTTP(w, req)
+}
+
+// declineText says in a sentence why a rule declined a payment, from the numbers it compared.
+func declineText(rule, subject string, values map[string]int64) string {
+	m := func(key string) string { return money.Format(values[key]) }
+	switch rule {
+	case "per_purchase_cap":
+		return "over the per-purchase cap of " + m("cap_micro")
+	case "daily_limit":
+		return "over the daily limit of " + m("limit_micro") + " (" + m("used_micro") + " already spent today)"
+	case "allowed_sellers":
+		return subject + " is not on the allowed sellers list"
+	case "blocked_category":
+		return "the category " + subject + " is blocked"
+	case "funds":
+		return "not enough in the wallet (" + m("available_micro") + " available)"
+	case "frozen":
+		return "the agent was frozen"
+	case "expired":
+		return "the agent expired at " + subject
+	case "funding_source":
+		return "the card link is closing or closed, so there is no card to pay with"
+	}
+	return rule
+}
+
+// valuesText lists the numbers a rule compared, such as "amount 45.00, cap 40.00".
+func valuesText(values map[string]int64) string {
+	keys := make([]string, 0, len(values))
+	for k := range values {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, strings.ReplaceAll(strings.TrimSuffix(k, "_micro"), "_", " ")+" "+money.Format(values[k]))
+	}
+	return strings.Join(parts, ", ")
+}
+
+// whyText is the "why" of a purchase row: the rule's sentence and numbers for a decline, else the reason it failed.
+func whyText(p api.Purchase) string {
+	switch {
+	case p.Rule != "":
+		return declineText(p.Rule, p.Subject, p.Values)
+	case p.Reason != "":
+		return strings.ReplaceAll(p.Reason, "_", " ")
+	}
+	return ""
+}
