@@ -418,6 +418,20 @@ func TestListPurchases_NewestFirstLimitedAndOnlyTheCallersOwn(t *testing.T) {
 	}
 }
 
+func TestListPurchases_ShowsARefundedPurchase(t *testing.T) {
+	r := newRig(t)
+	a, key := r.agent(agentOpts{any: true})
+	r.purchase(a, "p1", unit)
+	if _, err := r.pool.Exec(context.Background(), "update purchases set status = 'refunded' where agent_id = $1", a.ID); err != nil {
+		t.Fatal(err)
+	}
+	res := call(t, connect(t, r.srv.URL, key), "list_purchases", nil)
+	got := structured(t, res.StructuredContent)["purchases"].([]any)
+	if res.IsError || len(got) != 1 || got[0].(map[string]any)["status"] != "refunded" {
+		t.Fatalf("result = %v %v", res.IsError, got)
+	}
+}
+
 // sellerAsking402 answers every request with a 402 for 1.50 USDC and counts the requests.
 func sellerAsking402(t *testing.T) (url string, hits func() int) {
 	t.Helper()
