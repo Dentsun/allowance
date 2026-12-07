@@ -2,6 +2,7 @@
 package config
 
 import (
+	"crypto/ecdsa"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Dentsun/allowance/internal/agents"
@@ -52,6 +54,8 @@ type Config struct {
 	// PaymentProviders maps a shop's payment provider name to the base URL a card is sent to, without a trailing slash.
 	// A card goes nowhere else (P5): a provider the shop names that is not here is refused.
 	PaymentProviders map[string]string
+	// RelayerKey pays the gas of withdrawals: it is never printed, logged or put in an error. Nil means unset (ADR 0045).
+	RelayerKey *ecdsa.PrivateKey
 }
 
 var providerName = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
@@ -64,7 +68,9 @@ var providerName = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 // seller host names that may use plain http, and Load refuses to start with it set unless ALLOWANCE_ENV is "local".
 // ALLOWANCE_ISSUER_DRIZZLE_URL (default none) is Drizzle's base URL and ALLOWANCE_ISSUER_CHECK_SECONDS (default 300)
 // the pause between checks of the issuer connections. ALLOWANCE_PAYMENT_PROVIDERS (default none) is a comma list of
-// name=url pairs, each URL checked as the issuer URL is.
+// name=url pairs, each URL checked as the issuer URL is. ALLOWANCE_RELAYER_KEY (default none) is the withdrawal relayer's
+// key, 64 hex characters with or without 0x; unset, withdrawals use Anvil's unlocked account on chain 31337 and are off
+// on any other chain.
 func Load() (Config, error) {
 	cfg := Config{
 		DatabaseURL: env("ALLOWANCE_DATABASE_URL", "postgres://allowance:allowance@localhost:5433/allowance?sslmode=disable"),
@@ -128,6 +134,9 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("config: ALLOWANCE_ISSUER_CHECK_SECONDS must be 1-%d", maxIssuerCheckSeconds)
 	}
 	cfg.IssuerCheckInterval = time.Duration(secs) * time.Second
+	if cfg.RelayerKey, err = relayerKey(os.Getenv("ALLOWANCE_RELAYER_KEY")); err != nil {
+		return Config{}, err
+	}
 	return cfg, nil
 }
 
@@ -173,9 +182,27 @@ func paymentProviders(raw string, local bool) (map[string]string, error) {
 	return out, nil
 }
 
+// relayerKey parses the relayer key. The error is fixed: the parser's own names the bad character.
+func relayerKey(raw string) (*ecdsa.PrivateKey, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	raw = strings.TrimPrefix(raw, "0x")
+	if len(raw) != 64 {
+		return nil, errRelayerKey
+	}
+	key, err := crypto.HexToECDSA(raw)
+	if err != nil {
+		return nil, errRelayerKey
+	}
+	return key, nil
+}
+
+var errRelayerKey = errors.New("config: ALLOWANCE_RELAYER_KEY must be 32 bytes of hex")
+
 // String redacts the database URL so formatting a Config never leaks the password.
 func (c Config) String() string {
-	return fmt.Sprintf("config.Config{database_url=<redacted> jwt_key=<redacted> master_key=<redacted> http_port=%d chain_rpc_url=<redacted> chain_id=%d token_address=%s}", c.HTTPPort, c.ChainID, c.TokenAddress)
+	return fmt.Sprintf("config.Config{database_url=<redacted> jwt_key=<redacted> master_key=<redacted> relayer_key=<redacted> http_port=%d chain_rpc_url=<redacted> chain_id=%d token_address=%s}", c.HTTPPort, c.ChainID, c.TokenAddress)
 }
 
 // GoString makes %#v redact too.
@@ -183,7 +210,7 @@ func (c Config) GoString() string { return c.String() }
 
 // LogValue makes slog redact the URL instead of encoding the struct.
 func (c Config) LogValue() slog.Value {
-	return slog.GroupValue(slog.String("database_url", "<redacted>"), slog.String("jwt_key", "<redacted>"), slog.String("master_key", "<redacted>"), slog.Int("http_port", c.HTTPPort),
+	return slog.GroupValue(slog.String("database_url", "<redacted>"), slog.String("jwt_key", "<redacted>"), slog.String("master_key", "<redacted>"), slog.String("relayer_key", "<redacted>"), slog.Int("http_port", c.HTTPPort),
 		slog.String("chain_rpc_url", "<redacted>"), slog.Int64("chain_id", c.ChainID), slog.String("token_address", c.TokenAddress.Hex()))
 }
 
