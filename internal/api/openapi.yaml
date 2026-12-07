@@ -137,6 +137,19 @@ paths:
     get:
       operationId: listAgents
       summary: List the owner's agents
+      description: |
+        With include=balances each agent also carries its wallet and card balances, read through the same shared read as
+        GET /v1/agents/{id}/balances: at most 8 agents at once, all under one overall bound of 5 seconds. An agent whose
+        wallet could not be read in that time has no balances object and the other agents still answer; a card that did
+        not answer has the status unavailable. Without include the list makes no chain or issuer call.
+      parameters:
+        - name: include
+          in: query
+          required: false
+          description: balances adds each agent's balances.
+          schema:
+            type: string
+            enum: [balances]
       responses:
         '200':
           description: The owner's agents, oldest first.
@@ -1021,6 +1034,17 @@ components:
         created_at:
           type: string
           format: date-time
+        balances:
+          $ref: '#/components/schemas/AgentBalances'
+    AgentBalances:
+      type: object
+      required: [wallet, card]
+      description: Only in GET /v1/agents?include=balances, and left out for an agent whose wallet could not be read in time.
+      properties:
+        wallet:
+          $ref: '#/components/schemas/WalletBalance'
+        card:
+          $ref: '#/components/schemas/CardBalance'
     AgentWithKey:
       allOf:
         - $ref: '#/components/schemas/Agent'

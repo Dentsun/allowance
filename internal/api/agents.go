@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"time"
@@ -149,8 +150,13 @@ func (s *server) CreateAgent(w http.ResponseWriter, r *http.Request, _ CreateAge
 	writeJSON(w, http.StatusCreated, agentWithKey{agentBody(agent, rules, row.Version), key.Plain})
 }
 
-// ListAgents returns the owner's agents with their rules.
-func (s *server) ListAgents(w http.ResponseWriter, r *http.Request) {
+// ListAgents returns the owner's agents with their rules. With include=balances it also reads each agent's balances
+// (ADR 0058); without it, it makes no chain or issuer call.
+func (s *server) ListAgents(w http.ResponseWriter, r *http.Request, params ListAgentsParams) {
+	if params.Include != nil && !params.Include.Valid() {
+		writeError(w, http.StatusBadRequest, reasonInvalidRequest)
+		return
+	}
 	owner, _ := ownerFrom(r.Context())
 	q := s.q(r)
 	list, err := q.ListAgentsForOwner(r.Context(), owner)
@@ -180,6 +186,20 @@ func (s *server) ListAgents(w http.ResponseWriter, r *http.Request) {
 	for _, a := range list {
 		rule := byAgent[a.ID]
 		out = append(out, agentBody(a, ruleValuesOf(rule, sellers[a.ID]), rule.Version))
+	}
+	if params.Include != nil && s.balances != nil {
+		read := s.balances.ReadMany(r.Context(), list)
+		if r.Context().Err() != nil {
+			return // the browser left mid-read: nobody is waiting for a reply and nothing failed
+		}
+		for i, b := range read {
+			if b.Err != nil {
+				// Whatever the cause, this agent's wallet is unread and the list still answers for the others.
+				slog.WarnContext(r.Context(), "list agents: balances unavailable", "agent_id", list[i].ID, "error", b.Err)
+				continue
+			}
+			out[i].Balances = &AgentBalances{Wallet: walletBalanceOf(list[i], b.Balances), Card: cardBalanceOf(b.Balances)}
+		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }

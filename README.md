@@ -67,7 +67,7 @@ At start the gateway applies its database migrations and exits if it cannot reac
 | `GET /v1/owners/me` | Read the signed-in owner |
 | `PATCH /v1/owners/me` | Set or clear the delivery address |
 | `POST /v1/agents` | Create an agent with a name, rules (`per_purchase`, `daily`, `any_seller`, `blocked_categories`, `allowed_sellers`) and an optional expiry. The reply holds its wallet address and its `alw_` key, **shown once** |
-| `GET /v1/agents`, `GET /v1/agents/{id}` | Read agents with their rules and status (the key prefix, never the key) |
+| `GET /v1/agents`, `GET /v1/agents/{id}` | Read agents with their rules and status (the key prefix, never the key). `GET /v1/agents?include=balances` adds each agent's `balances` (`wallet` and `card`, as in the route below): at most 8 agents are read at once, all under one 5-second bound; an agent whose wallet is not read in time has no `balances` and the others still answer, and a card that is not read in time is `unavailable` (ADR 0058). Without `include` the list makes no chain or issuer call; the agents page uses it for its overview |
 | `PATCH /v1/agents/{id}` | Merge rule changes, replace the allowed sellers, freeze or unfreeze |
 | `POST /v1/agents/{id}/key` | Rotate the key: the old one stops working at once, the new one is shown once |
 | `DELETE /v1/agents/{id}` | Close the agent: its key stops working, its rows and wallet key stay. A card link goes to `closing` and the issuer is asked to close its sub-account after the close is committed |

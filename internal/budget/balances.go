@@ -79,6 +79,45 @@ func (r *Reader) Read(ctx context.Context, agent db.Agent) (Balances, error) {
 	return Balances{Wallet: wallet, Card: card}, nil
 }
 
+// readManyAtOnce is how many agents ReadMany reads together, so a long list never opens a connection or a chain call
+// per agent.
+const readManyAtOnce = 8
+
+// AgentBalances is one agent's result in ReadMany: Err is set when its wallet could not be read within the bound.
+type AgentBalances struct {
+	Balances
+	Err error
+}
+
+// ReadMany reads each agent's balances, at most readManyAtOnce together, under one overall bound of Timeout for the
+// whole batch. An agent that fails or is not reached in time has its own Err; the others still answer. The results
+// are in the order of agents.
+func (r *Reader) ReadMany(ctx context.Context, agents []db.Agent) []AgentBalances {
+	bound := r.Timeout
+	if bound <= 0 {
+		bound = defaultBalanceTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, bound)
+	defer cancel()
+	out := make([]AgentBalances, len(agents))
+	slots := make(chan struct{}, readManyAtOnce)
+	var reading sync.WaitGroup
+	for i, agent := range agents {
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+			out[i].Err = fmt.Errorf("%w: %w", ErrBalanceUnavailable, ctx.Err())
+			continue
+		}
+		reading.Go(func() {
+			defer func() { <-slots }()
+			out[i].Balances, out[i].Err = r.Read(ctx, agent)
+		})
+	}
+	reading.Wait()
+	return out
+}
+
 // wallet reads the open reservations before the balance, as checkFunds does: a payment settling between the two reads
 // can then only make the figure lower, never show money that is already promised.
 func (r *Reader) wallet(ctx context.Context, agent db.Agent) (WalletBalance, error) {

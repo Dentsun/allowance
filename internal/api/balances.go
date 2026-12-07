@@ -45,22 +45,26 @@ func (s *server) GetAgentBalances(w http.ResponseWriter, r *http.Request, id Id)
 		writeInternal(w, r, "read today's usage", err)
 		return
 	}
-	out := Balances{
-		Wallet:     WalletBalance{Address: agent.WalletAddress, Available: money.Format(b.Wallet.Available()), Reserved: money.Format(b.Wallet.Reserved), Currency: "USDC"},
-		Card:       CardBalance{Connected: b.Card.Connected},
-		SpentToday: money.Format(spent),
-	}
+	writeJSON(w, http.StatusOK, Balances{Wallet: walletBalanceOf(agent, b), Card: cardBalanceOf(b), SpentToday: money.Format(spent)})
+}
+
+func walletBalanceOf(agent db.Agent, b budget.Balances) WalletBalance {
+	return WalletBalance{Address: agent.WalletAddress, Available: money.Format(b.Wallet.Available()), Reserved: money.Format(b.Wallet.Reserved), Currency: "USDC"}
+}
+
+func cardBalanceOf(b budget.Balances) CardBalance {
+	out := CardBalance{Connected: b.Card.Connected}
 	if b.Card.Status != "" {
 		status := b.Card.Status
-		out.Card.Status = &status
+		out.Status = &status
 	}
 	if b.Card.Connected {
 		usd := "USD"
-		out.Card.Currency = &usd
+		out.Currency = &usd
 	}
 	if b.Card.Status == links.StatusActive {
 		available, held := money.Format(b.Card.Available), money.Format(b.Card.Held)
-		out.Card.Available, out.Card.Held = &available, &held
+		out.Available, out.Held = &available, &held
 	}
-	writeJSON(w, http.StatusOK, out)
+	return out
 }

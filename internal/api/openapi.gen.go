@@ -302,6 +302,21 @@ func (e WithdrawalStatus) Valid() bool {
 	}
 }
 
+// Defines values for ListAgentsParamsInclude.
+const (
+	ListAgentsParamsIncludeBalances ListAgentsParamsInclude = "balances"
+)
+
+// Valid indicates whether the value is a known member of the ListAgentsParamsInclude enum.
+func (e ListAgentsParamsInclude) Valid() bool {
+	switch e {
+	case ListAgentsParamsIncludeBalances:
+		return true
+	default:
+		return false
+	}
+}
+
 // Activity defines model for Activity.
 type Activity struct {
 	CreatedAt time.Time          `json:"created_at"`
@@ -326,6 +341,8 @@ type ActivityKind string
 
 // Agent defines model for Agent.
 type Agent struct {
+	// Balances Only in GET /v1/agents?include=balances, and left out for an agent whose wallet could not be read in time.
+	Balances  *AgentBalances     `json:"balances,omitempty"`
 	CreatedAt time.Time          `json:"created_at"`
 	ExpiresAt *time.Time         `json:"expires_at"`
 	Id        openapi_types.UUID `json:"id"`
@@ -342,6 +359,13 @@ type Agent struct {
 
 // AgentStatus defines model for Agent.Status.
 type AgentStatus string
+
+// AgentBalances Only in GET /v1/agents?include=balances, and left out for an agent whose wallet could not be read in time.
+type AgentBalances struct {
+	// Card Connected is false and everything else is left out for an agent with no card.
+	Card   CardBalance   `json:"card"`
+	Wallet WalletBalance `json:"wallet"`
+}
 
 // AgentCreate defines model for AgentCreate.
 type AgentCreate struct {
@@ -393,6 +417,8 @@ type AgentUpdate struct {
 
 // AgentWithKey defines model for AgentWithKey.
 type AgentWithKey struct {
+	// Balances Only in GET /v1/agents?include=balances, and left out for an agent whose wallet could not be read in time.
+	Balances  *AgentBalances     `json:"balances,omitempty"`
 	CreatedAt time.Time          `json:"created_at"`
 	ExpiresAt *time.Time         `json:"expires_at"`
 	Id        openapi_types.UUID `json:"id"`
@@ -719,6 +745,15 @@ type RequestTooLarge = Error
 // Unauthorized defines model for Unauthorized.
 type Unauthorized = Error
 
+// ListAgentsParams defines parameters for ListAgents.
+type ListAgentsParams struct {
+	// Include balances adds each agent's balances.
+	Include *ListAgentsParamsInclude `form:"include,omitempty" json:"include,omitempty"`
+}
+
+// ListAgentsParamsInclude defines parameters for ListAgents.
+type ListAgentsParamsInclude string
+
 // CreateAgentParams defines parameters for CreateAgent.
 type CreateAgentParams struct {
 	// IdempotencyKey 1 to 255 visible ASCII characters (0x21 to 0x7E, no spaces). Sign-up keys share one namespace, so send a random key such as a UUID. The same key with the same request replays the first reply.
@@ -885,7 +920,7 @@ type CreateSessionJSONRequestBody = Credentials
 type ServerInterface interface {
 	// ListAgents List the owner's agents
 	// (GET /v1/agents)
-	ListAgents(w http.ResponseWriter, r *http.Request)
+	ListAgents(w http.ResponseWriter, r *http.Request, params ListAgentsParams)
 	// CreateAgent Create an agent
 	// (POST /v1/agents)
 	CreateAgent(w http.ResponseWriter, r *http.Request, params CreateAgentParams)
@@ -980,7 +1015,7 @@ type Unimplemented struct{}
 
 // ListAgents List the owner's agents
 // (GET /v1/agents)
-func (_ Unimplemented) ListAgents(w http.ResponseWriter, r *http.Request) {
+func (_ Unimplemented) ListAgents(w http.ResponseWriter, r *http.Request, params ListAgentsParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -1170,8 +1205,27 @@ type MiddlewareFunc func(http.Handler) http.Handler
 // ListAgents operation middleware
 func (siw *ServerInterfaceWrapper) ListAgents(w http.ResponseWriter, r *http.Request) {
 
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListAgentsParams
+
+	// ------------- Optional query parameter "include" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "include", r.URL.Query(), &params.Include, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "include"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "include", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.ListAgents(w, r)
+		siw.Handler.ListAgents(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
