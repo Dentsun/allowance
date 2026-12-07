@@ -61,10 +61,19 @@ type fakeWallet struct {
 	micros int64
 	err    error
 	hang   bool
+	calls  int
+}
+
+// reads is how many balance reads reached the chain.
+func (f *fakeWallet) reads() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
 }
 
 func (f *fakeWallet) Balance(ctx context.Context, _ string) (int64, error) {
 	f.mu.Lock()
+	f.calls++
 	micros, err, hang := f.micros, f.err, f.hang
 	f.mu.Unlock()
 	if hang {
@@ -80,7 +89,8 @@ func (f *fakeWallet) set(fn func(*fakeWallet)) {
 	fn(f)
 }
 
-// spyIssuer counts the calls the gateway makes to the issuer. loseOnboardReply makes the next Onboard reach the issuer
+// spyIssuer counts the calls the gateway makes to the issuer. hangBalance holds the issuer agent IDs whose Balance read
+// blocks until its context ends. loseOnboardReply makes the next Onboard reach the issuer
 // and then fail with ErrUnavailable, as a timeout after the issuer acted does. failNextSyncRules makes the next
 // SyncRules fail before it reaches the issuer. loseMoveReply does the same for the next Allocate or Return. onFreeze runs
 // before each Freeze.
@@ -92,6 +102,19 @@ type spyIssuer struct {
 	failNextSyncRules bool
 	loseMoveReply     bool
 	onFreeze          func(frozen bool)
+	hangBalance       map[string]bool
+}
+
+func (s *spyIssuer) Balance(ctx context.Context, c issuer.Connection, id string) (issuer.Balance, error) {
+	s.saw("Balance")
+	s.mu.Lock()
+	hang := s.hangBalance[id]
+	s.mu.Unlock()
+	if hang {
+		<-ctx.Done()
+		return issuer.Balance{}, ctx.Err()
+	}
+	return s.Issuer.Balance(ctx, c, id)
 }
 
 func (s *spyIssuer) saw(method string) {

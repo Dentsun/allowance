@@ -302,6 +302,21 @@ func (e WithdrawalStatus) Valid() bool {
 	}
 }
 
+// Defines values for ListAgentsParamsInclude.
+const (
+	ListAgentsParamsIncludeBalances ListAgentsParamsInclude = "balances"
+)
+
+// Valid indicates whether the value is a known member of the ListAgentsParamsInclude enum.
+func (e ListAgentsParamsInclude) Valid() bool {
+	switch e {
+	case ListAgentsParamsIncludeBalances:
+		return true
+	default:
+		return false
+	}
+}
+
 // Activity defines model for Activity.
 type Activity struct {
 	CreatedAt time.Time          `json:"created_at"`
@@ -326,6 +341,8 @@ type ActivityKind string
 
 // Agent defines model for Agent.
 type Agent struct {
+	// Balances Only in GET /v1/agents?include=balances, and left out for an agent whose wallet could not be read in time.
+	Balances  *AgentBalances     `json:"balances,omitempty"`
 	CreatedAt time.Time          `json:"created_at"`
 	ExpiresAt *time.Time         `json:"expires_at"`
 	Id        openapi_types.UUID `json:"id"`
@@ -342,6 +359,16 @@ type Agent struct {
 
 // AgentStatus defines model for Agent.Status.
 type AgentStatus string
+
+// AgentBalances Only in GET /v1/agents?include=balances, and left out for an agent whose wallet could not be read in time.
+type AgentBalances struct {
+	// Card Connected is false and everything else is left out for an agent with no card.
+	Card CardBalance `json:"card"`
+
+	// Today Today's spending by rail (UTC day) and the payments the gateway's own rules declined. The two amounts are the agent's reservations for today that were not released, grouped by source, derived on each read; together they equal spent_today. Amounts are integer micros (1 USD or 1 USDC is 1,000,000).
+	Today  Today         `json:"today"`
+	Wallet WalletBalance `json:"wallet"`
+}
 
 // AgentCreate defines model for AgentCreate.
 type AgentCreate struct {
@@ -393,6 +420,8 @@ type AgentUpdate struct {
 
 // AgentWithKey defines model for AgentWithKey.
 type AgentWithKey struct {
+	// Balances Only in GET /v1/agents?include=balances, and left out for an agent whose wallet could not be read in time.
+	Balances  *AgentBalances     `json:"balances,omitempty"`
 	CreatedAt time.Time          `json:"created_at"`
 	ExpiresAt *time.Time         `json:"expires_at"`
 	Id        openapi_types.UUID `json:"id"`
@@ -419,8 +448,11 @@ type Balances struct {
 	Card CardBalance `json:"card"`
 
 	// SpentToday What the daily limit has counted today (UTC), the card and the wallet together, a decimal string with at least 2 decimals. The same counter get_budget shows as spent_today.
-	SpentToday string        `json:"spent_today"`
-	Wallet     WalletBalance `json:"wallet"`
+	SpentToday string `json:"spent_today"`
+
+	// Today Today's spending by rail (UTC day) and the payments the gateway's own rules declined. The two amounts are the agent's reservations for today that were not released, grouped by source, derived on each read; together they equal spent_today. Amounts are integer micros (1 USD or 1 USDC is 1,000,000).
+	Today  Today         `json:"today"`
+	Wallet WalletBalance `json:"wallet"`
 }
 
 // CardBalance Connected is false and everything else is left out for an agent with no card.
@@ -432,6 +464,9 @@ type CardBalance struct {
 
 	// Held USD held by the issuer for payments in flight. Only when the status is active.
 	Held *string `json:"held,omitempty"`
+
+	// Last4 The card's last four digits, read from the agent's link row whatever its status. The number is never read or returned.
+	Last4 *string `json:"last4,omitempty"`
 
 	// Status The card link status (active, closing, closed), or unavailable when the issuer did not answer in time.
 	Status *string `json:"status,omitempty"`
@@ -637,6 +672,18 @@ type TaskCreate struct {
 // TaskCreateBrain A label for who drives the task. Defaults to llm.
 type TaskCreateBrain string
 
+// Today Today's spending by rail (UTC day) and the payments the gateway's own rules declined. The two amounts are the agent's reservations for today that were not released, grouped by source, derived on each read; together they equal spent_today. Amounts are integer micros (1 USD or 1 USDC is 1,000,000).
+type Today struct {
+	// CardMicro Card spending counted today, USD micros.
+	CardMicro int64 `json:"card_micro"`
+
+	// Declined Payments the gateway's rules declined today. A payment the issuer or the seller declined after it was reserved is not counted. A wallet with too little USDC is a gateway refusal and counts.
+	Declined int64 `json:"declined"`
+
+	// WalletMicro Wallet spending counted today, USDC micros.
+	WalletMicro int64 `json:"wallet_micro"`
+}
+
 // WalletBalance defines model for WalletBalance.
 type WalletBalance struct {
 	Address string `json:"address"`
@@ -718,6 +765,15 @@ type RequestTooLarge = Error
 
 // Unauthorized defines model for Unauthorized.
 type Unauthorized = Error
+
+// ListAgentsParams defines parameters for ListAgents.
+type ListAgentsParams struct {
+	// Include balances adds each agent's balances.
+	Include *ListAgentsParamsInclude `form:"include,omitempty" json:"include,omitempty"`
+}
+
+// ListAgentsParamsInclude defines parameters for ListAgents.
+type ListAgentsParamsInclude string
 
 // CreateAgentParams defines parameters for CreateAgent.
 type CreateAgentParams struct {
@@ -885,7 +941,7 @@ type CreateSessionJSONRequestBody = Credentials
 type ServerInterface interface {
 	// ListAgents List the owner's agents
 	// (GET /v1/agents)
-	ListAgents(w http.ResponseWriter, r *http.Request)
+	ListAgents(w http.ResponseWriter, r *http.Request, params ListAgentsParams)
 	// CreateAgent Create an agent
 	// (POST /v1/agents)
 	CreateAgent(w http.ResponseWriter, r *http.Request, params CreateAgentParams)
@@ -980,7 +1036,7 @@ type Unimplemented struct{}
 
 // ListAgents List the owner's agents
 // (GET /v1/agents)
-func (_ Unimplemented) ListAgents(w http.ResponseWriter, r *http.Request) {
+func (_ Unimplemented) ListAgents(w http.ResponseWriter, r *http.Request, params ListAgentsParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -1170,8 +1226,27 @@ type MiddlewareFunc func(http.Handler) http.Handler
 // ListAgents operation middleware
 func (siw *ServerInterfaceWrapper) ListAgents(w http.ResponseWriter, r *http.Request) {
 
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListAgentsParams
+
+	// ------------- Optional query parameter "include" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "include", r.URL.Query(), &params.Include, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "include"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "include", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.ListAgents(w, r)
+		siw.Handler.ListAgents(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {

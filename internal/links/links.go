@@ -194,8 +194,10 @@ var ErrNotLinked = errors.New("links: the agent has no card link")
 
 // CardView is an agent's card as its issuer reports it now. Status is the link's status, or the connection's when that
 // is not active (broken); the amounts are set only for an active link on an active connection, whose issuer was asked.
+// Last4 is the link row's card_last4, never the stored number (ADR 0057).
 type CardView struct {
 	Status          string
+	Last4           string
 	AvailableMicros int64
 	HeldMicros      int64
 }
@@ -204,14 +206,14 @@ type CardView struct {
 // status, even when the issuer call then fails, so a caller can tell a card that is down from one that is not there.
 func (s *Service) CardBalance(ctx context.Context, agentID uuid.UUID) (CardView, error) {
 	q := db.New(s.pool)
-	link, err := q.GetAgentIssuerLink(ctx, agentID)
+	link, err := q.GetAgentLinkCardView(ctx, agentID)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && link.OnboardedAt == nil) {
 		return CardView{}, ErrNotLinked
 	}
 	if err != nil {
 		return CardView{}, err
 	}
-	view := CardView{Status: link.Status}
+	view := CardView{Status: link.Status, Last4: link.CardLast4}
 	if link.Status != StatusActive {
 		return view, nil
 	}
@@ -222,7 +224,8 @@ func (s *Service) CardBalance(ctx context.Context, agentID uuid.UUID) (CardView,
 	// pay_checkout refuses a card whose connection is not active, so the card is not shown as one that can pay, and a
 	// rejected key pair is not sent to the issuer again.
 	if row.Status != "active" {
-		return CardView{Status: row.Status}, nil
+		view.Status = row.Status
+		return view, nil
 	}
 	sess, err := s.Dial(row)
 	if errors.Is(err, ErrNotOffered) {

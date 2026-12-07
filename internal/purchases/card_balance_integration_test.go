@@ -31,8 +31,11 @@ func TestLinksCardBalance_ReadsTheIssuerThroughTheLink(t *testing.T) {
 	if err := c.links.Move(ctx, c.connRow, link, 20*unit, "fund-1", true); err != nil {
 		t.Fatal(err)
 	}
+	if link.CardLast4 == "" {
+		t.Fatal("the linked card has no last four to carry")
+	}
 	got, err := c.links.CardBalance(ctx, a.ID)
-	if err != nil || got != (links.CardView{Status: links.StatusActive, AvailableMicros: 20 * unit}) {
+	if err != nil || got != (links.CardView{Status: links.StatusActive, Last4: link.CardLast4, AvailableMicros: 20 * unit}) {
 		t.Fatalf("active link: %+v, %v", got, err)
 	}
 
@@ -46,12 +49,16 @@ func TestLinksCardBalance_ReadsTheIssuerThroughTheLink(t *testing.T) {
 	// A broken connection is not a card that can pay (pay_checkout refuses it), and its key pair is not sent again.
 	b := c.agent(agentOpts{})
 	c.onboard(b)
+	linkB, err := c.q.GetAgentIssuerLink(ctx, b.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	c.issuer.SetUnavailable(true)
 	if err := c.q.MarkIssuerConnectionBroken(ctx, db.MarkIssuerConnectionBrokenParams{ID: c.connRow.ID, SecretEnc: c.connRow.SecretEnc}); err != nil {
 		t.Fatal(err)
 	}
 	got, err = c.links.CardBalance(ctx, b.ID)
-	if err != nil || got != (links.CardView{Status: "broken"}) {
+	if err != nil || got != (links.CardView{Status: "broken", Last4: linkB.CardLast4}) {
 		t.Fatalf("broken connection: %+v, %v", got, err)
 	}
 
@@ -60,7 +67,7 @@ func TestLinksCardBalance_ReadsTheIssuerThroughTheLink(t *testing.T) {
 	}
 	c.issuer.SetUnavailable(true) // a closing link is not asked
 	got, err = c.links.CardBalance(ctx, a.ID)
-	if err != nil || got != (links.CardView{Status: links.StatusClosing}) {
+	if err != nil || got != (links.CardView{Status: links.StatusClosing, Last4: link.CardLast4}) {
 		t.Fatalf("closing link: %+v, %v", got, err)
 	}
 }

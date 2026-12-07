@@ -29,8 +29,8 @@ select ((select coalesce(sum(amount_micro), 0) from reservations
          where agent_id = sqlc.arg(agent_id)::uuid and status in ('pending', 'submitted')))::bigint;
 
 -- name: InsertPurchase :one
-insert into purchases (agent_id, seller_host, rail, source, dedupe_key, amount_micro, currency, status, reason, raw, task_id)
-values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) returning *;
+insert into purchases (agent_id, seller_host, rail, source, dedupe_key, amount_micro, currency, status, reason, raw, task_id, created_at)
+values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) returning *;
 
 -- name: InsertReservation :one
 insert into reservations (agent_id, purchase_id, source, amount_micro, usage_date)
@@ -48,3 +48,25 @@ update reservations set status = 'released' where purchase_id = $1 and status = 
 
 -- name: GetReservationByPurchase :one
 select * from reservations where purchase_id = $1;
+
+-- What each of the owner's agents (or the one in agent_id) spent on a UTC day by rail, and how many payments its own
+-- rules declined that day (ADR 0058). One statement, so the figures come from one snapshot. The split is derived from
+-- the reservations the daily counter is raised by, never stored. A rule decline is the only purchase that is declined
+-- with no reservation: later declines by the issuer or seller had one, which was then released. The reason cannot tell
+-- them apart, as card response codes map onto the same reasons the rules give. day comes from the clock, not the
+-- database, and a purchase's created_at is the clock's too.
+-- name: ListTodayForOwner :many
+select a.id as agent_id,
+  coalesce((select sum(r.amount_micro) from reservations r
+            where r.agent_id = a.id and r.usage_date = sqlc.arg(day)::date and r.status <> 'released' and r.source = 'card'), 0)::bigint as card_micro,
+  coalesce((select sum(r.amount_micro) from reservations r
+            where r.agent_id = a.id and r.usage_date = sqlc.arg(day)::date and r.status <> 'released' and r.source = 'wallet'), 0)::bigint as wallet_micro,
+  coalesce((select l.used_micro from limit_usage l where l.agent_id = a.id and l.usage_date = sqlc.arg(day)::date), 0)::bigint as used_micro,
+  (select count(*) from purchases p
+   where p.agent_id = a.id and p.status = 'declined'
+     and p.created_at >= sqlc.arg(day)::date::timestamp at time zone 'UTC'
+     and p.created_at < (sqlc.arg(day)::date + 1)::timestamp at time zone 'UTC'
+     and not exists (select 1 from reservations r where r.purchase_id = p.id))::bigint as declined
+from agents a
+where a.owner_id = sqlc.arg(owner_id) and (sqlc.narg(agent_id)::uuid is null or a.id = sqlc.narg(agent_id))
+order by a.id;

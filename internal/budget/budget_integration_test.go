@@ -761,7 +761,7 @@ func TestReserve_ReplayWithoutReservationIsAnError(t *testing.T) {
 	a := r.agent(t, agentOpts{})
 	rq := req(a, "card", unit)
 	if _, err := r.q.InsertPurchase(context.Background(), db.InsertPurchaseParams{AgentID: a, SellerHost: rq.SellerHost, Rail: rq.Rail,
-		Source: rq.Source, DedupeKey: rq.DedupeKey, AmountMicro: rq.AmountMicro, Currency: rq.Currency, Status: "reserved", Raw: []byte("{}")}); err != nil {
+		Source: rq.Source, DedupeKey: rq.DedupeKey, AmountMicro: rq.AmountMicro, Currency: rq.Currency, Status: "reserved", Raw: []byte("{}"), CreatedAt: t0}); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := r.svc.Reserve(context.Background(), rq); err == nil {

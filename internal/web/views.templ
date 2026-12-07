@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Dentsun/allowance/internal/api"
+	"github.com/Dentsun/allowance/internal/money"
 )
 
 // formPage is a sign-up or log-in form. Idem is the Idempotency-Key a sign-up submit carries. Hosted shows the sign-up
@@ -170,6 +171,9 @@ templ agentsView(p agentsPage) {
 			@pageHead("Agents", "Each agent has its own wallet, key and rules. Rules are checked outside the model.")
 			<a class="btn primary" href="#create">Create agent</a>
 		</div>
+		if len(p.Agents) > 0 {
+			@overviewBand(overviewOf(p.Agents))
+		}
 		<section class="panel">
 			@panelHead("Agents", count(len(p.Agents), "agent"), iconAgent())
 			if len(p.Agents) == 0 {
@@ -178,7 +182,7 @@ templ agentsView(p agentsPage) {
 				<div class="table-wrap">
 					<table class="list">
 						<thead>
-							<tr><th>Agent</th><th>USDC wallet</th><th>Per purchase</th><th>Daily limit</th><th>Sellers</th></tr>
+							<tr><th>Agent</th><th>USDC wallet</th><th>Card</th><th>Per purchase</th><th>Daily limit</th><th>Sellers</th></tr>
 						</thead>
 						<tbody>
 							for _, a := range p.Agents {
@@ -194,9 +198,33 @@ templ agentsView(p agentsPage) {
 											<span class="code">{ a.KeyPrefix }…</span>
 										</div>
 									</td>
-									<td><span class="code" title={ a.WalletAddress }>{ shortAddress(a.WalletAddress) }</span></td>
+									<td>
+										<div class="cell">
+											if a.Balances != nil {
+												<span class="tabular">{ a.Balances.Wallet.Available } { a.Balances.Wallet.Currency }</span>
+											} else {
+												<span class="meta">Not read</span>
+											}
+											<span class="code" title={ a.WalletAddress }>{ shortAddress(a.WalletAddress) }</span>
+										</div>
+									</td>
+									<td>
+											<div class="cell">
+												<span class="tabular">{ cardCell(a.Balances) }</span>
+												if a.Balances != nil {
+													@digits(masked(a.Balances.Card.Last4))
+												}
+											</div>
+										</td>
 									<td class="tabular">{ usd(a.Rules.PerPurchase) }</td>
-									<td class="tabular">{ usd(a.Rules.Daily) }</td>
+									<td>
+										<div class="cell">
+											<span class="tabular">{ usd(a.Rules.Daily) }</span>
+											if a.Balances != nil {
+												<span class="hint tabular">{ usd(spentToday(a.Balances.Today)) } spent today</span>
+											}
+										</div>
+									</td>
 									<td>{ sellers(a.Rules) }</td>
 								</tr>
 							}
@@ -235,6 +263,39 @@ templ agentsView(p agentsPage) {
 		</section>
 		<p class="hint">Testnet only. No real cards or money.</p>
 	}
+}
+
+// overviewBand is the totals over the agents the API could read.
+templ overviewBand(o overview) {
+	<section class="panel" id="overview">
+		@panelHead("Overview", "Agents that answered", iconWallet())
+		<div class="panel-body">
+			<div class="two-up">
+				<div class="well-box">
+					<div class="well-head"><span class="with-icon">@iconCard() Card balance</span></div>
+					<span class="t-figure-lg">{ usd(o.Card) }</span>
+				</div>
+				<div class="well-box">
+					<div class="well-head"><span class="with-icon">@iconCoin() USDC balance</span><span>Testnet</span></div>
+					<span class="t-figure-lg">{ o.USDC } USDC</span>
+				</div>
+			</div>
+			<div class="two-up">
+				<div class="well-box">
+					<div class="well-head"><span class="with-icon">@iconCard() Card spent today</span></div>
+					<span class="t-figure-lg">{ usd(o.TodayCard) }</span>
+				</div>
+				<div class="well-box">
+					<div class="well-head"><span class="with-icon">@iconCoin() USDC spent today</span><span>Testnet</span></div>
+					<span class="t-figure-lg">{ o.TodayUSDC } USDC</span>
+				</div>
+			</div>
+			<p class="hint">{ declinedToday(o.Declined) }</p>
+			if o.Missed > 0 {
+				<p class="status-warning">{ count(o.Missed, "agent") } did not answer in time, so the totals leave out what could not be read. Reload to try again.</p>
+			}
+		</div>
+	</section>
 }
 
 // keyView shows a new agent key once. The confirm checkbox is required, so Continue cannot submit until it is ticked.
@@ -396,6 +457,66 @@ func count(n int, noun string) string {
 		return "1 " + noun
 	}
 	return strconv.Itoa(n) + " " + noun + "s"
+}
+
+// overview is the card and USDC totals over what the API answered, and how many agents did not answer: one with no
+// balances (its wallet was not read) or whose card was not read. Each total adds only the part that was read.
+type overview struct {
+	Card, USDC, TodayCard, TodayUSDC string
+	Declined                         int64
+	Missed                           int
+}
+
+func overviewOf(agents []api.Agent) overview {
+	var card, usdc, todayCard, todayUSDC, declined int64
+	var missed int
+	for _, a := range agents {
+		b := a.Balances
+		if b == nil {
+			missed++
+			continue
+		}
+		wallet, err := money.Parse(b.Wallet.Available)
+		if err != nil {
+			missed++
+			continue
+		}
+		usdc += wallet
+		todayCard += b.Today.CardMicro
+		todayUSDC += b.Today.WalletMicro
+		declined += b.Today.Declined
+		if b.Card.Status != nil && *b.Card.Status == "unavailable" {
+			missed++
+		} else if b.Card.Available != nil {
+			if micros, err := money.Parse(*b.Card.Available); err == nil {
+				card += micros
+			} else {
+				missed++
+			}
+		}
+	}
+	return overview{
+		Card: money.Format(card), USDC: money.Format(usdc), Missed: missed,
+		TodayCard: money.Format(todayCard), TodayUSDC: money.Format(todayUSDC), Declined: declined,
+	}
+}
+
+// spentToday is what the daily limit counted today, the two rails together.
+func spentToday(t api.Today) string { return money.Format(t.CardMicro + t.WalletMicro) }
+
+// cardCell is one row's card balance, or the reason there is none.
+func cardCell(b *api.AgentBalances) string {
+	switch {
+	case b == nil:
+		return "Not read"
+	case b.Card.Status != nil && *b.Card.Status == "unavailable":
+		return "Not read"
+	case b.Card.Available != nil:
+		return usd(*b.Card.Available)
+	case b.Card.Status != nil:
+		return capitalize(*b.Card.Status)
+	}
+	return "No card"
 }
 
 func usd(amount string) string { return "$" + amount }

@@ -34,6 +34,8 @@ type fakeAPI struct {
 	linked string   // status of the one connection the fake holds, "" for none
 	// forwarded is every X-Forwarded-For line of the last sign-up
 	forwarded []string
+	agents    string // the body of GET /v1/agents, when a test needs its own list
+	query     string // the query of the last agents read
 }
 
 func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -73,10 +75,15 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"token": tok, "expires_at": exp})
 	case "GET /v1/agents":
 		f.mu.Lock()
-		f.bearer, f.origin = r.Header.Get("Authorization"), r.RemoteAddr+" "+r.Host
+		f.bearer, f.origin, f.query = r.Header.Get("Authorization"), r.RemoteAddr+" "+r.Host, r.URL.RawQuery
+		list := f.agents
 		f.mu.Unlock()
 		if _, err := f.tokens.Verify(strings.TrimPrefix(f.bearer, "Bearer ")); err != nil {
 			fail(http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		if list != "" {
+			_, _ = w.Write([]byte(list))
 			return
 		}
 		_, _ = w.Write([]byte(`[{"id":"0190a000-0000-7000-8000-000000000001","name":"<script>alert(1)</script>","status":"active","wallet_address":"0xabc","key_prefix":"alw_ABCD","rules":{"per_purchase":"1.50","daily":"10.00","any_seller":false,"allowed_sellers":["seller"],"blocked_categories":[],"version":1},"created_at":"2026-12-05T00:00:00Z"}]`))
