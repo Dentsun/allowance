@@ -47,7 +47,20 @@ type agentPage struct {
 	TaskBrain    string
 	RulesForm    rulesForm
 	RulesTouched bool
-	MCPURL       string // where a visitor's MCP client connects; empty unless the gateway is hosted
+	MCPURL       string     // where a visitor's MCP client connects; empty unless the gateway is hosted
+	CardRetry    *cardRetry // a card move whose outcome is unknown, offered again with its key
+}
+
+// cardRetry is a card move the issuer may have applied although the page saw no success. Its form keeps the key, so
+// a retry the issuer already applied moves nothing twice.
+type cardRetry struct{ Route, Key, Amount string }
+
+// formFor is the key and amount the card form for route carries: the retried move's, or a new key and no amount.
+func (c *cardRetry) formFor(route string) (key, amount string) {
+	if c != nil && c.Route == route {
+		return c.Key, c.Amount
+	}
+	return newKey(), ""
 }
 
 // rulesForm is the rules the owner typed, kept when the API refuses them.
@@ -212,9 +225,11 @@ func (s *server) act(w http.ResponseWriter, r *http.Request, ok []int, notice st
 		}
 	default:
 		reason := reasonOf(body)
-		switch msg := refusals[reason]; {
+		switch msg, listed := refusals[reason]; {
 		case reason != "" && msg != "":
 			p.Error = msg
+		case reason != "" && listed && messageOf(body) != "":
+			p.Error = messageOf(body) // a reason listed without a sentence shows the API's own
 		case status >= 500:
 			p.Error = serverTrouble
 		default:
@@ -328,6 +343,49 @@ func (s *server) stopTask(w http.ResponseWriter, r *http.Request) {
 	}, nil, nil, map[string]string{
 		"":                     "The task was not stopped.",
 		"task_not_open":        "That task has already ended.",
+		"idempotency_conflict": sameFormTwice,
+	})
+}
+
+func (s *server) allocateCard(w http.ResponseWriter, r *http.Request) {
+	s.moveCard(w, r, "/card/allocate", "/issuer/allocations", "Added to the card.")
+}
+
+func (s *server) returnCard(w http.ResponseWriter, r *http.Request) {
+	s.moveCard(w, r, "/card/return", "/issuer/returns", "Returned to your Drizzle main balance.")
+}
+
+// apiSentence in a refusals map shows the API's own message for that reason.
+const apiSentence = ""
+
+// moveCard moves money between the owner's issuer main balance and the agent's card. The form's key goes to the API
+// and from there to the issuer, so a double click or a retried post moves the money once. The API parses the amount.
+// When the issuer may have moved the money anyway (a 5xx, or the issuer unreachable or in conflict), the API stored no
+// reply for the key, so the form is shown again with the same key and amount: a retry then moves the money at most once.
+func (s *server) moveCard(w http.ResponseWriter, r *http.Request, route, suffix, notice string) {
+	in := api.IssuerAmount{Amount: strings.TrimSpace(r.PostFormValue("amount"))}
+	key := formKey(r)
+	var status int
+	var body []byte
+	s.act(w, r, []int{http.StatusOK}, notice, func(token string, id uuid.UUID) (int, []byte) {
+		status, body = s.call(r, http.MethodPost, agentPath(id, suffix), token, key, in)
+		return status, body
+	}, nil, func(p *agentPage) {
+		if reason := reasonOf(body); status >= 500 || reason == "issuer_unavailable" || reason == "issuer_conflict" {
+			p.CardRetry = &cardRetry{Route: route, Key: key, Amount: in.Amount}
+		}
+	}, map[string]string{
+		// invalid_request lands here: the API's own sentence for it is the bare "The request is not valid.".
+		"":                     "The money was not moved. Enter an amount in whole cents above zero, such as 5.00.",
+		"insufficient_funds":   apiSentence,
+		"not_connected":        apiSentence,
+		"no_connection":        apiSentence,
+		"connection_rejected":  apiSentence,
+		"missing_scope":        apiSentence,
+		"account_not_single":   apiSentence,
+		"issuer_conflict":      apiSentence,
+		"issuer_unavailable":   apiSentence,
+		"agent_closed":         "This agent is closed.",
 		"idempotency_conflict": sameFormTwice,
 	})
 }
