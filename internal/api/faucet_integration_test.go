@@ -79,6 +79,22 @@ func TestFaucet_ConcurrentCreates_DailyCapHolds(t *testing.T) {
 	}
 }
 
+func TestFaucet_ConcurrentSameKey_OneGrant(t *testing.T) {
+	e := newFaucetEnv(t, dbtest.NewLimited(t, 2), 50)
+	_, token := e.signUp("a@example.com")
+	replies := burst(t, 20, func(_ int, ctx context.Context) *httptest.ResponseRecorder {
+		return e.callCtx(ctx, http.MethodPost, "/v1/agents", token, "shared", createBody)
+	})
+	for i, rec := range replies {
+		if rec.Code != http.StatusCreated || rec.Body.String() != replies[0].Body.String() {
+			t.Errorf("reply %d: %d %s", i, rec.Code, rec.Body)
+		}
+	}
+	if n := e.count("select count(*) from agents") + e.count("select count(*) from faucet_grants") + e.count("select granted from faucet_days"); n != 3 {
+		t.Errorf("agents, grants and the day count add up to %d, want 1 each", n)
+	}
+}
+
 func TestFaucet_OffWithoutKey_AgentStillCreated(t *testing.T) {
 	e := newEnv(t)
 	_, token := e.signUp("a@example.com")
