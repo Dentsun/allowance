@@ -32,10 +32,10 @@ SMOKE_EXTRA := deploy/compose/compose.shop3.yml deploy/compose/compose.smoke.yml
 DRIZZLECTL = $(BIN)/drizzlectl$(shell go env GOEXE)
 SMOKE_ENV = ALLOWANCE_DRIZZLE_URL=http://127.0.0.1:8090 DRIZZLECTL="$(DRIZZLECTL)"
 
-.PHONY: help tools gen check-gen lint test test-contracts test-int test-e2e test-e2e-shop3 up down demo smoke smoke-down
+.PHONY: help tools gen check-gen lint test test-contracts test-int test-e2e test-e2e-shop3 up down demo smoke smoke-down smoke-testnet
 
 help:
-	@echo "targets: tools gen check-gen lint test test-contracts test-int test-e2e test-e2e-shop3 up down demo smoke smoke-down"
+	@echo "targets: tools gen check-gen lint test test-contracts test-int test-e2e test-e2e-shop3 up down demo smoke smoke-down smoke-testnet"
 
 # sqlc and goose need Go 1.26 or newer, so go install must be allowed to download it.
 tools:
@@ -131,3 +131,16 @@ smoke-down:
 	-$(MAKE) down COMPOSE_EXTRA="$(SMOKE_EXTRA)"
 	-$(MAKE) -C "$(DRIZZLE_DIR)" down STACKS="$(DRIZZLE_STACKS)"
 	-docker network rm allowance-smoke
+
+# By hand only, never in CI or test-e2e (ADR 0011): the gateway on a public testnet, where the agent buys one NFT from
+# Shop3's testnet deployment with real testnet USDC. The values come from the shell: export them from your git-ignored
+# local env file (see env.example). The guards name a missing variable and never print a value. Take the stack down
+# with make down COMPOSE_EXTRA=deploy/compose/compose.testnet.yml, after withdrawing the testnet USDC: down deletes the
+# database volume, and the sealed wallet keys with it.
+smoke-testnet:
+	@for v in ALLOWANCE_CHAIN_RPC_URL ALLOWANCE_CHAIN_ID ALLOWANCE_TOKEN_ADDRESS ALLOWANCE_TESTNET_SHOP_URL ALLOWANCE_TESTNET_NFT ALLOWANCE_TESTNET_AGENT_KEY; do \
+		if [ -z "$${!v:-}" ]; then echo "smoke-testnet: set $$v"; exit 1; fi; \
+	done
+	@if [ "$$ALLOWANCE_CHAIN_ID" = 31337 ]; then echo "smoke-testnet: ALLOWANCE_CHAIN_ID is the local Anvil's; set the testnet's"; exit 1; fi
+	$(MAKE) up COMPOSE_EXTRA=deploy/compose/compose.testnet.yml
+	go test -tags "e2e testnet" -count=1 -v -run TestTestnet_ ./test/e2e/

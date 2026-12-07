@@ -23,7 +23,9 @@ import (
 
 const usdc = 1_000_000 // one USDC in micros
 
-func withdrawalsPath(agentID uuid.UUID) string { return "/v1/agents/" + agentID.String() + "/wallet/withdrawals" }
+func withdrawalsPath(agentID uuid.UUID) string {
+	return "/v1/agents/" + agentID.String() + "/wallet/withdrawals"
+}
 
 func withdrawalBody(to, amount string) string {
 	return fmt.Sprintf(`{"to_address":%q,"amount":%q}`, to, amount)
