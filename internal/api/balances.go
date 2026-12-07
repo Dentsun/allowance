@@ -2,11 +2,10 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/Dentsun/allowance/internal/budget"
 	"github.com/Dentsun/allowance/internal/db"
@@ -40,17 +39,16 @@ func (s *server) GetAgentBalances(w http.ResponseWriter, r *http.Request, id Id)
 		return
 	}
 	day := usageDay(s.clock.Now())
-	spent, err := s.q(r).GetUsage(r.Context(), db.GetUsageParams{AgentID: agent.ID, UsageDate: day})
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		writeInternal(w, r, "read today's usage", err)
-		return
-	}
+	// One statement returns the counter and the split, so spent_today and the two rails come from one snapshot.
 	rows, err := s.q(r).ListTodayForOwner(r.Context(), db.ListTodayForOwnerParams{OwnerID: owner, AgentID: &agent.ID, Day: day})
-	if err != nil || len(rows) != 1 {
+	if err == nil && len(rows) != 1 {
+		err = fmt.Errorf("today: %d rows", len(rows))
+	}
+	if err != nil {
 		writeInternal(w, r, "read today's split", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, Balances{Wallet: walletBalanceOf(agent, b), Card: cardBalanceOf(b), SpentToday: money.Format(spent), Today: todayOf(rows[0])})
+	writeJSON(w, http.StatusOK, Balances{Wallet: walletBalanceOf(agent, b), Card: cardBalanceOf(b), SpentToday: money.Format(rows[0].UsedMicro), Today: todayOf(rows[0])})
 }
 
 // usageDay is the UTC day the daily counter and the Today read count on.

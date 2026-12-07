@@ -61,6 +61,7 @@ select a.id as agent_id,
             where r.agent_id = a.id and r.usage_date = sqlc.arg(day)::date and r.status <> 'released' and r.source = 'card'), 0)::bigint as card_micro,
   coalesce((select sum(r.amount_micro) from reservations r
             where r.agent_id = a.id and r.usage_date = sqlc.arg(day)::date and r.status <> 'released' and r.source = 'wallet'), 0)::bigint as wallet_micro,
+  coalesce((select l.used_micro from limit_usage l where l.agent_id = a.id and l.usage_date = sqlc.arg(day)::date), 0)::bigint as used_micro,
   (select count(*) from purchases p
    where p.agent_id = a.id and p.status = 'declined'
      and p.created_at >= sqlc.arg(day)::date::timestamp at time zone 'UTC'

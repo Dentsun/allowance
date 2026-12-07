@@ -209,6 +209,7 @@ select a.id as agent_id,
             where r.agent_id = a.id and r.usage_date = $1::date and r.status <> 'released' and r.source = 'card'), 0)::bigint as card_micro,
   coalesce((select sum(r.amount_micro) from reservations r
             where r.agent_id = a.id and r.usage_date = $1::date and r.status <> 'released' and r.source = 'wallet'), 0)::bigint as wallet_micro,
+  coalesce((select l.used_micro from limit_usage l where l.agent_id = a.id and l.usage_date = $1::date), 0)::bigint as used_micro,
   (select count(*) from purchases p
    where p.agent_id = a.id and p.status = 'declined'
      and p.created_at >= $1::date::timestamp at time zone 'UTC'
@@ -229,6 +230,7 @@ type ListTodayForOwnerRow struct {
 	AgentID     uuid.UUID
 	CardMicro   int64
 	WalletMicro int64
+	UsedMicro   int64
 	Declined    int64
 }
 
@@ -251,6 +253,7 @@ func (q *Queries) ListTodayForOwner(ctx context.Context, arg ListTodayForOwnerPa
 			&i.AgentID,
 			&i.CardMicro,
 			&i.WalletMicro,
+			&i.UsedMicro,
 			&i.Declined,
 		); err != nil {
 			return nil, err

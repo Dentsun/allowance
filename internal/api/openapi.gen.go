@@ -677,7 +677,7 @@ type Today struct {
 	// CardMicro Card spending counted today, USD micros.
 	CardMicro int64 `json:"card_micro"`
 
-	// Declined Payments the gateway's rules declined today. A payment the issuer or the seller declined after it was reserved is not counted.
+	// Declined Payments the gateway's rules declined today. A payment the issuer or the seller declined after it was reserved is not counted. A wallet with too little USDC is a gateway refusal and counts.
 	Declined int64 `json:"declined"`
 
 	// WalletMicro Wallet spending counted today, USDC micros.

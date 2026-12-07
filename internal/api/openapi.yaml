@@ -1139,7 +1139,7 @@ components:
         declined:
           type: integer
           format: int64
-          description: Payments the gateway's rules declined today. A payment the issuer or the seller declined after it was reserved is not counted.
+          description: Payments the gateway's rules declined today. A payment the issuer or the seller declined after it was reserved is not counted. A wallet with too little USDC is a gateway refusal and counts.
     WalletBalance:
       type: object
       required: [address, available, reserved, currency]

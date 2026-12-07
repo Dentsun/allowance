@@ -116,7 +116,13 @@ func TestToday_OtherOwner404(t *testing.T) {
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("another owner's split: status %d, want 404", rec.Code)
 	}
-	if status, list := e.listAgents(other, "?include=balances"); status != http.StatusOK || len(list) != 0 {
-		t.Errorf("another owner's list: %d rows, status %d, want none", len(list), status)
+	theirs := e.mustCreateAgent(other)
+	status, list := e.listAgents(other, "?include=balances")
+	row, ok := byID(list)[theirs.Id]
+	if status != http.StatusOK || len(list) != 1 || !ok || row.Balances == nil || row.Balances.Today != (api.Today{}) {
+		t.Errorf("another owner's list: status %d, %+v, want only their agent with an empty today", status, list)
+	}
+	if _, mine := e.listAgents(token, "?include=balances"); len(mine) != 1 || byID(mine)[a.Id].Balances == nil || byID(mine)[a.Id].Balances.Today.WalletMicro != unitMicros {
+		t.Errorf("owner's list lost its own spend: %+v", mine)
 	}
 }

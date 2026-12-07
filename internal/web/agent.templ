@@ -429,7 +429,7 @@ func todayOf(p agentPage) (today, bool) {
 	cardPct := min(split.CardMicro*100/limit, 100)
 	walletPct := min(split.WalletMicro*100/limit, 100-cardPct)
 	return today{
-		Left: money.Format(max(limit-spent, 0)), Spent: money.Format(spent), Percent: strconv.FormatInt(min(spent*100/limit, 100), 10),
+		Left: money.Format(max(limit-spent, 0)), Spent: money.Format(spent), Percent: strconv.FormatInt(cardPct+walletPct, 10),
 		Card: money.Format(split.CardMicro), Wallet: money.Format(split.WalletMicro),
 		CardPct: strconv.FormatInt(cardPct, 10), WalletPct: strconv.FormatInt(walletPct, 10), Declined: split.Declined,
 	}, true
