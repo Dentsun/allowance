@@ -482,3 +482,11 @@ func TestConnections_ReusedKeyAsksForAReload(t *testing.T) {
 		}
 	}
 }
+
+func TestCreateAgent_ContinueIsGatedOnTheSavedKeyBox(t *testing.T) {
+	g := newRig(t)
+	rec := g.do(http.MethodPost, "/agents", url.Values{"name": {"new one"}, "per_purchase": {"1.50"}, "daily": {"10.00"}, "idem": {"k"}}, g.login(t))
+	if !strings.Contains(rec.Body.String(), `<input type="checkbox" required>`) || !strings.Contains(rec.Body.String(), `action="/agents/0190a000-0000-7000-8000-000000000002"`) {
+		t.Errorf("Continue should submit to the new agent only after the box is ticked: %s", rec.Body)
+	}
+}

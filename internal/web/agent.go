@@ -281,6 +281,15 @@ func (s *server) rules(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *server) closeAgent(w http.ResponseWriter, r *http.Request) {
+	s.act(w, r, []int{http.StatusOK}, "Agent closed. Its key no longer works; the wallet and its USDC stay.", func(token string, id uuid.UUID) (int, []byte) {
+		return s.call(r, http.MethodDelete, agentPath(id, ""), token, formKey(r), nil)
+	}, nil, nil, map[string]string{
+		"":                     "The agent was not closed.",
+		"idempotency_conflict": sameFormTwice,
+	})
+}
+
 var brains = map[string]api.TaskCreateBrain{"llm": api.TaskCreateBrainLlm, "script": api.TaskCreateBrainScript, "outside": api.TaskCreateBrainOutside}
 
 func (s *server) giveTask(w http.ResponseWriter, r *http.Request) {

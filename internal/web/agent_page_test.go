@@ -24,7 +24,7 @@ const (
 	newestRow    = "0190a000-0000-7000-8000-0000000000c2"
 	nilUUID      = "00000000-0000-0000-0000-000000000000"
 	agentJSON    = `{"id":"` + agentID + `","name":"<script>alert(1)</script>","status":"active","wallet_address":"0xabc","key_prefix":"alw_ABCD","rules":{"per_purchase":"1.50","daily":"10.00","any_seller":false,"allowed_sellers":["seller.example"],"blocked_categories":[],"version":3},"created_at":"2026-12-05T00:00:00Z"}`
-	bothJSON     = `{"wallet":{"address":"0xabc","available":"12.50","reserved":"0.50","currency":"USDC"},"card":{"connected":true,"status":"active","available":"25.00","held":"1.25","currency":"USD"}}`
+	bothJSON     = `{"wallet":{"address":"0xabc","available":"12.50","reserved":"0.50","currency":"USDC"},"card":{"connected":true,"status":"active","available":"25.00","held":"1.25","currency":"USD"},"spent_today":"3.50"}`
 	runningJSON  = `{"id":"` + taskID + `","agent_id":"` + agentID + `","prompt":"buy the <b>NFT</b>","brain":"llm","status":"running","steps":3,"max_steps":30,"max_seconds":300,"cost":"0.10","max_cost":"0.50","summary":"","created_at":"2026-12-05T00:00:00Z","started_at":"2026-12-05T00:00:01Z","ended_at":null}`
 	activityJSON = `[{"id":"` + newestRow + `","task_id":"` + taskID + `","kind":"tool_call","tool":"pay_x402","input":{"url":"http://seller/x"},"output":{"status":"declined"},"created_at":"2026-12-05T00:00:03Z"},` +
 		`{"id":"0190a000-0000-7000-8000-0000000000c1","task_id":null,"kind":"task","tool":"","input":{"event":"created"},"output":{"status":"queued"},"created_at":"2026-12-05T00:00:02Z"}]`
@@ -44,6 +44,7 @@ type agentAPI struct {
 	balances, tasks, purchases, activity string
 	balancesStatus                       int
 	taskBusy                             bool
+	agentStatus                          string // the agent's status in reads, "" for active
 }
 
 func (f *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -57,6 +58,10 @@ func (f *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	raw, _ := io.ReadAll(r.Body)
 	call := r.Method + " " + r.URL.Path
+	if r.Header.Get("Idempotency-Key") == "reused-key" {
+		fail(http.StatusConflict, "idempotency_conflict")
+		return
+	}
 	f.mu.Lock()
 	f.calls = append(f.calls, call)
 	f.bodies[call] = string(raw)
@@ -65,9 +70,15 @@ func (f *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	base := "/v1/agents/" + agentID
 	switch r.Method + " " + strings.TrimPrefix(r.URL.Path, base) {
 	case "GET ":
+		if f.agentStatus != "" {
+			_, _ = w.Write([]byte(strings.Replace(agentJSON, `"active"`, `"`+f.agentStatus+`"`, 1)))
+			return
+		}
 		_, _ = w.Write([]byte(agentJSON))
 	case "PATCH ":
 		_, _ = w.Write([]byte(agentJSON))
+	case "DELETE ":
+		_, _ = w.Write([]byte(strings.Replace(agentJSON, `"active"`, `"closed"`, 1)))
 	case "POST /key":
 		_, _ = w.Write([]byte(strings.Replace(agentJSON, `"created_at"`, `"key":"`+agentKey+`","created_at"`, 1)))
 	case "GET /balances":
@@ -154,8 +165,8 @@ func TestAgentPage_ShowsBalancesRulesTaskAndLog(t *testing.T) {
 	}
 	for _, want := range []string{
 		"&lt;script&gt;alert(1)&lt;/script&gt;", // the name, escaped
-		"12.50 USDC", "0.50", "25.00 USD", "1.25",
-		"1.50 per purchase", "seller.example",
+		"12.50 USDC", "0.50", "$25.00", "1.25",
+		"Up to $1.50", "seller.example",
 		"3 of 30", "0.10 of 0.50", "buy the &lt;b&gt;NFT&lt;/b&gt;",
 		"pay_x402",
 		`data-stream="/agents/` + agentID + `/activity/stream?after=` + newestRow + `"`,
@@ -196,7 +207,7 @@ func TestAgentPage_DeclineShowsRuleAndValues(t *testing.T) {
 	g := newAgentRig(t)
 	g.api.purchases = declinedJSON
 	body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
-	for _, want := range []string{"over the per-purchase cap of 40.00", "amount 45.00", "cap 40.00", "seller.example", "declined"} {
+	for _, want := range []string{"over the per-purchase cap of 40.00", "amount 45.00", "cap 40.00", "seller.example", "Declined"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the decline should show %q: %s", want, body)
 		}
@@ -345,6 +356,11 @@ func TestAgentPage_ActionsSendTheFormsKeyAndTheRightRequest(t *testing.T) {
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Task stopped") || g.api.keys["POST "+api+"/tasks/"+taskID+"/stop"] != "k-stop" {
 		t.Errorf("stop: %d", rec.Code)
 	}
+
+	rec = g.do(http.MethodPost, base+"/close", url.Values{"idem": {"k-close"}}, g.cookie)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Agent closed.") || g.api.keys["DELETE "+api] != "k-close" {
+		t.Errorf("close: %d key %q", rec.Code, g.api.keys["DELETE "+api])
+	}
 }
 
 func TestAgentPage_GiveTask_RefusalsAreSaidPlainly(t *testing.T) {
@@ -368,7 +384,7 @@ func TestAgentPage_ForwardsOnlyTheKnownBrains(t *testing.T) {
 func TestAgentPage_FormTooLarge_413AndNothingSent(t *testing.T) {
 	g := newAgentRig(t)
 	big := url.Values{"prompt": {strings.Repeat("a", 200_000)}, "idem": {"k"}}
-	for _, path := range []string{"/tasks", "/rules", "/freeze", "/rotate", "/tasks/" + taskID + "/stop"} {
+	for _, path := range []string{"/tasks", "/rules", "/freeze", "/rotate", "/close", "/tasks/" + taskID + "/stop"} {
 		rec := g.do(http.MethodPost, "/agents/"+agentID+path, big, g.cookie)
 		if rec.Code != http.StatusRequestEntityTooLarge {
 			t.Errorf("POST %s with 200 KB = %d, want 413", path, rec.Code)
@@ -383,7 +399,7 @@ func TestAgentPage_FormTooLarge_413AndNothingSent(t *testing.T) {
 
 func TestAgentPage_PostsRefuseACrossSiteOrigin(t *testing.T) {
 	g := newAgentRig(t)
-	for _, path := range []string{"/freeze", "/rules", "/rotate", "/tasks", "/tasks/" + taskID + "/stop"} {
+	for _, path := range []string{"/freeze", "/rules", "/rotate", "/close", "/tasks", "/tasks/" + taskID + "/stop"} {
 		req := httptest.NewRequest(http.MethodPost, "/agents/"+agentID+path, strings.NewReader("idem=k"))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.Header.Set("Origin", "https://evil.example")
@@ -478,5 +494,35 @@ func TestAgentPage_RulesClearedSellersSendAnEmptyList(t *testing.T) {
 	body := g.api.bodies["PATCH /v1/agents/"+agentID]
 	if !strings.Contains(body, `"allowed_sellers":[]`) || !strings.Contains(body, `"any_seller":false`) {
 		t.Errorf("the API got %s, want an empty allowed_sellers list and any_seller false", body)
+	}
+}
+
+func TestAgentPage_ClosedAgentOffersNoActions(t *testing.T) {
+	g := newAgentRig(t)
+	g.api.agentStatus = "closed"
+	body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
+	if !strings.Contains(body, `<p class="label">Closed</p>`) {
+		t.Error("a closed agent says Closed, quietly")
+	}
+	for _, form := range []string{"/freeze", "/rotate", "/close", "/rules", `/tasks"`} {
+		if strings.Contains(body, `action="/agents/`+agentID+form) {
+			t.Errorf("a closed agent still offers the %s form", form)
+		}
+	}
+}
+
+func TestAgentPage_CloseNeedsASessionAndSaysAReusedKey(t *testing.T) {
+	g := newAgentRig(t)
+	if rec := g.do(http.MethodPost, "/agents/"+agentID+"/close", url.Values{"idem": {"k"}}, nil); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/login" {
+		t.Errorf("close without a session: %d %q, want a redirect to /login", rec.Code, rec.Header().Get("Location"))
+	}
+	if len(g.api.calls) != 0 {
+		t.Errorf("a request without a session reached the API: %v", g.api.calls)
+	}
+	for _, path := range []string{"/close", "/freeze", "/rotate"} {
+		rec := g.do(http.MethodPost, "/agents/"+agentID+path, url.Values{"idem": {"reused-key"}, "frozen": {"true"}}, g.cookie)
+		if !strings.Contains(rec.Body.String(), "already submitted") {
+			t.Errorf("%s with a reused key should ask for a reload: %s", path, rec.Body)
+		}
 	}
 }

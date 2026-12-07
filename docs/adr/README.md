@@ -69,6 +69,7 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 - 0049 The task gate is one SDK middleware with a conditional step; runners claim and report cost by agent key
 - 0050 A hostile seller as paths on the sample seller, and a secret scan over tool results, activity rows and logs
 - 0051 The agent page: a balances route, a cookie-carried live stream and a form-size cap on its own routes
+- 0052 The design system: shared tokens and bundled fonts, a new stylesheet, server-rendered fragments for the interactions (amends 0020 and 0051)
 
 ## Adding one
 

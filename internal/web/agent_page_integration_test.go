@@ -56,7 +56,7 @@ func TestAgentPage_OtherOwner404(t *testing.T) {
 	if rec := get(h, "/agents/"+id+"/activity/stream", other); rec.Code != http.StatusNotFound {
 		t.Errorf("another owner's stream = %d, want 404", rec.Code)
 	}
-	for _, path := range []string{"/freeze", "/rotate", "/rules", "/tasks", "/tasks/0190a000-0000-7000-8000-0000000000a1/stop"} {
+	for _, path := range []string{"/freeze", "/rotate", "/rules", "/close", "/tasks", "/tasks/0190a000-0000-7000-8000-0000000000a1/stop"} {
 		form := url.Values{"frozen": {"true"}, "prompt": {"steal"}, "per_purchase": {"99"}, "daily": {"99"}, "idem": {"other" + path}}
 		if rec := post(h, "/agents/"+id+path, form, other); rec.Code != http.StatusNotFound {
 			t.Errorf("POST %s as another owner = %d, want 404", path, rec.Code)
@@ -125,7 +125,7 @@ func TestAgentPage_NoKeyOrCardInHTML(t *testing.T) {
 	if k := agentKeyPattern.FindString(page); k != "" {
 		t.Errorf("an agent key is on the detail page: %s", k)
 	}
-	if !strings.Contains(page, "5.00 USD available") {
+	if !strings.Contains(page, `<span class="t-figure-lg">$5.00</span>`) {
 		t.Fatalf("the page did not render the linked card: %s", page)
 	}
 	spaced := pan[:4] + " " + pan[4:8] + " " + pan[8:12] + " " + pan[12:]
@@ -273,6 +273,20 @@ func TestAgentPage_OtherForms_DuplicateAndConcurrent(t *testing.T) {
 		}
 		if n := count("agents where status = 'frozen'"); n != 1 {
 			t.Errorf("%d frozen agents, want 1", n)
+		}
+	})
+
+	t.Run("close applies once", func(t *testing.T) {
+		h, count := newSite(t, 2)
+		cookie, id, _ := newAgent(t, h, "close-dup@example.com")
+		twice, burst := submitTwiceAndTwentyAtOnce(h, "/agents/"+id+"/close", url.Values{"idem": {"close-form"}}, cookie)
+		for i, rec := range append(twice, burst...) {
+			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Agent closed.") {
+				t.Fatalf("submit %d = %d, want Agent closed: %s", i+1, rec.Code, rec.Body)
+			}
+		}
+		if n := count("agents where status = 'closed'"); n != 1 {
+			t.Errorf("%d closed agents, want 1", n)
 		}
 	})
 

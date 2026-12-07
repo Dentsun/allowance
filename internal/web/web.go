@@ -59,6 +59,7 @@ func New(d Deps) http.Handler {
 	page("POST /agents/{id}/rotate", capForm(s.rotate))
 	page("POST /agents/{id}/rules", capForm(s.rules))
 	page("POST /agents/{id}/tasks", capForm(s.giveTask))
+	page("POST /agents/{id}/close", capForm(s.closeAgent))
 	page("POST /agents/{id}/tasks/{task}/stop", capForm(s.stopTask))
 	page("GET /connections", s.connections)
 	page("POST /connections", s.link)
@@ -73,7 +74,7 @@ func secure(next http.Handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Cache-Control", "no-store")
-		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
 		next.ServeHTTP(w, r)
@@ -93,7 +94,7 @@ func (s *server) call(r *http.Request, method, path, token, idemKey string, body
 	if body != nil {
 		_ = json.NewEncoder(&b).Encode(body) // the bodies here are plain structs and maps
 	}
-	req, err := http.NewRequestWithContext(r.Context(), method, path, strings.NewReader(b.String()))
+	req, err := http.NewRequestWithContext(r.Context(), method, path, strings.NewReader(b.String())) //nolint:gosec // G704: served by the in-process API handler, never sent over the network; agent IDs are parsed as UUIDs first
 	if err != nil {
 		return http.StatusInternalServerError, nil
 	}
@@ -230,7 +231,7 @@ func (s *server) agents(w http.ResponseWriter, r *http.Request) {
 	s.showAgents(w, r, token, agentsPage{})
 }
 
-// showAgents renders the page with p's message, form and created agent over a fresh read of the list.
+// showAgents renders the page with p's message and form over a fresh read of the list.
 func (s *server) showAgents(w http.ResponseWriter, r *http.Request, token string, p agentsPage) {
 	agents, err := s.list(r, token)
 	if errors.Is(err, errSession) {
@@ -266,7 +267,7 @@ func (s *server) createAgent(w http.ResponseWriter, r *http.Request) {
 	var created api.AgentWithKey
 	switch {
 	case status == http.StatusCreated && json.Unmarshal(body, &created) == nil:
-		s.showAgents(w, r, token, agentsPage{Created: &created})
+		render(w, r, keyView(keyPage{Title: "Agent created", Intro: created.Name + " now has a wallet and a key. Save the key before you leave this page.", Agent: created}))
 	case status == http.StatusUnauthorized:
 		s.clearSession(w, r)
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
