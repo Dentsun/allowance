@@ -32,10 +32,10 @@ SMOKE_EXTRA := deploy/compose/compose.shop3.yml deploy/compose/compose.smoke.yml
 DRIZZLECTL = $(BIN)/drizzlectl$(shell go env GOEXE)
 SMOKE_ENV = ALLOWANCE_DRIZZLE_URL=http://127.0.0.1:8090 DRIZZLECTL="$(DRIZZLECTL)"
 
-.PHONY: help tools gen check-gen lint test test-contracts test-int test-e2e test-e2e-shop3 test-e2e-hosted up down demo smoke smoke-down smoke-testnet
+.PHONY: help tools gen check-gen lint test test-contracts test-int test-e2e test-e2e-shop3 test-e2e-hosted test-ui test-ui-headed up down demo smoke smoke-down smoke-testnet
 
 help:
-	@echo "targets: tools gen check-gen lint test test-contracts test-int test-e2e test-e2e-shop3 test-e2e-hosted up down demo smoke smoke-down smoke-testnet"
+	@echo "targets: tools gen check-gen lint test test-contracts test-int test-e2e test-e2e-shop3 test-e2e-hosted test-ui test-ui-headed up down demo smoke smoke-down smoke-testnet"
 
 # sqlc and goose need Go 1.26 or newer, so go install must be allowed to download it.
 tools:
@@ -92,6 +92,15 @@ test-e2e-shop3: up
 test-e2e-hosted: COMPOSE_EXTRA := deploy/compose/compose.hosted.yml
 test-e2e-hosted: up
 	go test -tags "e2e hosted" -count=1 -timeout 15m -run 'TestHosted_|TestScenario_Demo_' ./test/e2e/...
+
+# The browser tests of the pages (ADR 0054) are a client of a running stack: make up first, make down afterwards. The
+# browser is never installed from here; Chromium for the pinned Playwright is put on the machine by hand. --config
+# is needed because npx --prefix leaves the working directory at the repo root, where no config is found.
+test-ui:
+	npx --prefix e2e/ui playwright test --config e2e/ui/playwright.config.ts
+
+test-ui-headed:
+	PW_HEADED=1 npx --prefix e2e/ui playwright test --config e2e/ui/playwright.config.ts
 
 up:
 	@status=0; $(COMPOSE) up -d --wait --build || status=$$?; $(COMPOSE) logs --no-log-prefix --tail 1 token-deploy; exit $$status

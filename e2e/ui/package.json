@@ -1,0 +1,11 @@
+{
+  "name": "allowance-ui-tests",
+  "private": true,
+  "description": "Playwright tests of the gateway's own pages, run against the Compose stack (ADR 0054).",
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2"
+  }
+}
