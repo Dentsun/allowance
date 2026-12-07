@@ -32,8 +32,8 @@ func main() {
 }
 
 // newModel builds the real provider. A test replaces it to point the provider at an httptest server.
-var newModel = func(key brain.Secret, model string) brain.Model {
-	return brain.NewAnthropic(key, model, brain.DefaultMaxTokens)
+var newModel = func(key brain.Secret, model string, maxTokens int64) brain.Model {
+	return brain.NewAnthropic(key, model, maxTokens)
 }
 
 var sellerName = regexp.MustCompile("^[a-z0-9-]{1,20}$")
@@ -57,7 +57,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, out io.
 	var sellers []brain.Server
 	fs.Func("seller-mcp", "name=url of a seller MCP server the llm brain may use; repeatable", func(v string) error {
 		name, url, ok := strings.Cut(v, "=")
-		if !ok || !sellerName.MatchString(name) || (!strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://")) {
+		if !ok || !sellerName.MatchString(name) || name == brain.GatewayServer || (!strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://")) {
 			return errors.New("--seller-mcp must be name=url with a lowercase name and an http or https URL")
 		}
 		sellers = append(sellers, brain.Server{Name: name, URL: url})
@@ -112,9 +112,11 @@ func runLLM(ctx context.Context, getenv func(string) string, out io.Writer, gate
 	if err != nil {
 		return fmt.Errorf("--model: %w", err)
 	}
+	const maxTokens = brain.DefaultMaxTokens // one value for the provider's limit and the cost-cap worst case
 	return brain.Run(ctx, brain.Config{
 		Gateway: gateway, Key: brain.Secret(getenv("ALLOWANCE_AGENT_KEY")), Sellers: sellers,
-		Model: newModel(brain.Secret(getenv("ALLOWANCE_MODEL_API_KEY")), model), Price: price, Out: out,
+		Model: newModel(brain.Secret(getenv("ALLOWANCE_MODEL_API_KEY")), model, maxTokens), Price: price,
+		MaxTokens: maxTokens, Out: out,
 	})
 }
 

@@ -104,6 +104,8 @@ func PriceOf(model string) (Price, error) {
 }
 
 // Cost is the price of a turn in micros, rounded up so a sum of costs is never below the real bill.
+// shortcut: cache writes are priced at the base input rate (the API bills 1.25x) because the runner never sets
+// cache_control; add a multiplier before turning caching on.
 func (p Price) Cost(u Usage) int64 {
 	return ceilDiv(u.InputTokens*p.InputMicroPerMTok, 1_000_000) + ceilDiv(u.OutputTokens*p.OutputMicroPerMTok, 1_000_000)
 }

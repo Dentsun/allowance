@@ -95,7 +95,7 @@ func TestLLM_UnpricedModel_Refused(t *testing.T) {
 }
 
 func TestLLM_BadSellerFlag_Refused(t *testing.T) {
-	for _, v := range []string{"shop", "=http://x", "Shop 3=http://x", "shop=ftp://x"} {
+	for _, v := range []string{"shop", "=http://x", "Shop 3=http://x", "shop=ftp://x", "allowance=http://x"} {
 		err := run(context.Background(), []string{"--brain=llm", "--seller-mcp=" + v}, llmEnv(), io.Discard)
 		if err == nil || !strings.Contains(err.Error(), "seller-mcp") {
 			t.Errorf("--seller-mcp=%s: err = %v", v, err)
@@ -122,8 +122,8 @@ func TestLLM_WrongKey_RunFailsPlainlyAndKeyNeverLogged(t *testing.T) {
 	defer provider.Close()
 
 	old := newModel
-	newModel = func(key brain.Secret, model string) brain.Model {
-		return brain.NewAnthropic(key, model, brain.DefaultMaxTokens, option.WithBaseURL(provider.URL), option.WithMaxRetries(0))
+	newModel = func(key brain.Secret, model string, maxTokens int64) brain.Model {
+		return brain.NewAnthropic(key, model, maxTokens, option.WithBaseURL(provider.URL), option.WithMaxRetries(0))
 	}
 	defer func() { newModel = old }()
 

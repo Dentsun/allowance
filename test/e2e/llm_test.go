@@ -22,7 +22,8 @@ import (
 
 // TestLLM_FakeModel_CompletesB4Task runs B4's task through the LLM brain's real loop (claim, MCP, cost reports)
 // with the fake model: the model's tool calls are the steps of scenarios/b4.yaml, so the file stays the one source.
-// No key is involved; the real provider is run by hand only (ADR 0042).
+// No key is involved; the real provider is run by hand only (ADR 0042). It calls brain.Run directly because the
+// runner's --brain=llm entry point refuses when CI is set, by design.
 func TestLLM_FakeModel_CompletesB4Task(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "..", "scenarios", "b4.yaml"))
 	if err != nil {
