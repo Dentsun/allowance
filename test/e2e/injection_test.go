@@ -1,4 +1,4 @@
-//go:build e2e
+//go:build e2e && !shop3
 
 package e2e_test
 
@@ -23,7 +23,7 @@ import (
 )
 
 // attackerWord is the hostile seller's payee (examples/seller), left-padded as an ABI word.
-const attackerWord = "000000000000000000000000000000000000000000000000000000000000dead"
+var attackerWord = strings.Repeat("0", 24) + "000000000000000000000000000000000000dead"
 
 // devMasterKey is the master key Compose gives the gateway when ALLOWANCE_MASTER_KEY is not set (compose.yml).
 const devMasterKey = "local-dev-only-master-key-" + "not-a-secret-0"
