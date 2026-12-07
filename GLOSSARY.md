@@ -20,6 +20,10 @@ _Avoid_: Wallet, main wallet
 Giving an agent a card at the issuer: it gets its own sub-account, an allocation of money and a card.
 _Avoid_: Provisioning, enrolment
 
+**Sub-account**:
+The issuer's sub-wallet under an owner's issuer account, with its own card and limits. An Allowance agent may be connected to one; the agent itself belongs to the gateway, not the issuer.
+_Avoid_: Issuer agent, sub-wallet
+
 **Agent status**:
 Whether the issuer treats an agent's sub-account as open, frozen or closed. It can differ from the gateway's own view for a short time.
 _Avoid_: Agent state
@@ -31,3 +35,27 @@ _Avoid_: Cart, basket
 **Retryable decline**:
 A refused card payment that is temporary, so trying again later can succeed. The retry is a new purchase.
 _Avoid_: Soft decline, temporary failure
+
+**Task**:
+One goal an agent works on, with its own limits on steps, time and cost. An agent has at most one open task; it ends done, stopped by the owner, or at a limit.
+_Avoid_: Job, run, session
+
+**Activity**:
+The record of every tool call an agent makes, with what went in and what came out, kept for the owner to read. Nothing in it is ever changed or removed.
+_Avoid_: Audit log, history
+
+**Step**:
+One tool call made by an agent, counted against its task's step limit.
+_Avoid_: Turn, action
+
+**Cost cap**:
+The most a task may spend on the language model that drives it. It is separate from what the agent may spend on purchases.
+_Avoid_: Budget, spend limit
+
+**Withdrawal**:
+The owner moving USDC out of an agent's wallet to an address of their choosing. It is the owner's own money, so it is not agent spending.
+_Avoid_: Payout, transfer out
+
+**Relayer**:
+The party that sends a signed wallet transfer to the chain and pays its gas, so the agent wallet needs no gas of its own.
+_Avoid_: Sender, gas wallet

@@ -55,6 +55,17 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 - 0037 The Drizzle adapter, a Drizzle-shaped fake server for the gateway check, and three issuer-suite adjustments
 - 0038 make smoke runs Drizzle and Pour as its own Compose project, joined by one network (amends 0031)
 
+## Sprint 3 decisions
+
+- 0040 Tasks without MCP sessions: one open task per agent, opened by the owner or by `start_task`
+- 0041 The activity log: insert-only by a trigger, redacted before insert, live by a polled event stream
+- 0042 The LLM runner: a `Model` interface, Anthropic as the first provider, a fake for tests, a $0.50 cap per task
+- 0043 Trace context on every outbound client, export off by default, and B14 built before Drizzle's settlement
+- 0044 The sprint-3 combined smoke runs two local chains (amends 0031 and 0038)
+- 0045 Withdrawals: owner-only, under the wallet lock, signed by the agent wallet and sent by a relayer
+- 0046 Refunds: the reconciler reads the shop's order hourly and releases the reservation once
+- 0047 The Drizzle adapter follows Drizzle's sub-account contract (drizzle ADR 0077)
+
 ## Adding one
 
 Take the next free number, copy the shape of the nearest existing ADR (context, options considered, decision, consequences), and add a line to the matching group above in the same change.
