@@ -110,8 +110,8 @@ func (q *Queries) GetUsage(ctx context.Context, arg GetUsageParams) (int64, erro
 }
 
 const insertPurchase = `-- name: InsertPurchase :one
-insert into purchases (agent_id, seller_host, rail, source, dedupe_key, amount_micro, currency, status, reason, raw, task_id)
-values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) returning id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, signed_payment, raw, created_at, updated_at
+insert into purchases (agent_id, seller_host, rail, source, dedupe_key, amount_micro, currency, status, reason, raw, task_id, created_at)
+values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) returning id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, signed_payment, raw, created_at, updated_at
 `
 
 type InsertPurchaseParams struct {
@@ -126,6 +126,7 @@ type InsertPurchaseParams struct {
 	Reason      string
 	Raw         []byte
 	TaskID      *uuid.UUID
+	CreatedAt   time.Time
 }
 
 func (q *Queries) InsertPurchase(ctx context.Context, arg InsertPurchaseParams) (Purchase, error) {
@@ -141,6 +142,7 @@ func (q *Queries) InsertPurchase(ctx context.Context, arg InsertPurchaseParams) 
 		arg.Reason,
 		arg.Raw,
 		arg.TaskID,
+		arg.CreatedAt,
 	)
 	var i Purchase
 	err := row.Scan(
@@ -199,6 +201,66 @@ func (q *Queries) InsertReservation(ctx context.Context, arg InsertReservationPa
 		&i.CreatedAt,
 	)
 	return i, err
+}
+
+const listTodayForOwner = `-- name: ListTodayForOwner :many
+select a.id as agent_id,
+  coalesce((select sum(r.amount_micro) from reservations r
+            where r.agent_id = a.id and r.usage_date = $1::date and r.status <> 'released' and r.source = 'card'), 0)::bigint as card_micro,
+  coalesce((select sum(r.amount_micro) from reservations r
+            where r.agent_id = a.id and r.usage_date = $1::date and r.status <> 'released' and r.source = 'wallet'), 0)::bigint as wallet_micro,
+  (select count(*) from purchases p
+   where p.agent_id = a.id and p.status = 'declined'
+     and p.created_at >= $1::date::timestamp at time zone 'UTC'
+     and p.created_at < ($1::date + 1)::timestamp at time zone 'UTC'
+     and not exists (select 1 from reservations r where r.purchase_id = p.id))::bigint as declined
+from agents a
+where a.owner_id = $2 and ($3::uuid is null or a.id = $3)
+order by a.id
+`
+
+type ListTodayForOwnerParams struct {
+	Day     time.Time
+	OwnerID uuid.UUID
+	AgentID *uuid.UUID
+}
+
+type ListTodayForOwnerRow struct {
+	AgentID     uuid.UUID
+	CardMicro   int64
+	WalletMicro int64
+	Declined    int64
+}
+
+// What each of the owner's agents (or the one in agent_id) spent on a UTC day by rail, and how many payments its own
+// rules declined that day (ADR 0058). One statement, so the figures come from one snapshot. The split is derived from
+// the reservations the daily counter is raised by, never stored. A rule decline is the only purchase that is declined
+// with no reservation: later declines by the issuer or seller had one, which was then released. The reason cannot tell
+// them apart, as card response codes map onto the same reasons the rules give. day comes from the clock, not the
+// database, and a purchase's created_at is the clock's too.
+func (q *Queries) ListTodayForOwner(ctx context.Context, arg ListTodayForOwnerParams) ([]ListTodayForOwnerRow, error) {
+	rows, err := q.db.Query(ctx, listTodayForOwner, arg.Day, arg.OwnerID, arg.AgentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListTodayForOwnerRow
+	for rows.Next() {
+		var i ListTodayForOwnerRow
+		if err := rows.Scan(
+			&i.AgentID,
+			&i.CardMicro,
+			&i.WalletMicro,
+			&i.Declined,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const lockAgent = `-- name: LockAgent :one

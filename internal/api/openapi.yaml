@@ -1038,13 +1038,15 @@ components:
           $ref: '#/components/schemas/AgentBalances'
     AgentBalances:
       type: object
-      required: [wallet, card]
+      required: [wallet, card, today]
       description: Only in GET /v1/agents?include=balances, and left out for an agent whose wallet could not be read in time.
       properties:
         wallet:
           $ref: '#/components/schemas/WalletBalance'
         card:
           $ref: '#/components/schemas/CardBalance'
+        today:
+          $ref: '#/components/schemas/Today'
     AgentWithKey:
       allOf:
         - $ref: '#/components/schemas/Agent'
@@ -1107,7 +1109,7 @@ components:
           description: USD, a decimal string in whole cents, above zero.
     Balances:
       type: object
-      required: [wallet, card, spent_today]
+      required: [wallet, card, spent_today, today]
       properties:
         wallet:
           $ref: '#/components/schemas/WalletBalance'
@@ -1116,6 +1118,28 @@ components:
         spent_today:
           type: string
           description: What the daily limit has counted today (UTC), the card and the wallet together, a decimal string with at least 2 decimals. The same counter get_budget shows as spent_today.
+        today:
+          $ref: '#/components/schemas/Today'
+    Today:
+      type: object
+      required: [card_micro, wallet_micro, declined]
+      description: >-
+        Today's spending by rail (UTC day) and the payments the gateway's own rules declined. The two amounts are the
+        agent's reservations for today that were not released, grouped by source, derived on each read; together they
+        equal spent_today. Amounts are integer micros (1 USD or 1 USDC is 1,000,000).
+      properties:
+        card_micro:
+          type: integer
+          format: int64
+          description: Card spending counted today, USD micros.
+        wallet_micro:
+          type: integer
+          format: int64
+          description: Wallet spending counted today, USDC micros.
+        declined:
+          type: integer
+          format: int64
+          description: Payments the gateway's rules declined today. A payment the issuer or the seller declined after it was reserved is not counted.
     WalletBalance:
       type: object
       required: [address, available, reserved, currency]

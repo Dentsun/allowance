@@ -188,6 +188,15 @@ func (s *server) ListAgents(w http.ResponseWriter, r *http.Request, params ListA
 		out = append(out, agentBody(a, ruleValuesOf(rule, sellers[a.ID]), rule.Version))
 	}
 	if params.Include != nil && s.balances != nil {
+		today, err := q.ListTodayForOwner(r.Context(), db.ListTodayForOwnerParams{OwnerID: owner, Day: usageDay(s.clock.Now())})
+		if err != nil {
+			writeInternal(w, r, "list agents: today", err)
+			return
+		}
+		splits := make(map[uuid.UUID]Today, len(today))
+		for _, row := range today {
+			splits[row.AgentID] = todayOf(row)
+		}
 		read := s.balances.ReadMany(r.Context(), list)
 		if r.Context().Err() != nil {
 			return // the browser left mid-read: nobody is waiting for a reply and nothing failed
@@ -198,7 +207,7 @@ func (s *server) ListAgents(w http.ResponseWriter, r *http.Request, params ListA
 				slog.WarnContext(r.Context(), "list agents: balances unavailable", "agent_id", list[i].ID, "error", b.Err)
 				continue
 			}
-			out[i].Balances = &AgentBalances{Wallet: walletBalanceOf(list[i], b.Balances), Card: cardBalanceOf(b.Balances)}
+			out[i].Balances = &AgentBalances{Wallet: walletBalanceOf(list[i], b.Balances), Card: cardBalanceOf(b.Balances), Today: splits[list[i].ID]}
 		}
 	}
 	writeJSON(w, http.StatusOK, out)

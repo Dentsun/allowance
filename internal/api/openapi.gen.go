@@ -363,7 +363,10 @@ type AgentStatus string
 // AgentBalances Only in GET /v1/agents?include=balances, and left out for an agent whose wallet could not be read in time.
 type AgentBalances struct {
 	// Card Connected is false and everything else is left out for an agent with no card.
-	Card   CardBalance   `json:"card"`
+	Card CardBalance `json:"card"`
+
+	// Today Today's spending by rail (UTC day) and the payments the gateway's own rules declined. The two amounts are the agent's reservations for today that were not released, grouped by source, derived on each read; together they equal spent_today. Amounts are integer micros (1 USD or 1 USDC is 1,000,000).
+	Today  Today         `json:"today"`
 	Wallet WalletBalance `json:"wallet"`
 }
 
@@ -445,8 +448,11 @@ type Balances struct {
 	Card CardBalance `json:"card"`
 
 	// SpentToday What the daily limit has counted today (UTC), the card and the wallet together, a decimal string with at least 2 decimals. The same counter get_budget shows as spent_today.
-	SpentToday string        `json:"spent_today"`
-	Wallet     WalletBalance `json:"wallet"`
+	SpentToday string `json:"spent_today"`
+
+	// Today Today's spending by rail (UTC day) and the payments the gateway's own rules declined. The two amounts are the agent's reservations for today that were not released, grouped by source, derived on each read; together they equal spent_today. Amounts are integer micros (1 USD or 1 USDC is 1,000,000).
+	Today  Today         `json:"today"`
+	Wallet WalletBalance `json:"wallet"`
 }
 
 // CardBalance Connected is false and everything else is left out for an agent with no card.
@@ -665,6 +671,18 @@ type TaskCreate struct {
 
 // TaskCreateBrain A label for who drives the task. Defaults to llm.
 type TaskCreateBrain string
+
+// Today Today's spending by rail (UTC day) and the payments the gateway's own rules declined. The two amounts are the agent's reservations for today that were not released, grouped by source, derived on each read; together they equal spent_today. Amounts are integer micros (1 USD or 1 USDC is 1,000,000).
+type Today struct {
+	// CardMicro Card spending counted today, USD micros.
+	CardMicro int64 `json:"card_micro"`
+
+	// Declined Payments the gateway's rules declined today. A payment the issuer or the seller declined after it was reserved is not counted.
+	Declined int64 `json:"declined"`
+
+	// WalletMicro Wallet spending counted today, USDC micros.
+	WalletMicro int64 `json:"wallet_micro"`
+}
 
 // WalletBalance defines model for WalletBalance.
 type WalletBalance struct {

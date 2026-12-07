@@ -39,13 +39,28 @@ func (s *server) GetAgentBalances(w http.ResponseWriter, r *http.Request, id Id)
 		writeInternal(w, r, "read balances", err)
 		return
 	}
-	now := s.clock.Now().UTC()
-	spent, err := s.q(r).GetUsage(r.Context(), db.GetUsageParams{AgentID: agent.ID, UsageDate: time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)})
+	day := usageDay(s.clock.Now())
+	spent, err := s.q(r).GetUsage(r.Context(), db.GetUsageParams{AgentID: agent.ID, UsageDate: day})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		writeInternal(w, r, "read today's usage", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, Balances{Wallet: walletBalanceOf(agent, b), Card: cardBalanceOf(b), SpentToday: money.Format(spent)})
+	rows, err := s.q(r).ListTodayForOwner(r.Context(), db.ListTodayForOwnerParams{OwnerID: owner, AgentID: &agent.ID, Day: day})
+	if err != nil || len(rows) != 1 {
+		writeInternal(w, r, "read today's split", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, Balances{Wallet: walletBalanceOf(agent, b), Card: cardBalanceOf(b), SpentToday: money.Format(spent), Today: todayOf(rows[0])})
+}
+
+// usageDay is the UTC day the daily counter and the Today read count on.
+func usageDay(now time.Time) time.Time {
+	now = now.UTC()
+	return time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+}
+
+func todayOf(row db.ListTodayForOwnerRow) Today {
+	return Today{CardMicro: row.CardMicro, WalletMicro: row.WalletMicro, Declined: row.Declined}
 }
 
 func walletBalanceOf(agent db.Agent, b budget.Balances) WalletBalance {
