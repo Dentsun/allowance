@@ -41,6 +41,9 @@ func setEnv(t *testing.T, databaseURL, httpPort string) {
 	t.Setenv("ALLOWANCE_TASK_MAX_SECONDS", "")
 	t.Setenv("ALLOWANCE_TASK_MAX_COST", "")
 	t.Setenv("ALLOWANCE_RELAYER_KEY", "")
+	t.Setenv("ALLOWANCE_HOSTED", "")
+	t.Setenv("ALLOWANCE_PUBLIC_URL", "")
+	t.Setenv("ALLOWANCE_MODEL_API_KEY", "")
 	t.Setenv("ALLOWANCE_DATABASE_URL", databaseURL)
 	t.Setenv("ALLOWANCE_HTTP_PORT", httpPort)
 	t.Setenv("ALLOWANCE_JWT_KEY", jwtKey)
@@ -580,5 +583,103 @@ func TestConfig_RelayerKeyNeverPrinted(t *testing.T) {
 	t.Setenv("ALLOWANCE_RELAYER_KEY", raw[:60]+"zzzz")
 	if _, err := config.Load(); err == nil || strings.Contains(err.Error(), raw[:60]) {
 		t.Fatalf("a bad key's error repeats it: %v", err)
+	}
+}
+
+func TestConfig_Hosted_OffByDefault(t *testing.T) {
+	setEnv(t, "", "")
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Hosted || cfg.PublicURL != "" {
+		t.Errorf("Hosted = %v, PublicURL = %q, want off and empty", cfg.Hosted, cfg.PublicURL)
+	}
+	// The local runner's shell holds a model key; a gateway that is not hosted still starts.
+	t.Setenv("ALLOWANCE_MODEL_API_KEY", "sk-ant-test-value")
+	if _, err := config.Load(); err != nil {
+		t.Fatalf("a model key refused a gateway that is not hosted: %v", err)
+	}
+}
+
+func setHosted(t *testing.T, publicURL string) {
+	t.Helper()
+	setEnv(t, "", "")
+	t.Setenv("ALLOWANCE_HOSTED", "true")
+	t.Setenv("ALLOWANCE_PUBLIC_URL", publicURL)
+}
+
+func TestConfig_Hosted_RefusesModelKey(t *testing.T) {
+	setHosted(t, "https://demo.example")
+	t.Setenv("ALLOWANCE_MODEL_API_KEY", "sk-ant-must-not-echo")
+	_, err := config.Load()
+	if err == nil {
+		t.Fatal("a hosted gateway started with a model key")
+	}
+	if !strings.Contains(err.Error(), "ALLOWANCE_MODEL_API_KEY") || strings.Contains(err.Error(), "sk-ant-must-not-echo") {
+		t.Errorf("error = %q, want the variable named and its value not echoed", err)
+	}
+}
+
+func TestConfig_Hosted_PublicURLMustBeHTTPSOutsideLocal(t *testing.T) {
+	for _, tc := range []struct {
+		name, url, env, want string
+	}{
+		{name: "missing", url: ""},
+		{name: "http outside local", url: "http://demo.example"},
+		{name: "http when local", url: "http://127.0.0.1:8081", env: "local", want: "http://127.0.0.1:8081"},
+		{name: "https, slash trimmed", url: "https://demo.example/", want: "https://demo.example"},
+		{name: "credentials", url: "https://u:p@demo.example"}, //nolint:gosec // a test URL, not a credential
+		{name: "query", url: "https://demo.example?x=1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setHosted(t, tc.url)
+			t.Setenv("ALLOWANCE_ENV", tc.env)
+			cfg, err := config.Load()
+			if tc.want == "" {
+				if err == nil {
+					t.Fatalf("Load accepted the public URL %q", tc.url)
+				}
+				if !strings.Contains(err.Error(), "ALLOWANCE_PUBLIC_URL") || strings.Contains(err.Error(), "u:p") {
+					t.Errorf("error = %q, want the variable named and no credentials", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !cfg.Hosted || cfg.PublicURL != tc.want {
+				t.Errorf("Hosted = %v, PublicURL = %q, want true and %q", cfg.Hosted, cfg.PublicURL, tc.want)
+			}
+		})
+	}
+}
+
+func TestConfig_Hosted_AllowsIssuerAndPaymentProviders(t *testing.T) {
+	setHosted(t, "https://demo.example")
+	t.Setenv("ALLOWANCE_ISSUER_DRIZZLE_URL", "https://drizzle.example")
+	t.Setenv("ALLOWANCE_PAYMENT_PROVIDERS", "network-sim=https://ns.example")
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.IssuerDrizzleURL != "https://drizzle.example" || cfg.PaymentProviders["network-sim"] != "https://ns.example" {
+		t.Errorf("IssuerDrizzleURL = %q, PaymentProviders = %v, want both kept", cfg.IssuerDrizzleURL, cfg.PaymentProviders)
+	}
+}
+
+func TestConfig_Hosted_InvalidFlagRefused(t *testing.T) {
+	setHosted(t, "https://demo.example")
+	t.Setenv("ALLOWANCE_HOSTED", "yes")
+	if _, err := config.Load(); err == nil || !strings.Contains(err.Error(), "ALLOWANCE_HOSTED") {
+		t.Fatalf("Load accepted ALLOWANCE_HOSTED=yes: %v", err)
+	}
+	for raw, want := range map[string]bool{"": false, "true": true, "1": true, "false": false, "0": false} {
+		if got, err := config.ParseHosted(raw); err != nil || got != want {
+			t.Errorf("ParseHosted(%q) = %v, %v, want %v", raw, got, err, want)
+		}
+	}
+	if _, err := config.ParseHosted("yes"); err == nil {
+		t.Error("ParseHosted accepted yes")
 	}
 }

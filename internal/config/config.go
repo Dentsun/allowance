@@ -66,6 +66,10 @@ type Config struct {
 	TaskMaxCostMicro int64
 	// RelayerKey pays the gas of withdrawals: it is never printed, logged or put in an error. Nil means unset (ADR 0045).
 	RelayerKey *ecdsa.PrivateKey
+	// Hosted makes the gateway the public demo (ADR 0053): no model key, an https public URL, Secure session cookies.
+	Hosted bool
+	// PublicURL is the address visitors reach the gateway at, without a trailing slash. Required when Hosted.
+	PublicURL string
 }
 
 var providerName = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
@@ -83,7 +87,9 @@ var providerName = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 // bound one task. ALLOWANCE_RELAYER_KEY (default none) is the withdrawal relayer's
 // key, 64 hex characters with or without 0x; unset, withdrawals use Anvil's unlocked account on chain 31337 and are off
 // on any other chain. ALLOWANCE_REFUND_CHECK_SECONDS (default 3600) is the pause between reads of the
-// shop's orders for refunds.
+// shop's orders for refunds. ALLOWANCE_HOSTED (default false) makes the gateway the hosted demo, and
+// ALLOWANCE_PUBLIC_URL (default none) is its public address, checked as the issuer URL is. When hosted, Load refuses
+// to start with ALLOWANCE_MODEL_API_KEY set (only its presence is checked) or with no public URL.
 func Load() (Config, error) {
 	cfg := Config{
 		DatabaseURL: env("ALLOWANCE_DATABASE_URL", "postgres://allowance:allowance@localhost:5433/allowance?sslmode=disable"),
@@ -135,6 +141,19 @@ func Load() (Config, error) {
 	}
 	if len(cfg.SellerHTTPHosts) > 0 && cfg.Env != "local" {
 		return Config{}, errors.New("config: ALLOWANCE_SELLER_HTTP_HOSTS is honoured only when ALLOWANCE_ENV is local")
+	}
+	if cfg.Hosted, err = ParseHosted(os.Getenv("ALLOWANCE_HOSTED")); err != nil {
+		return Config{}, err
+	}
+	if cfg.PublicURL, err = baseURL("ALLOWANCE_PUBLIC_URL", os.Getenv("ALLOWANCE_PUBLIC_URL"), cfg.Env == "local"); err != nil {
+		return Config{}, err
+	}
+	// The model key's value is never read into a variable, only tested for presence.
+	if cfg.Hosted && os.Getenv("ALLOWANCE_MODEL_API_KEY") != "" {
+		return Config{}, errors.New("config: ALLOWANCE_MODEL_API_KEY must not be set when ALLOWANCE_HOSTED is true; a hosted gateway runs no model")
+	}
+	if cfg.Hosted && cfg.PublicURL == "" {
+		return Config{}, errors.New("config: ALLOWANCE_PUBLIC_URL is required when ALLOWANCE_HOSTED is true")
 	}
 	if cfg.IssuerDrizzleURL, err = baseURL("ALLOWANCE_ISSUER_DRIZZLE_URL", os.Getenv("ALLOWANCE_ISSUER_DRIZZLE_URL"), cfg.Env == "local"); err != nil {
 		return Config{}, err
@@ -230,6 +249,20 @@ func relayerKey(raw string) (*ecdsa.PrivateKey, error) {
 }
 
 var errRelayerKey = errors.New("config: ALLOWANCE_RELAYER_KEY must be 32 bytes of hex")
+
+// ParseHosted parses ALLOWANCE_HOSTED: empty means false. The gateway and the runner share it so they never disagree.
+func ParseHosted(raw string) (bool, error) {
+	if raw == "" {
+		return false, nil
+	}
+	hosted, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, errHosted
+	}
+	return hosted, nil
+}
+
+var errHosted = errors.New("config: ALLOWANCE_HOSTED must be true or false")
 
 // String redacts the database URL so formatting a Config never leaks the password.
 func (c Config) String() string {

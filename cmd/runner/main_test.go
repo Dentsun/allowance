@@ -65,6 +65,30 @@ func TestLLM_RefusesInCI(t *testing.T) {
 	}
 }
 
+// A hosted gateway runs no model: the refusal comes before CI, the environment and any key is read.
+func TestLLM_HostedRefusesBeforeReadingKey(t *testing.T) {
+	old := newModel
+	newModel = func(brain.Secret, string, int64) brain.Model {
+		t.Error("newModel was called on a hosted gateway")
+		return nil
+	}
+	defer func() { newModel = old }()
+	for _, hosted := range []string{"true", "yes"} {
+		base := llmEnv("ALLOWANCE_HOSTED", hosted, "CI", "true")
+		seen := map[string]bool{}
+		spy := func(k string) string { seen[k] = true; return base(k) }
+		err := run(context.Background(), []string{"--brain=llm"}, spy, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "ALLOWANCE_HOSTED") {
+			t.Errorf("ALLOWANCE_HOSTED=%s: err = %v, want a refusal that names ALLOWANCE_HOSTED", hosted, err)
+		}
+		for _, k := range []string{"ALLOWANCE_MODEL_API_KEY", "CI"} {
+			if seen[k] {
+				t.Errorf("ALLOWANCE_HOSTED=%s: %s was read before the hosted refusal", hosted, k)
+			}
+		}
+	}
+}
+
 func TestLLM_RefusesOutsideLocal(t *testing.T) {
 	for _, e := range []string{"production", ""} {
 		err := run(context.Background(), []string{"--brain=llm"}, llmEnv("ALLOWANCE_ENV", e), io.Discard)
