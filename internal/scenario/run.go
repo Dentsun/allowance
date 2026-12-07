@@ -37,6 +37,9 @@ type Runner struct {
 	Faults Faults
 	// Shop is Shop3 as this process reaches it, such as http://127.0.0.1:8082, for the sessions pay_checkout steps name.
 	Shop string
+	// ShopAdminKey is the bearer key of Shop3's ship and refund routes, for a shop step. Shop3's Compose file sets a
+	// development key; it is not a secret.
+	ShopAdminKey string
 	// Issuer drives the card issuer for a scenario with an issuer setup; it may be nil for one without.
 	Issuer IssuerDriver
 	Out    io.Writer
@@ -52,6 +55,7 @@ type run struct {
 	paused   map[string]bool
 	issuer   IssuerOwner
 	shop     map[string]string // session name to checkout session ID
+	orders   map[string]string // session name to the order its pay_checkout made
 }
 
 // errSmokeOnly marks a check only the real issuer can answer, which is not run against the fake (ADR 0007).
@@ -69,7 +73,7 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 // match and always resumes any service it paused.
 func (r Runner) Run(ctx context.Context, sc *Scenario) (err error) {
 	x := &run{Runner: r, sc: sc, owner: ownerclient.New(r.Gateway), agents: map[string]uuid.UUID{},
-		sessions: map[string]*sdk.ClientSession{}, paused: map[string]bool{}, shop: map[string]string{}}
+		sessions: map[string]*sdk.ClientSession{}, paused: map[string]bool{}, shop: map[string]string{}, orders: map[string]string{}}
 	err = x.provision(ctx)
 	defer func() {
 		for _, s := range x.sessions {
@@ -122,6 +126,10 @@ func (s Step) describe() string {
 		return "issuer rule " + s.Issuer.Rule + " for " + s.Agent
 	case s.Check != nil:
 		return strings.TrimSpace("check " + s.Agent + " " + show(s.Check))
+	case s.Shop != nil && s.Shop.Ship != "":
+		return "shop ships the order of " + s.Shop.Ship
+	case s.Shop != nil:
+		return "shop refunds the order of " + s.Shop.Refund
 	case s.Session != "":
 		return s.Tool + " session " + s.Session
 	}
@@ -228,6 +236,8 @@ func (x *run) step(ctx context.Context, s Step) error {
 		return x.issuerStep(ctx, s.Agent, *s.Issuer)
 	case s.Check != nil:
 		return x.check(ctx, s.Agent, *s.Check)
+	case s.Shop != nil:
+		return x.shopStep(ctx, *s.Shop)
 	}
 	agent := s.Agent
 	if agent == "" {
@@ -244,11 +254,15 @@ func (x *run) step(ctx context.Context, s Step) error {
 		}
 		s.Args["checkout_session_id"] = id
 	}
-	return x.call(ctx, x.sessions[agent], s)
+	reply, err := x.call(ctx, x.sessions[agent], s)
+	if err == nil && s.Session != "" {
+		x.rememberOrder(s.Session, reply)
+	}
+	return err
 }
 
-// call makes the step's tool call Times times and checks every reply.
-func (r Runner) call(ctx context.Context, session *sdk.ClientSession, s Step) error {
+// call makes the step's tool call Times times and checks every reply. It returns the first reply.
+func (r Runner) call(ctx context.Context, session *sdk.ClientSession, s Step) (any, error) {
 	times := max(s.Times, 1)
 	replies := make([]any, times)
 	errs := make([]error, times)
@@ -269,16 +283,16 @@ func (r Runner) call(ctx context.Context, session *sdk.ClientSession, s Step) er
 	}
 	for i := range times {
 		if errs[i] != nil {
-			return fmt.Errorf("call %d: %w", i+1, errs[i])
+			return nil, fmt.Errorf("call %d: %w", i+1, errs[i])
 		}
 		if err := match(s.Expect, replies[i], ""); err != nil {
-			return fmt.Errorf("call %d: %w", i+1, err)
+			return nil, fmt.Errorf("call %d: %w", i+1, err)
 		}
 		if show(replies[i]) != show(replies[0]) {
-			return fmt.Errorf("call %d answered differently from call 1: %s against %s", i+1, show(replies[i]), show(replies[0]))
+			return nil, fmt.Errorf("call %d answered differently from call 1: %s against %s", i+1, show(replies[i]), show(replies[0]))
 		}
 	}
-	return nil
+	return replies[0], nil
 }
 
 // callTool returns the tool's structured result. A tool error comes back as {"is_error": true, "text": ...} so

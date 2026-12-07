@@ -1,0 +1,23 @@
+# B19: agent A buys a $35 Shop3 item by card, the shop ships it and then refunds it. The gateway reads the shop's order
+# (every 2 seconds in the test stacks, hourly by default), marks the purchase refunded and stops counting the $35
+# against A's daily limit. It moves no money: the refund returns through the issuer's clearing.
+name: B19
+description: A refunded card purchase shows as refunded and its amount leaves the daily counter
+issuer: {fund: "100.00"}
+agents:
+  - id: a
+    rules: {per_purchase: "50.00", daily: "100.00", allowed_sellers: [shop]}
+steps:
+  - owner: {connect: a, allocation: "50.00"}
+  # The issuer's card and rules reach its authorizer through its event stream.
+  - wait: 3s
+  - tool: pay_checkout
+    session: tee
+    args: {shop_url: "http://shop:8082"}
+    expect: {status: approved, source: card, amount: "35.00", order_id: "<nonempty>"}
+  - {tool: get_budget, expect: {rules: {spent_today: "35.00"}}}
+  - shop: {ship: tee}
+  - shop: {refund: tee}
+  - wait: 8s
+  - {tool: list_purchases, expect: {purchases: [{status: refunded, source: card, amount: "35.00"}]}}
+  - {tool: get_budget, expect: {rules: {spent_today: "0.00"}}}

@@ -25,6 +25,12 @@ type payIn struct {
 type payOut struct {
 	Status     string `json:"status"`
 	PaymentRef string `json:"payment_ref,omitempty"`
+	OrderID    string `json:"order_id,omitempty"`
+}
+
+type checkoutIn struct {
+	ShopURL           string `json:"shop_url"`
+	CheckoutSessionID string `json:"checkout_session_id"`
 }
 
 // fakeGateway serves the few owner routes, one MCP tool and a JSON-RPC node, and records what the runner did.
@@ -127,6 +133,12 @@ func newFakeGateway(t *testing.T, opts ...func(*fakeGateway)) *fakeGateway {
 			return nil, payOut{Status: "declined"}, nil
 		}
 		return nil, payOut{Status: "approved", PaymentRef: "0xabc"}, nil
+	})
+	sdk.AddTool(server, &sdk.Tool{Name: "pay_checkout"}, func(_ context.Context, _ *sdk.CallToolRequest, in checkoutIn) (*sdk.CallToolResult, payOut, error) {
+		if in.CheckoutSessionID == "cs_declined" {
+			return nil, payOut{Status: "declined"}, nil
+		}
+		return nil, payOut{Status: "approved", OrderID: "ord_" + in.CheckoutSessionID}, nil
 	})
 	mcpHandler := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return server }, &sdk.StreamableHTTPOptions{Stateless: !g.stateful, JSONResponse: true})
 	mux.Handle("/mcp", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -386,5 +398,107 @@ func TestRun_SmokeOnlyCheckIsNotRunInFakeMode(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(iss.calls, ","), "read agent") {
 		t.Errorf("issuer calls = %v: against the real issuer the smoke-only check must run", iss.calls)
+	}
+}
+
+// recordingShop serves the checkout-session create route and the admin routes, and records each admin call.
+type recordingShop struct {
+	*httptest.Server
+	mu    sync.Mutex
+	calls []string
+	keys  []string
+}
+
+func newRecordingShop(t *testing.T) *recordingShop {
+	t.Helper()
+	s := &recordingShop{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /checkout_sessions", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":"s1"}`))
+	})
+	mux.HandleFunc("POST /v1/orders/{id}/{verb}", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.calls = append(s.calls, r.URL.Path+" "+r.Header.Get("Authorization"))
+		s.keys = append(s.keys, r.Header.Get("Idempotency-Key"))
+		if r.Header.Get("Authorization") != "Bearer shop-admin" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`{}`))
+	})
+	s.Server = httptest.NewServer(mux)
+	t.Cleanup(s.Close)
+	return s
+}
+
+const shopRunDoc = `
+name: shop
+agents:
+  - id: a
+    rules: {per_purchase: "50.00", daily: "100.00"}
+steps:
+  - {tool: pay_checkout, session: tee, args: {shop_url: "http://shop:8082"}, expect: {status: approved, order_id: "<nonempty>"}}
+  - {shop: {ship: tee}}
+  - {shop: {refund: tee}}
+`
+
+func TestRun_ShopStepsShipThenRefundTheOrderOfTheSession(t *testing.T) {
+	g, shop := newFakeGateway(t), newRecordingShop(t)
+	sc, err := Parse([]byte(shopRunDoc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runner(g, io.Discard, nil)
+	r.Shop, r.ShopAdminKey = shop.URL, "shop-admin"
+	if err := r.Run(context.Background(), sc); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"/v1/orders/ord_s1/ship Bearer shop-admin", "/v1/orders/ord_s1/refund Bearer shop-admin"}
+	if strings.Join(shop.calls, ",") != strings.Join(want, ",") {
+		t.Errorf("shop calls %v, want %v", shop.calls, want)
+	}
+	if len(shop.keys) != 2 || shop.keys[0] == "" || shop.keys[0] == shop.keys[1] {
+		t.Errorf("idempotency keys %v: want one fresh key per call", shop.keys)
+	}
+}
+
+func TestRun_ShopStepNeedsAnApprovedOrderAndTheAdminKey(t *testing.T) {
+	g, shop := newFakeGateway(t), newRecordingShop(t)
+	plain := strings.Replace(shopRunDoc, `expect: {status: approved, order_id: "<nonempty>"}`, `expect: {status: approved}`, 1)
+	cases := map[string]struct {
+		doc, key string
+	}{
+		"no order":     {strings.Replace(shopRunDoc, "{shop: {ship: tee}}", "{shop: {ship: other}}", 1), "shop-admin"},
+		"no admin key": {plain, ""},
+	}
+	for name, c := range cases {
+		sc, err := Parse([]byte(c.doc))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := runner(g, io.Discard, nil)
+		r.Shop, r.ShopAdminKey = shop.URL, c.key
+		if err := r.Run(context.Background(), sc); err == nil || !strings.Contains(err.Error(), "step 2") {
+			t.Errorf("%s: error = %v, want one naming step 2", name, err)
+		}
+	}
+	if len(shop.calls) != 0 {
+		t.Errorf("shop calls %v, want none", shop.calls)
+	}
+}
+
+func TestRun_ShopStepShowsTheShopsStatusNotItsBody(t *testing.T) {
+	g, shop := newFakeGateway(t), newRecordingShop(t)
+	sc, err := Parse([]byte(shopRunDoc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runner(g, io.Discard, nil)
+	r.Shop, r.ShopAdminKey = shop.URL, "wrong-key"
+	err = r.Run(context.Background(), sc)
+	if err == nil || !strings.Contains(err.Error(), "answered 401") || strings.Contains(err.Error(), "wrong-key") {
+		t.Fatalf("error = %v, want the status and no key", err)
 	}
 }
