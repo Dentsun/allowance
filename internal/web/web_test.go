@@ -31,6 +31,8 @@ type fakeAPI struct {
 	bearer string   // Authorization of the last agents read
 	origin string   // RemoteAddr and Host of the last agents read
 	linked string   // status of the one connection the fake holds, "" for none
+	status string   // status of the one agent the fake holds, "" for active
+	paths  []string // method and URI of each call on that agent
 }
 
 func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -121,8 +123,55 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.linked = ""
 		_, _ = w.Write([]byte(`{}`))
 	default:
-		fail(http.StatusNotFound, "not_found")
+		f.agentRoute(w, r, in, fail)
 	}
+}
+
+const agentID = "0190a000-0000-7000-8000-000000000001"
+
+// agentRoute answers the one agent the fake holds, at /v1/agents/{agentID} and below it.
+func (f *fakeAPI) agentRoute(w http.ResponseWriter, r *http.Request, in map[string]any, fail func(int, string)) {
+	rest, ok := strings.CutPrefix(r.URL.Path, "/v1/agents/"+agentID)
+	if !ok {
+		fail(http.StatusNotFound, "not_found")
+		return
+	}
+	if _, err := f.tokens.Verify(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")); err != nil {
+		fail(http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if r.Header.Get("Idempotency-Key") == "reused-key" {
+		fail(http.StatusConflict, "idempotency_conflict")
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.paths = append(f.paths, r.Method+" "+r.URL.RequestURI())
+	switch r.Method + " " + rest {
+	case "PATCH ":
+		f.status = "active"
+		if in["frozen"] == true {
+			f.status = "frozen"
+		}
+	case "DELETE ":
+		f.status = "closed"
+	case "POST /key":
+		_, _ = w.Write([]byte(`{"id":"` + agentID + `","name":"detail <i>agent</i>","status":"active","wallet_address":"0x70997970C51812dc3A010C7d01b50e0d17dc79C8","key":"` + agentKey + `","key_prefix":"alw_ABCD","rules":{"per_purchase":"1.50","daily":"10.00","any_seller":false,"allowed_sellers":[],"blocked_categories":[],"version":1},"created_at":"2026-12-05T00:00:00Z"}`))
+		return
+	case "GET /purchases":
+		_, _ = w.Write([]byte(`[{"id":"0190a000-0000-7000-8000-0000000000a1","agent_id":"` + agentID + `","seller_host":"shop3.local","rail":"checkout","source":"checkout","amount":"180.00","currency":"USD","status":"declined","reason":"over_limit","rule":"per_purchase_cap","subject":"","payment_ref":"","values":{},"detail":{},"created_at":"2026-12-05T10:00:00Z","updated_at":"2026-12-05T10:00:00Z"},` +
+			`{"id":"0190a000-0000-7000-8000-0000000000a2","agent_id":"` + agentID + `","seller_host":"nft.example","rail":"x402","source":"x402","amount":"1.50","currency":"USDC","status":"approved","reason":"","rule":"","subject":"","payment_ref":"0xabc","values":{},"detail":{},"created_at":"2026-12-05T11:00:00Z","updated_at":"2026-12-05T11:00:00Z"}]`))
+		return
+	case "GET ":
+	default:
+		fail(http.StatusNotFound, "not_found")
+		return
+	}
+	status := f.status
+	if status == "" {
+		status = "active"
+	}
+	_, _ = w.Write([]byte(`{"id":"` + agentID + `","name":"detail <i>agent</i>","status":"` + status + `","wallet_address":"0x70997970C51812dc3A010C7d01b50e0d17dc79C8","key_prefix":"alw_ABCD","rules":{"per_purchase":"1.50","daily":"10.00","any_seller":false,"allowed_sellers":["seller.example"],"blocked_categories":["gambling"],"version":1},"created_at":"2026-12-05T00:00:00Z"}`))
 }
 
 type rig struct {
@@ -317,11 +366,14 @@ func TestPosts_RefuseACrossSiteOrigin(t *testing.T) {
 	c := g.login(t)
 	before := len(g.api.keys)
 	for path, form := range map[string]url.Values{
-		"/agents":             {"name": {"x"}, "per_purchase": {"1"}, "daily": {"1"}},
-		"/connections":        {"client_id": {"c"}, "client_secret": {"s"}},
-		"/connections/delete": {"idem": {"k"}},
-		"/logout":             nil,
-		"/login":              {"email": {"o@example.com"}, "password": {password}},
+		"/agents":                        {"name": {"x"}, "per_purchase": {"1"}, "daily": {"1"}},
+		"/connections":                   {"client_id": {"c"}, "client_secret": {"s"}},
+		"/connections/delete":            {"idem": {"k"}},
+		"/logout":                        nil,
+		"/login":                         {"email": {"o@example.com"}, "password": {password}},
+		"/agents/" + agentID + "/freeze": {"frozen": {"true"}, "idem": {"k"}},
+		"/agents/" + agentID + "/key":    {"idem": {"k"}},
+		"/agents/" + agentID + "/close":  {"idem": {"k"}},
 	} {
 		rec := g.do(http.MethodPost, path, form, c, "Origin", "https://evil.example", "Sec-Fetch-Site", "cross-site")
 		if rec.Code != http.StatusForbidden {
@@ -480,5 +532,122 @@ func TestConnections_ReusedKeyAsksForAReload(t *testing.T) {
 		if !strings.Contains(rec.Body.String(), "already submitted") {
 			t.Errorf("%s: %s", name, rec.Body)
 		}
+	}
+}
+
+func TestAgent_ShowsRulesWalletAndPurchasesEscaped(t *testing.T) {
+	g := newRig(t)
+	rec := g.do(http.MethodGet, "/agents/"+agentID, nil, g.login(t))
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK {
+		t.Fatalf("%d: %s", rec.Code, body)
+	}
+	for _, want := range []string{"detail &lt;i&gt;agent&lt;/i&gt;", "0x70997970C51812dc3A010C7d01b50e0d17dc79C8", "Only seller.example", "gambling",
+		"At shop3.local", "Per purchase cap", "$180.00", "Declined", "USDC wallet", "1.50 USDC", "Freeze", "Rotate key", "Close agent"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the page is missing %q", want)
+		}
+	}
+	if strings.Contains(body, "<i>agent") || strings.Contains(body, agentKey) {
+		t.Error("the name must come out escaped and the key must not be on the page")
+	}
+	if got := g.api.paths[len(g.api.paths)-1]; got != "GET /v1/agents/"+agentID+"/purchases?limit=20" {
+		t.Errorf("the purchases were read with %q", got)
+	}
+}
+
+func TestAgent_AnUnknownOrMalformedIDIsNotFoundAndNeverReachesTheAPI(t *testing.T) {
+	g := newRig(t)
+	c := g.login(t)
+	for _, id := range []string{"0190a000-0000-7000-8000-0000000000ff", "not-an-id", "..%2Fowners%2Fme", "x%3Flimit=1"} {
+		rec := g.do(http.MethodGet, "/agents/"+id, nil, c)
+		if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "was not found") {
+			t.Errorf("%s: %d %s", id, rec.Code, rec.Body)
+		}
+	}
+	if len(g.api.paths) != 0 {
+		t.Errorf("only the known agent reaches the fake's agent routes, got %v", g.api.paths)
+	}
+}
+
+func TestAgent_PagesAndActionsNeedASession(t *testing.T) {
+	g := newRig(t)
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodGet, "/agents/" + agentID},
+		{http.MethodPost, "/agents/" + agentID + "/freeze"},
+		{http.MethodPost, "/agents/" + agentID + "/key"},
+		{http.MethodPost, "/agents/" + agentID + "/close"},
+	} {
+		rec := g.do(tc.method, tc.path, url.Values{"idem": {"k"}}, nil)
+		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/login" {
+			t.Errorf("%s %s: %d %q, want a redirect to /login", tc.method, tc.path, rec.Code, rec.Header().Get("Location"))
+		}
+	}
+	if len(g.api.keys) != 0 {
+		t.Error("a request without a session reached the API")
+	}
+}
+
+func TestAgent_FreezeUnfreezeAndCloseSendTheFormsKey(t *testing.T) {
+	g := newRig(t)
+	c := g.login(t)
+	for _, step := range []struct {
+		path string
+		form url.Values
+		want []string
+	}{
+		{"/freeze", url.Values{"frozen": {"true"}, "idem": {"freeze-key"}}, []string{"Frozen.", "Unfreeze", `class="status-warning">Frozen`}},
+		{"/freeze", url.Values{"frozen": {"false"}, "idem": {"unfreeze-key"}}, []string{"Unfrozen.", ">Freeze<"}},
+		{"/close", url.Values{"idem": {"close-key"}}, []string{"Closed.", `class="status-warning">Closed`}},
+	} {
+		rec := g.do(http.MethodPost, "/agents/"+agentID+step.path, step.form, c)
+		for _, want := range step.want {
+			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), want) {
+				t.Errorf("%s %v: %d, want %q in the page", step.path, step.form, rec.Code, want)
+			}
+		}
+		if got := g.api.keys[len(g.api.keys)-1]; got != step.form.Get("idem") {
+			t.Errorf("%s: the API got Idempotency-Key %q, want the form's hidden key", step.path, got)
+		}
+	}
+	if rec := g.do(http.MethodGet, "/agents/"+agentID, nil, c); strings.Contains(rec.Body.String(), "Rotate key") {
+		t.Error("a closed agent should offer no actions")
+	}
+}
+
+func TestAgent_RotateShowsTheNewKeyOnceAndATwiceSubmittedFormUsesOneKey(t *testing.T) {
+	g := newRig(t)
+	c := g.login(t)
+	form := url.Values{"idem": {"rotate-key"}}
+	for i := range 2 {
+		rec := g.do(http.MethodPost, "/agents/"+agentID+"/key", form, c)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), agentKey) || !strings.Contains(rec.Body.String(), `hx-history="false"`) {
+			t.Fatalf("rotate %d = %d: the page should show the new key once\n%s", i+1, rec.Code, rec.Body)
+		}
+		if got := g.api.keys[len(g.api.keys)-1]; got != "rotate-key" {
+			t.Errorf("rotate %d: the API got Idempotency-Key %q, want the form's hidden key", i+1, got)
+		}
+	}
+	if rec := g.do(http.MethodGet, "/agents/"+agentID, nil, c); strings.Contains(rec.Body.String(), agentKey) {
+		t.Error("the key is on the agent page after a plain read")
+	}
+}
+
+func TestAgent_AReusedKeyAsksForAReload(t *testing.T) {
+	g := newRig(t)
+	c := g.login(t)
+	for _, path := range []string{"/freeze", "/key", "/close"} {
+		rec := g.do(http.MethodPost, "/agents/"+agentID+path, url.Values{"idem": {"reused-key"}, "frozen": {"true"}}, c)
+		if !strings.Contains(rec.Body.String(), "already submitted") {
+			t.Errorf("%s: %s", path, rec.Body)
+		}
+	}
+}
+
+func TestCreateAgent_ContinueIsGatedOnTheSavedKeyBox(t *testing.T) {
+	g := newRig(t)
+	rec := g.do(http.MethodPost, "/agents", url.Values{"name": {"new one"}, "per_purchase": {"1.50"}, "daily": {"10.00"}, "idem": {"k"}}, g.login(t))
+	if !strings.Contains(rec.Body.String(), `<input type="checkbox" required>`) || !strings.Contains(rec.Body.String(), `action="/agents/0190a000-0000-7000-8000-000000000002"`) {
+		t.Errorf("Continue should submit to the new agent only after the box is ticked: %s", rec.Body)
 	}
 }
