@@ -40,7 +40,7 @@ var messages = map[string]string{ //nolint:gosec // fixed sentences, not credent
 	reasonIdempotencyConflict: "This Idempotency-Key was already used for a different request.",
 	reasonRequestTooLarge:     "The request body is too large.",
 	reasonConnectionRejected:  "The issuer did not accept this client ID and secret.",
-	reasonMissingScope:        "The issuer's client does not have the agents scope.",
+	reasonMissingScope:        "The issuer's client does not have the sub-accounts scope.",
 	reasonAccountNotSingle:    "The client's customer must have exactly one account at the issuer.",
 	reasonConnectionInUse:     "Agents are still connected through this issuer connection.",
 	reasonIssuerUnavailable:   "The issuer could not be reached or answered with an error. Try again.",

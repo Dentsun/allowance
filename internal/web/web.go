@@ -333,7 +333,7 @@ func linkError(status int, reason string) string {
 	case "connection_rejected":
 		return "Drizzle did not accept this client ID and secret. Check both and paste them again."
 	case "missing_scope":
-		return "That API client does not have the agents scope. Create one with that scope in Drizzle."
+		return "That API client does not have the sub-accounts scope. Create one with that scope in Drizzle."
 	case "account_not_single":
 		return "The API client's customer must have exactly one account at Drizzle."
 	case "connection_in_use":

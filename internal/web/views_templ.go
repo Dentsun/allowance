@@ -782,7 +782,7 @@ func connectionsView(p connectionsPage) templ.Component {
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 63, "\" maxlength=\"255\" autocomplete=\"off\" required> <label for=\"client_secret\">Client secret</label> <input id=\"client_secret\" type=\"password\" name=\"client_secret\" maxlength=\"512\" autocomplete=\"off\" required><p class=\"hint\">Create an API client with the agents scope in Drizzle and paste its ID and secret here. Linking again replaces the pair and restores a broken connection.</p><button class=\"primary\" type=\"submit\">Link</button></form>")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 63, "\" maxlength=\"255\" autocomplete=\"off\" required> <label for=\"client_secret\">Client secret</label> <input id=\"client_secret\" type=\"password\" name=\"client_secret\" maxlength=\"512\" autocomplete=\"off\" required><p class=\"hint\">Create an API client with the sub-accounts scope in Drizzle and paste its ID and secret here. Linking again replaces the pair and restores a broken connection.</p><button class=\"primary\" type=\"submit\">Link</button></form>")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
