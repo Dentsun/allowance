@@ -1,7 +1,7 @@
 # B9: the seller is down, the chain RPC is down, a signed payment expires.
-# Each is declined or expired with the right retry flag, and the wallet ends with only the first payment spent.
-# The first payment is not part of B9: it lets the gateway read the token's signing domain, which it caches,
-# so the chain outage later is met at the balance read and not at a cold first read.
+# Each is declined or expired with the right retry flag, and the wallet ends with nothing spent.
+# The chain is paused before the gateway has read the token's signing domain, so the outage is met at that cold first
+# read, which the gateway cuts off after 5 seconds.
 name: B9
 description: Outages are told apart from rule declines, and each says whether to try again
 agents:
@@ -9,9 +9,6 @@ agents:
     rules: {per_purchase: "2.00", daily: "10.00", allowed_sellers: [seller]}
     fund: "5.00"
 steps:
-  - tool: pay_x402
-    args: {url: "http://seller:8080/nft/1", request_id: b9-warm}
-    expect: {status: approved, payment_ref: "<nonempty>"}
   # The seller's host is allowed but nothing listens on port 9, so the connection is refused.
   - tool: pay_x402
     args: {url: "http://seller:9/nft/1", request_id: b9-seller-down}
@@ -26,4 +23,4 @@ steps:
     args: {url: "http://seller:8080/hold/1", request_id: b9-expired}
     expect: {status: expired, reason: payment_expired, retryable: true, payment_ref: "<absent>"}
   - tool: get_budget
-    expect: {wallet: {available: "3.50", reserved: "0.00"}}
+    expect: {wallet: {available: "5.00", reserved: "0.00"}}

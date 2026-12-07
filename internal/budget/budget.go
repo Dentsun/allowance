@@ -274,18 +274,9 @@ func (s *Service) checkFunds(ctx context.Context, q *db.Queries, agent db.Agent,
 	if err != nil {
 		return nil, err
 	}
-	timeout := s.BalanceTimeout
-	if timeout <= 0 {
-		timeout = defaultBalanceTimeout
-	}
-	bctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	balance, err := s.balances.Balance(bctx, agent.WalletAddress)
+	balance, err := readBalance(ctx, s.balances, agent.WalletAddress, s.BalanceTimeout)
 	if err != nil {
-		if ctx.Err() != nil { // the caller left; the processor did not fail
-			return nil, ctx.Err()
-		}
-		return nil, fmt.Errorf("%w: %w", ErrBalanceUnavailable, err)
+		return nil, err
 	}
 	available := balance - reserved
 	if req.AmountMicro <= available {

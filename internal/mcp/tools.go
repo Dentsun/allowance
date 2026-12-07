@@ -12,7 +12,9 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Dentsun/allowance/internal/agents"
+	"github.com/Dentsun/allowance/internal/budget"
 	"github.com/Dentsun/allowance/internal/db"
+	"github.com/Dentsun/allowance/internal/links"
 	"github.com/Dentsun/allowance/internal/money"
 	"github.com/Dentsun/allowance/internal/purchases"
 )
@@ -37,7 +39,7 @@ const (
 func addTools(s *sdk.Server, d Deps) {
 	sdk.AddTool(s, &sdk.Tool{
 		Name:        "get_budget",
-		Description: "Show your wallet address and balance, how much of it is reserved for payments in progress, and your owner's rules: the per-purchase cap, the daily limit, what you have spent today, where you may pay (any_seller says whether any seller is allowed; otherwise allowed_sellers lists the hosts) and the blocked categories.",
+		Description: "Show your two balances and your owner's rules. The wallet (USDC) has its address, its balance and how much of it is reserved for payments in progress; it pays x402 sellers. The card, if your owner connected one, has what is available and held; it pays card checkouts, and its status is unavailable when the issuer did not answer. The rules are the per-purchase cap, the daily limit (both balances count against it), what you have spent today, where you may pay (any_seller says whether any seller is allowed; otherwise allowed_sellers lists the hosts) and the blocked categories.",
 	}, d.getBudget)
 	sdk.AddTool(s, &sdk.Tool{
 		Name: "pay_x402",
@@ -75,8 +77,27 @@ type walletInfo struct {
 	Pays      string `json:"pays"`
 }
 
+// cardInfo is `{"connected": false}` for an agent with no card. Status is the card link's status, or "unavailable" when
+// the issuer did not answer in time, and then there are no amounts.
 type cardInfo struct {
-	Connected bool `json:"connected"`
+	Connected bool    `json:"connected"`
+	Status    string  `json:"status,omitempty"`
+	Available *string `json:"available,omitempty"`
+	Held      *string `json:"held,omitempty"`
+	Currency  string  `json:"currency,omitempty"`
+	Pays      string  `json:"pays,omitempty"`
+}
+
+func cardSection(c budget.CardBalance) cardInfo {
+	out := cardInfo{Connected: c.Connected, Status: c.Status}
+	if c.Connected {
+		out.Currency, out.Pays = "USD", "any card checkout"
+	}
+	if c.Status == links.StatusActive {
+		available, held := money.Format(c.Available), money.Format(c.Held)
+		out.Available, out.Held = &available, &held
+	}
+	return out
 }
 
 type rulesInfo struct {
@@ -119,22 +140,20 @@ func (d Deps) getBudget(ctx context.Context, req *sdk.CallToolRequest, _ budgetI
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return fail("usage", err)
 	}
-	// Reserved is read before the balance, as check-and-reserve does: a payment settling between the two reads
-	// can then only make the figure lower, never show money that is already promised.
-	reserved, err := q.WalletReservedTotal(ctx, agent.ID)
-	if err != nil {
-		return fail("reservations", err)
-	}
-	balance, err := d.Balances.Balance(ctx, agent.WalletAddress)
-	if err != nil {
+	balances, err := d.Reader.Read(ctx, agent)
+	if errors.Is(err, budget.ErrBalanceUnavailable) {
 		slog.ErrorContext(ctx, "mcp: get_budget wallet balance", "agent_id", agent.ID, "error", err)
 		return toolError(msgNoBalance), budgetOutput{}, nil
 	}
+	if err != nil {
+		return fail("balances", err)
+	}
 	out := budgetOutput{
 		Wallet: walletInfo{
-			Address: agent.WalletAddress, Available: money.Format(max(balance-reserved, 0)), Reserved: money.Format(reserved),
+			Address: agent.WalletAddress, Available: money.Format(balances.Wallet.Available()), Reserved: money.Format(balances.Wallet.Reserved),
 			Currency: currency, Pays: "sellers that accept USDC (x402)",
 		},
+		Card: cardSection(balances.Card),
 		Rules: rulesInfo{
 			PerPurchase: money.Format(rules.PerPurchaseMicro), Daily: money.Format(rules.DailyMicro), SpentToday: money.Format(spent),
 			AnySeller: rules.AnySeller, AllowedSellers: nonNil(sellers), BlockedCategories: nonNil(rules.BlockedCategories),
