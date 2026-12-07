@@ -22,18 +22,18 @@ import (
 type IssuerDriver interface {
 	// Smoke reports whether this is the real issuer, where checks marked mode: smoke run.
 	Smoke() bool
-	// NewOwner makes an issuer account with micros in its main balance and a key pair with the agents scope.
+	// NewOwner makes an issuer account with micros in its main balance and a key pair with the sub-accounts scope.
 	NewOwner(ctx context.Context, micros int64) (IssuerOwner, error)
 	// TrialBalance fails unless the issuer's books balance after every movement so far.
 	TrialBalance(ctx context.Context) error
 }
 
 // IssuerOwner is one owner's account at the issuer. An agent is named by its gateway ID, which is the issuer's
-// external reference for it.
+// reference for its sub-account.
 type IssuerOwner interface {
 	// Pair is the current key pair. Its secret never leaves this process except to the gateway.
 	Pair() (clientID, secret string)
-	// NewPair makes another pair with the agents scope for the same account and makes it the current one.
+	// NewPair makes another pair with the sub-accounts scope for the same account and makes it the current one.
 	NewPair(ctx context.Context) error
 	// Revoke revokes the current pair at the issuer.
 	Revoke(ctx context.Context) error
@@ -168,7 +168,7 @@ func hook(ctx context.Context, method, u string, in, out any) error {
 }
 
 // DrizzleIssuer drives a running Drizzle for make smoke: a new customer per owner, its API clients, PATCHes to its
-// agents and funding through drizzlectl.
+// sub-accounts and funding through drizzlectl.
 type DrizzleIssuer struct {
 	// AccountsURL is accounts-api and MetricsURL the ledger's metrics, as this process reaches them.
 	AccountsURL, MetricsURL string
@@ -248,11 +248,11 @@ func (o *drizzleOwner) Revoke(ctx context.Context) error {
 }
 
 func (o *drizzleOwner) SetRule(ctx context.Context, agent, rule string) (bool, error) {
-	a, err := o.customer.AgentByRef(ctx, agent)
+	a, err := o.customer.SubAccountByRef(ctx, agent)
 	if err != nil {
 		return false, err
 	}
-	return false, o.customer.PatchAgent(ctx, a.ID, drizzleRules[rule])
+	return false, o.customer.PatchSubAccount(ctx, a.ID, drizzleRules[rule])
 }
 
 // SetCard does nothing: Drizzle declines on the real balance and rules.
@@ -264,6 +264,6 @@ func (o *drizzleOwner) MainBalance(ctx context.Context) (int64, error) {
 }
 
 func (o *drizzleOwner) Agent(ctx context.Context, agent string) (AgentFunds, error) {
-	a, err := o.customer.AgentByRef(ctx, agent)
+	a, err := o.customer.SubAccountByRef(ctx, agent)
 	return AgentFunds{AvailableMicros: a.Balance.AvailableMinor * microsPerCent, HeldMicros: a.Balance.HeldMinor * microsPerCent}, err
 }

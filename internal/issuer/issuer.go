@@ -64,8 +64,8 @@ const (
 var (
 	// ErrBroken is a rejected key pair: wrong, unknown or revoked.
 	ErrBroken = errors.New("issuer: the connection's key pair was rejected")
-	// ErrMissingScope is a token that does not carry the agents scope, or a call answered 403.
-	ErrMissingScope = errors.New("issuer: the token lacks the agents scope")
+	// ErrMissingScope is a token that does not carry the sub-accounts scope, or a call answered 403.
+	ErrMissingScope = errors.New("issuer: the token lacks the sub-accounts scope")
 	// ErrUnavailable is a timeout or a 5xx. Nothing is wrong with the connection.
 	ErrUnavailable = errors.New("issuer: unavailable")
 	// ErrInsufficientFunds is an allocation above the main balance or a return above the agent's available funds.
