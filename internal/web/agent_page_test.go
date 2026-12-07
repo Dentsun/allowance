@@ -44,7 +44,7 @@ type agentAPI struct {
 	balances, tasks, purchases, activity string
 	balancesStatus                       int
 	taskBusy                             bool
-	moveRefused                          bool // allocations and returns answer insufficient_funds
+	moveRefusal                          string // a 422 body allocations and returns answer with, "" for success
 	agentStatus                         string // the agent's status in reads, "" for active
 }
 
@@ -100,9 +100,9 @@ func (f *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "POST /tasks/" + taskID + "/stop":
 		_, _ = w.Write([]byte(strings.Replace(runningJSON, `"running"`, `"stopped"`, 1)))
 	case "POST /issuer/allocations", "POST /issuer/returns":
-		if f.moveRefused {
+		if f.moveRefusal != "" {
 			w.WriteHeader(http.StatusUnprocessableEntity)
-			_, _ = w.Write([]byte(`{"reason":"insufficient_funds","message":"There is not enough money at the issuer for this move."}`))
+			_, _ = w.Write([]byte(f.moveRefusal))
 			return
 		}
 		_, _ = w.Write([]byte(`{}`))
@@ -582,12 +582,18 @@ func TestAgentPage_CardForms_SendTheFormsKeyAndAmount(t *testing.T) {
 // The API's own sentence for a move it refuses is shown as it is, and a reused key asks for a reload.
 func TestAgentPage_CardForms_RefusalsAreTheAPIsSentence(t *testing.T) {
 	g := newAgentRig(t)
-	g.api.moveRefused = true
-	rec := g.do(http.MethodPost, "/agents/"+agentID+"/card/allocate", url.Values{"amount": {"500.00"}, "idem": {"k"}}, g.cookie)
-	if body := rec.Body.String(); rec.Code != http.StatusOK || !strings.Contains(body, "There is not enough money at the issuer for this move.") || strings.Contains(body, "Added to the card") {
-		t.Errorf("%d: want the API's insufficient-funds sentence: %s", rec.Code, body)
+	for reason, sentence := range map[string]string{
+		"insufficient_funds":  "There is not enough money at the issuer for this move.",
+		"connection_rejected": "The issuer did not accept this client ID and secret.",
+	} {
+		g.api.moveRefusal = `{"reason":"` + reason + `","message":"` + sentence + `"}`
+		rec := g.do(http.MethodPost, "/agents/"+agentID+"/card/allocate", url.Values{"amount": {"500.00"}, "idem": {"k-" + reason}}, g.cookie)
+		if body := rec.Body.String(); rec.Code != http.StatusOK || !strings.Contains(body, sentence) || strings.Contains(body, "Added to the card") {
+			t.Errorf("%s = %d: want the API's sentence: %s", reason, rec.Code, body)
+		}
 	}
-	rec = g.do(http.MethodPost, "/agents/"+agentID+"/card/return", url.Values{"amount": {"1.00"}, "idem": {"reused-key"}}, g.cookie)
+	g.api.moveRefusal = ""
+	rec := g.do(http.MethodPost, "/agents/"+agentID+"/card/return", url.Values{"amount": {"1.00"}, "idem": {"reused-key"}}, g.cookie)
 	if !strings.Contains(rec.Body.String(), "already submitted") {
 		t.Errorf("a reused key should ask for a reload: %s", rec.Body)
 	}

@@ -126,8 +126,9 @@ func TestAgentPage_Allocate_Duplicate(t *testing.T) {
 	_, conn := linkCard(t, r, cookie, id)
 	form := url.Values{"amount": {"5.00"}, "idem": {"add-form"}}
 	for i, rec := range []*httptest.ResponseRecorder{post(r.site, "/agents/"+id+"/card/allocate", form, cookie), post(r.site, "/agents/"+id+"/card/allocate", form, cookie)} {
-		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Added to the card.") {
-			t.Errorf("submit %d = %d, want the page with the money added: %s", i+1, rec.Code, rec.Body)
+		// The card held 5.00, so the re-read well shows 10.00 after the one move.
+		if body := rec.Body.String(); rec.Code != http.StatusOK || !strings.Contains(body, "Added to the card.") || !strings.Contains(body, `<span class="t-figure-lg">$10.00</span>`) {
+			t.Errorf("submit %d = %d, want the page with the money added and the card at $10.00: %s", i+1, rec.Code, body)
 		}
 	}
 	if got := mainBalance(t, r, conn); got != 90*usd {
