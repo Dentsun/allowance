@@ -32,6 +32,8 @@ const (
 	reasonInsufficientWallet  = "insufficient_wallet_funds"
 	reasonWithdrawalsOff      = "withdrawals_off"
 	reasonChainUnavailable    = "chain_unavailable"
+	reasonTooManySignups      = "too_many_signups"
+	reasonTooManyCalls        = "too_many_calls"
 	reasonInternalError       = "internal_error"
 )
 
@@ -61,6 +63,8 @@ var messages = map[string]string{ //nolint:gosec // fixed sentences, not credent
 	reasonInsufficientWallet:  "The wallet balance, less open reservations and pending withdrawals, is below this amount.",
 	reasonWithdrawalsOff:      "Withdrawals are not available on this gateway.",
 	reasonChainUnavailable:    "The chain could not be read. Try again.",
+	reasonTooManySignups:      "Too many sign-ups from this address. Try again later.",
+	reasonTooManyCalls:        "Too many calls from this agent. Try again later.",
 	reasonInternalError:       "Something went wrong on the server.",
 }
 

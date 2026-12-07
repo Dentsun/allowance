@@ -36,6 +36,17 @@ paths:
                 $ref: '#/components/schemas/Error'
         '413':
           $ref: '#/components/responses/RequestTooLarge'
+        '429':
+          description: Too many sign-ups from this client address (reason too_many_signups). Nothing was stored.
+          headers:
+            Retry-After:
+              description: Seconds until the address may sign up again.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /v1/sessions:
     post:
       operationId: createSession

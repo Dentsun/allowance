@@ -93,18 +93,29 @@ func render(w http.ResponseWriter, r *http.Request, c templ.Component) {
 }
 
 // call runs one request through the API in process and returns its status and body (500 if the request cannot be
-// built). The Authorization header is the session token as a bearer, exactly as an API client would send it. The
-// caller's address and host carry over so the API sees where the page request really came from.
+// built). The Authorization header is the session token as a bearer, exactly as an API client would send it.
 func (s *server) call(r *http.Request, method, path, token, idemKey string, body any) (int, []byte) {
+	rec := s.send(r, method, path, token, idemKey, body)
+	return rec.Code, rec.Body.Bytes()
+}
+
+// send is call with the whole reply. The caller's address, host and X-Forwarded-For carry over so the API sees where
+// the page request really came from; the API believes that header only from a trusted proxy.
+func (s *server) send(r *http.Request, method, path, token, idemKey string, body any) *httptest.ResponseRecorder {
 	var b strings.Builder
 	if body != nil {
 		_ = json.NewEncoder(&b).Encode(body) // the bodies here are plain structs and maps
 	}
 	req, err := http.NewRequestWithContext(r.Context(), method, path, strings.NewReader(b.String())) //nolint:gosec // G704: served by the in-process API handler, never sent over the network; agent IDs are parsed as UUIDs first
 	if err != nil {
-		return http.StatusInternalServerError, nil
+		rec := httptest.NewRecorder()
+		rec.WriteHeader(http.StatusInternalServerError)
+		return rec
 	}
 	req.RemoteAddr, req.Host = r.RemoteAddr, r.Host
+	if fwd := r.Header.Values("X-Forwarded-For"); len(fwd) > 0 {
+		req.Header["X-Forwarded-For"] = fwd
+	}
 	req.Header.Set("Content-Type", "application/json")
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -114,7 +125,7 @@ func (s *server) call(r *http.Request, method, path, token, idemKey string, body
 	}
 	rec := httptest.NewRecorder()
 	s.api.ServeHTTP(rec, req)
-	return rec.Code, rec.Body.Bytes()
+	return rec
 }
 
 func newKey() string { return uuid.NewString() }
@@ -169,12 +180,17 @@ func (s *server) loginForm(w http.ResponseWriter, r *http.Request) {
 func (s *server) signup(w http.ResponseWriter, r *http.Request) {
 	email, password := strings.TrimSpace(r.PostFormValue("email")), r.PostFormValue("password")
 	creds := api.Credentials{Email: email, Password: password}
-	status, body := s.call(r, http.MethodPost, "/v1/owners", "", formKey(r), creds)
-	if status != http.StatusCreated {
+	rec := s.send(r, http.MethodPost, "/v1/owners", "", formKey(r), creds)
+	if status, body := rec.Code, rec.Body.Bytes(); status != http.StatusCreated {
 		msg := "The account was not created. Use an email address and a password of at least 8 characters."
 		switch {
 		case status == http.StatusConflict && reasonOf(body) == "email_taken":
 			msg = "That email is already registered. Log in instead."
+		case status == http.StatusTooManyRequests:
+			msg = "Too many sign-ups from this address. Try again later."
+			w.Header().Set("Retry-After", rec.Header().Get("Retry-After"))
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(status)
 		case status >= 500:
 			msg = serverTrouble
 		}

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -31,6 +32,8 @@ type fakeAPI struct {
 	bearer string   // Authorization of the last agents read
 	origin string   // RemoteAddr and Host of the last agents read
 	linked string   // status of the one connection the fake holds, "" for none
+	// forwarded is every X-Forwarded-For line of the last sign-up
+	forwarded []string
 }
 
 func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -47,6 +50,14 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewDecoder(r.Body).Decode(&in)
 	switch r.Method + " " + r.URL.Path {
 	case "POST /v1/owners":
+		f.mu.Lock()
+		f.forwarded = r.Header.Values("X-Forwarded-For")
+		f.mu.Unlock()
+		if in["email"] == "limited@example.com" {
+			w.Header().Set("Retry-After", "1800")
+			fail(http.StatusTooManyRequests, "too_many_signups")
+			return
+		}
 		if in["email"] == "taken@example.com" {
 			fail(http.StatusConflict, "email_taken")
 			return
@@ -534,5 +545,33 @@ func TestCreateAgent_ContinueIsGatedOnTheSavedKeyBox(t *testing.T) {
 	rec := g.do(http.MethodPost, "/agents", url.Values{"name": {"new one"}, "per_purchase": {"1.50"}, "daily": {"10.00"}, "idem": {"k"}}, g.login(t))
 	if !strings.Contains(rec.Body.String(), `<input type="checkbox" required>`) || !strings.Contains(rec.Body.String(), `action="/agents/0190a000-0000-7000-8000-000000000002"`) {
 		t.Errorf("Continue should submit to the new agent only after the box is ticked: %s", rec.Body)
+	}
+}
+
+func TestSignup_OverTheLimit_429WithRetryAfterAndTheSentence(t *testing.T) {
+	g := newRig(t)
+	rec := g.do(http.MethodPost, "/signup", url.Values{"email": {"limited@example.com"}, "password": {password}}, nil)
+	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != "1800" {
+		t.Fatalf("signup = %d, Retry-After %q; want 429 and the API's 1800", rec.Code, rec.Header().Get("Retry-After"))
+	}
+	if body := rec.Body.String(); !strings.Contains(body, "Too many sign-ups from this address. Try again later.") || !strings.Contains(body, `action="/signup"`) {
+		t.Errorf("the page does not show the sentence on the form: %s", body)
+	}
+	if sessionCookie(t, rec) != nil {
+		t.Error("a refused sign-up set a session cookie")
+	}
+}
+
+// Behind a proxy the API reads the client from X-Forwarded-For, so the page passes every line on; otherwise each
+// visitor would share the proxy's sign-up limit.
+func TestSignup_TheAPISeesTheForwardedFor(t *testing.T) {
+	g := newRig(t)
+	req := httptest.NewRequest(http.MethodPost, "/signup", strings.NewReader(url.Values{"email": {"new@example.com"}, "password": {password}}.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Add("X-Forwarded-For", "6.6.6.6")
+	req.Header.Add("X-Forwarded-For", "198.51.100.1")
+	g.h.ServeHTTP(httptest.NewRecorder(), req)
+	if !slices.Equal(g.api.forwarded, []string{"6.6.6.6", "198.51.100.1"}) {
+		t.Errorf("the API saw X-Forwarded-For %q", g.api.forwarded)
 	}
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/time/rate"
 
 	"github.com/Dentsun/allowance/db/migrations"
 	"github.com/Dentsun/allowance/internal/api"
@@ -32,6 +33,7 @@ import (
 	"github.com/Dentsun/allowance/internal/mcp"
 	"github.com/Dentsun/allowance/internal/owners"
 	"github.com/Dentsun/allowance/internal/purchases"
+	"github.com/Dentsun/allowance/internal/ratelimit"
 	"github.com/Dentsun/allowance/internal/tasks"
 	"github.com/Dentsun/allowance/internal/telemetry"
 	"github.com/Dentsun/allowance/internal/wallet"
@@ -143,9 +145,13 @@ func run() error {
 	// Before the router, so the activity streams end on shutdown instead of holding srv.Shutdown to its deadline.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// One agent limiter serves /mcp and the runner routes, so an agent has one allowance across both.
+	agentLimit := ratelimit.New(rate.Limit(cfg.AgentRPS), cfg.AgentBurst, clock.System{})
+	signupLimit := ratelimit.New(rate.Every(time.Hour/time.Duration(cfg.SignupPerHour)), cfg.SignupPerHour, clock.System{})
 	router := api.NewRouter(api.Deps{Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: api.DeriveFingerprintKey(cfg.JWTKey), Replies: replies, Wallets: wallets,
 		Issuers: issuers, IssuerSecrets: issuerSecrets, Links: agentLinks, Tasks: taskSvc, Balances: balances, Done: ctx.Done(), Withdrawals: pay,
-		MCP: mcp.NewHandler(mcp.Deps{Pool: pool, Pay: pay, Reader: balances, Tasks: taskSvc})})
+		SignupLimit: signupLimit, AgentLimit: agentLimit, TrustedProxies: cfg.TrustedProxies,
+		MCP: mcp.NewHandler(mcp.Deps{Pool: pool, Pay: pay, Reader: balances, Tasks: taskSvc, Limit: agentLimit})})
 	srv := &http.Server{
 		Addr:              net.JoinHostPort(cfg.HTTPHost, strconv.Itoa(cfg.HTTPPort)),
 		Handler:           web.New(web.Deps{API: router, Tokens: tokens, Hosted: cfg.Hosted, PublicURL: cfg.PublicURL}),

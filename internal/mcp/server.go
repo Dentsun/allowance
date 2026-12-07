@@ -21,6 +21,7 @@ import (
 	"github.com/Dentsun/allowance/internal/clock"
 	"github.com/Dentsun/allowance/internal/db"
 	"github.com/Dentsun/allowance/internal/purchases"
+	"github.com/Dentsun/allowance/internal/ratelimit"
 	"github.com/Dentsun/allowance/internal/tasks"
 )
 
@@ -39,13 +40,14 @@ type Tasks interface {
 }
 
 // Deps is what the tools need. Reader reads the agent's wallet and card; the owner's pages use the same one. A nil Clock
-// means the system clock.
+// means the system clock. Limit limits each agent's requests; nil means no limit (ADR 0056).
 type Deps struct {
 	Pool   *pgxpool.Pool
 	Pay    Payer
 	Reader *budget.Reader
 	Clock  clock.Clock
 	Tasks  Tasks
+	Limit  *ratelimit.Limiter
 }
 
 // NewHandler returns the /mcp handler. Every request must carry a valid agent key, and no session is kept, so a
@@ -66,11 +68,26 @@ func newHandler(d Deps, verify auth.TokenVerifier) http.Handler {
 	srv.AddReceivingMiddleware(toolSpan, d.gate)
 	h := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return srv }, &sdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
 	// A key has no expiry of its own, so the middleware must not demand one from the token.
-	bearer := auth.RequireBearerToken(verify, &auth.RequireBearerTokenOptions{AllowMissingExpiration: true})(h)
+	bearer := auth.RequireBearerToken(verify, &auth.RequireBearerTokenOptions{AllowMissingExpiration: true})(limitAgent(d.Limit, h))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// The caller's traceparent, when it sends one, is the parent of the tool call's span (ADR 0043).
 		r = r.WithContext(otel.GetTextMapPropagator().Extract(r.Context(), propagation.HeaderCarrier(r.Header)))
 		bearer.ServeHTTP(challengeWriter{w}, r)
+	})
+}
+
+// limitAgent refuses a request over its agent's limit. It runs once the bearer middleware has resolved the key, so an
+// unknown key is a 401 first, and before the SDK reads the request, so a refused call never reaches the gate and writes
+// no activity row.
+func limitAgent(l *ratelimit.Limiter, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		agent, _ := agentOf(auth.TokenInfoFromContext(r.Context()))
+		if ok, retry := l.Allow(agent.ID.String()); !ok {
+			ratelimit.SetRetryAfter(w.Header(), retry)
+			http.Error(w, "Too many calls from this agent. Try again later.", http.StatusTooManyRequests)
+			return
+		}
+		next.ServeHTTP(w, r)
 	})
 }
 

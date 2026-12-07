@@ -27,6 +27,7 @@ import (
 	"github.com/Dentsun/allowance/internal/links"
 	"github.com/Dentsun/allowance/internal/owners"
 	"github.com/Dentsun/allowance/internal/purchases"
+	"github.com/Dentsun/allowance/internal/ratelimit"
 	"github.com/Dentsun/allowance/internal/tasks"
 	"github.com/Dentsun/allowance/internal/wallet"
 )
@@ -49,6 +50,8 @@ type env struct {
 	// wallet is the balance every agent wallet reads as; reader is the shared read the balances route uses.
 	wallet *fakeWallet
 	reader *budget.Reader
+	// deps built h; withLimits rebuilds h from it with rate limits on.
+	deps api.Deps
 }
 
 // fakeWallet is the chain as the balances route sees it: a fixed balance, an error, or a read that hangs until its
@@ -227,13 +230,19 @@ func newEnvWith(t *testing.T, pool *pgxpool.Pool, agentIssuer bool, clk *clock.F
 	ts := tasks.New(clk, tasks.Limits{Steps: 30, Duration: 300 * time.Second, CostMicro: 500_000})
 	chain := &fakeWallet{micros: 12_500_000}
 	reader := budget.NewReader(pool, chain, l)
-	h := api.NewRouter(api.Deps{
+	deps := api.Deps{
 		Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: api.DeriveFingerprintKey(testKey),
 		Replies: replies, Wallets: wallets, Clock: clk,
 		Issuers:       map[string]api.IssuerTarget{issuer.Drizzle: {Verifier: v, BaseURL: "http://drizzle.test"}},
 		IssuerSecrets: issuerSecrets, Links: l, Tasks: ts, Balances: reader, ActivityPoll: 20 * time.Millisecond, Withdrawals: withdrawals,
-	})
-	return &env{t: t, pool: pool, h: h, clk: clk, issuer: f, verifier: v, spy: spy, links: l, tasks: ts, wallet: chain, reader: reader}
+	}
+	return &env{t: t, pool: pool, h: api.NewRouter(deps), deps: deps, clk: clk, issuer: f, verifier: v, spy: spy, links: l, tasks: ts, wallet: chain, reader: reader}
+}
+
+// withLimits turns on the sign-up and agent rate limits; a nil limiter stays off.
+func (e *env) withLimits(signup, agent *ratelimit.Limiter) {
+	e.deps.SignupLimit, e.deps.AgentLimit = signup, agent
+	e.h = api.NewRouter(e.deps)
 }
 
 // call sends one request; token and key are left off when empty.
