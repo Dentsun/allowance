@@ -94,7 +94,7 @@ func TestMatch(t *testing.T) {
 }
 
 func TestShippedScenariosParse(t *testing.T) {
-	for _, name := range []string{"b4", "b5", "b6", "b7", "b8", "b9", "nft", "b10", "b11", "b12", "b13", "b14", "b15", "b16", "b17", "b18", "b19", "b20", "b21"} {
+	for _, name := range []string{"b4", "b5", "b6", "b7", "b8", "b9", "demo", "nft", "b10", "b11", "b12", "b13", "b14", "b15", "b16", "b17", "b18", "b19", "b20", "b21"} {
 		data, err := os.ReadFile(filepath.Join("..", "..", "scenarios", name+".yaml")) //nolint:gosec // fixed names
 		if err != nil {
 			t.Fatal(err)
@@ -248,5 +248,25 @@ func TestParse_SmokeKindsAndTheDayClose(t *testing.T) {
 		if _, err := Parse([]byte(strings.Replace(doc, first, step, 1))); err == nil {
 			t.Errorf("%s parsed without an error", name)
 		}
+	}
+}
+
+// The demo runs on a hosted gateway, where the runner cannot mint: no agent in it may ask for funds, and it needs no issuer.
+func TestDemoScenario_NeedsNoFundsAndNoIssuer(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "scenarios", "demo.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc, err := Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range sc.Agents {
+		if a.Fund != "" {
+			t.Errorf("agent %s has fund %q", a.ID, a.Fund)
+		}
+	}
+	if sc.Issuer != nil {
+		t.Error("the demo has an issuer setup")
 	}
 }

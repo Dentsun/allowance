@@ -650,3 +650,37 @@ func TestRun_ShopStepShowsTheShopsStatusNotItsBody(t *testing.T) {
 		t.Fatalf("error = %v, want the status and no key", err)
 	}
 }
+
+// A hosted gateway has no operator money: the runner refuses a fund line before it signs anyone up or creates an agent.
+func TestRun_FundRefusedWhenHosted_BeforeAnyCall(t *testing.T) {
+	g := newFakeGateway(t)
+	sc, err := Parse([]byte(runDoc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runner(g, io.Discard, &recordedFaults{})
+	r.Hosted = true
+	err = r.Run(context.Background(), sc)
+	if err == nil || !strings.Contains(err.Error(), "ALLOWANCE_HOSTED") || !strings.Contains(err.Error(), "buyer") {
+		t.Fatalf("error = %v, want a refusal that names ALLOWANCE_HOSTED and the agent", err)
+	}
+	if len(g.created) != 0 || g.minted != 0 {
+		t.Errorf("created %v, minted %d: the refusal came after the runner had started", g.created, g.minted)
+	}
+}
+
+func TestRun_HostedRunsAScenarioWithNoFund(t *testing.T) {
+	g := newFakeGateway(t)
+	sc, err := Parse([]byte(strings.Replace(runDoc, "    fund: \"5.00\"\n", "", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runner(g, io.Discard, &recordedFaults{})
+	r.Hosted = true
+	if err := r.Run(context.Background(), sc); err != nil {
+		t.Fatal(err)
+	}
+	if g.minted != 0 || len(g.created) != 2 {
+		t.Errorf("minted %d, created %v; want no mint and both agents made", g.minted, g.created)
+	}
+}

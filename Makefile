@@ -32,10 +32,10 @@ SMOKE_EXTRA := deploy/compose/compose.shop3.yml deploy/compose/compose.smoke.yml
 DRIZZLECTL = $(BIN)/drizzlectl$(shell go env GOEXE)
 SMOKE_ENV = ALLOWANCE_DRIZZLE_URL=http://127.0.0.1:8090 DRIZZLECTL="$(DRIZZLECTL)"
 
-.PHONY: help tools gen check-gen lint test test-contracts test-int test-e2e test-e2e-shop3 up down demo smoke smoke-down smoke-testnet
+.PHONY: help tools gen check-gen lint test test-contracts test-int test-e2e test-e2e-shop3 test-e2e-hosted up down demo smoke smoke-down smoke-testnet
 
 help:
-	@echo "targets: tools gen check-gen lint test test-contracts test-int test-e2e test-e2e-shop3 up down demo smoke smoke-down smoke-testnet"
+	@echo "targets: tools gen check-gen lint test test-contracts test-int test-e2e test-e2e-shop3 test-e2e-hosted up down demo smoke smoke-down smoke-testnet"
 
 # sqlc and goose need Go 1.26 or newer, so go install must be allowed to download it.
 tools:
@@ -85,6 +85,13 @@ test-e2e: up
 test-e2e-shop3: COMPOSE_EXTRA := deploy/compose/compose.shop3.yml deploy/compose/compose.fake-issuer.yml
 test-e2e-shop3: up
 	go test -tags "e2e shop3" -count=1 -run TestScenario_ ./test/e2e/...
+
+# The hosted rehearsal (ADR 0053): the stack comes up with the hosted override, so the faucet is on and the gateway has no
+# model key, and the hosted tests run, which mint only the faucet pool. Run
+# make down COMPOSE_EXTRA=deploy/compose/compose.hosted.yml afterwards.
+test-e2e-hosted: COMPOSE_EXTRA := deploy/compose/compose.hosted.yml
+test-e2e-hosted: up
+	go test -tags "e2e hosted" -count=1 -timeout 15m -run 'TestHosted_|TestScenario_Demo_' ./test/e2e/...
 
 up:
 	@status=0; $(COMPOSE) up -d --wait --build || status=$$?; $(COMPOSE) logs --no-log-prefix --tail 1 token-deploy; exit $$status
