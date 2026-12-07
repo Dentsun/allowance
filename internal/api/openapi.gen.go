@@ -392,8 +392,11 @@ type AgentWithKeyStatus string
 // Balances defines model for Balances.
 type Balances struct {
 	// Card Connected is false and everything else is left out for an agent with no card.
-	Card   CardBalance   `json:"card"`
-	Wallet WalletBalance `json:"wallet"`
+	Card CardBalance `json:"card"`
+
+	// SpentToday What the daily limit has counted today (UTC), the card and the wallet together, a decimal string with at least 2 decimals. The same counter get_budget shows as spent_today.
+	SpentToday string        `json:"spent_today"`
+	Wallet     WalletBalance `json:"wallet"`
 }
 
 // CardBalance Connected is false and everything else is left out for an agent with no card.

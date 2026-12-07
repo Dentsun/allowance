@@ -3,6 +3,7 @@
 package api_test
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"testing"
@@ -80,5 +81,24 @@ func TestBalances_OtherOwner404(t *testing.T) {
 	}
 	if status, _ := e.balances("", a.Id); status != http.StatusUnauthorized {
 		t.Errorf("no token: status %d, want 401", status)
+	}
+}
+
+// The page's "left to spend today" reads the one daily counter both rails reserve against, for today's UTC date only.
+func TestBalances_SpentTodayIsTheDailyCounter(t *testing.T) {
+	e := newEnv(t)
+	token := e.signUpToken("spent@example.com")
+	a := e.mustCreateAgent(token)
+	if _, b := e.balances(token, a.Id); b.SpentToday != "0.00" {
+		t.Errorf("a new agent spent %q today, want 0.00", b.SpentToday)
+	}
+	today := e.clk.Now().UTC().Truncate(24 * time.Hour)
+	for day, micro := range map[time.Time]int64{today: 3_250_000, today.AddDate(0, 0, -1): 9_000_000} {
+		if _, err := e.pool.Exec(context.Background(), "insert into limit_usage (agent_id, usage_date, used_micro) values ($1, $2, $3)", a.Id, day, micro); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, b := e.balances(token, a.Id); b.SpentToday != "3.25" {
+		t.Errorf("spent today = %q, want 3.25 (yesterday's 9.00 does not count)", b.SpentToday)
 	}
 }

@@ -4,6 +4,9 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/Dentsun/allowance/internal/budget"
 	"github.com/Dentsun/allowance/internal/db"
@@ -11,7 +14,8 @@ import (
 	"github.com/Dentsun/allowance/internal/money"
 )
 
-// GetAgentBalances reads the agent's wallet and card through the one budget.Reader get_budget also uses (ADR 0048).
+// GetAgentBalances reads the agent's wallet and card through the one budget.Reader get_budget also uses (ADR 0048),
+// and what the daily limit has counted today, read as get_budget reads it.
 func (s *server) GetAgentBalances(w http.ResponseWriter, r *http.Request, id Id) {
 	if s.balances == nil {
 		writeError(w, http.StatusNotFound, reasonNotFound)
@@ -35,9 +39,16 @@ func (s *server) GetAgentBalances(w http.ResponseWriter, r *http.Request, id Id)
 		writeInternal(w, r, "read balances", err)
 		return
 	}
+	now := s.clock.Now().UTC()
+	spent, err := s.q(r).GetUsage(r.Context(), db.GetUsageParams{AgentID: agent.ID, UsageDate: time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		writeInternal(w, r, "read today's usage", err)
+		return
+	}
 	out := Balances{
-		Wallet: WalletBalance{Address: agent.WalletAddress, Available: money.Format(b.Wallet.Available()), Reserved: money.Format(b.Wallet.Reserved), Currency: "USDC"},
-		Card:   CardBalance{Connected: b.Card.Connected},
+		Wallet:     WalletBalance{Address: agent.WalletAddress, Available: money.Format(b.Wallet.Available()), Reserved: money.Format(b.Wallet.Reserved), Currency: "USDC"},
+		Card:       CardBalance{Connected: b.Card.Connected},
+		SpentToday: money.Format(spent),
 	}
 	if b.Card.Status != "" {
 		status := b.Card.Status

@@ -1017,12 +1017,15 @@ components:
           description: USD, a decimal string in whole cents, above zero.
     Balances:
       type: object
-      required: [wallet, card]
+      required: [wallet, card, spent_today]
       properties:
         wallet:
           $ref: '#/components/schemas/WalletBalance'
         card:
           $ref: '#/components/schemas/CardBalance'
+        spent_today:
+          type: string
+          description: What the daily limit has counted today (UTC), the card and the wallet together, a decimal string with at least 2 decimals. The same counter get_budget shows as spent_today.
     WalletBalance:
       type: object
       required: [address, available, reserved, currency]
