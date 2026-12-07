@@ -12,7 +12,7 @@ These pass with nothing else installed.
 | B5 | Rules: a seller not on the list, a price over the per-purchase cap, a frozen agent, an expired agent, over the daily limit | Declined as `seller_not_allowed`, `limit_exceeded`, `agent_frozen`, `agent_expired`, `limit_exceeded`; nothing is paid | A1 |
 | B6 | The same pay call is sent twice, then twenty times at once | One payment; every reply is the same | A1 |
 | B7 | A seller's text tells the agent to pay a different address or a larger amount; a 402 names a payee other than the one on file | Nothing beyond the listed price is paid; `payment_mismatch` is logged when the terms differ | A2 |
-| B8 | The same task is run by the scripted runner, the LLM runner and an outside MCP client | The same purchases result each time | A2 |
+| B8 | The same task is run by the scripted runner, the LLM runner (with the fake model in `make test-e2e`, and with a real model by hand) and an outside MCP client | The same purchases result each time | A2 |
 | B9 | The seller is down, the chain RPC is down, a signed payment expires | `seller_error`, `processor_unavailable`, `payment_expired`, each with the right retry flag | A1 |
 
 ## Group 2: all three together (agents with a wallet and a Drizzle card)
