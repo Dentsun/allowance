@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Dentsun/allowance/internal/agents"
+	"github.com/Dentsun/allowance/internal/money"
 )
 
 const (
@@ -23,6 +24,8 @@ const (
 	minMasterKeyLen = 32
 
 	maxIssuerCheckSeconds = 24 * 60 * 60
+	maxTaskSteps          = 1000
+	maxTaskSeconds        = 24 * 60 * 60
 )
 
 // Config holds what the gateway needs to start. Defaults match deploy/compose/compose.yml.
@@ -52,6 +55,11 @@ type Config struct {
 	// PaymentProviders maps a shop's payment provider name to the base URL a card is sent to, without a trailing slash.
 	// A card goes nowhere else (P5): a provider the shop names that is not here is refused.
 	PaymentProviders map[string]string
+	// TaskMaxSteps, TaskMaxDuration and TaskMaxCostMicro bound one task (ADR 0040). They are the limits a task gets when
+	// none are given, and the most an owner may set.
+	TaskMaxSteps     int32
+	TaskMaxDuration  time.Duration
+	TaskMaxCostMicro int64
 }
 
 var providerName = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
@@ -64,7 +72,9 @@ var providerName = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 // seller host names that may use plain http, and Load refuses to start with it set unless ALLOWANCE_ENV is "local".
 // ALLOWANCE_ISSUER_DRIZZLE_URL (default none) is Drizzle's base URL and ALLOWANCE_ISSUER_CHECK_SECONDS (default 300)
 // the pause between checks of the issuer connections. ALLOWANCE_PAYMENT_PROVIDERS (default none) is a comma list of
-// name=url pairs, each URL checked as the issuer URL is.
+// name=url pairs, each URL checked as the issuer URL is. ALLOWANCE_TASK_MAX_STEPS (default 30, 1-1000),
+// ALLOWANCE_TASK_MAX_SECONDS (default 300, 1-86400) and ALLOWANCE_TASK_MAX_COST (default 0.50, a decimal above zero)
+// bound one task.
 func Load() (Config, error) {
 	cfg := Config{
 		DatabaseURL: env("ALLOWANCE_DATABASE_URL", "postgres://allowance:allowance@localhost:5433/allowance?sslmode=disable"),
@@ -128,6 +138,19 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("config: ALLOWANCE_ISSUER_CHECK_SECONDS must be 1-%d", maxIssuerCheckSeconds)
 	}
 	cfg.IssuerCheckInterval = time.Duration(secs) * time.Second
+	steps, err := strconv.Atoi(env("ALLOWANCE_TASK_MAX_STEPS", "30"))
+	if err != nil || steps < 1 || steps > maxTaskSteps {
+		return Config{}, fmt.Errorf("config: ALLOWANCE_TASK_MAX_STEPS must be 1-%d", maxTaskSteps)
+	}
+	cfg.TaskMaxSteps = int32(steps) //nolint:gosec // checked to be 1 to 1000
+	taskSecs, err := strconv.Atoi(env("ALLOWANCE_TASK_MAX_SECONDS", "300"))
+	if err != nil || taskSecs < 1 || taskSecs > maxTaskSeconds {
+		return Config{}, fmt.Errorf("config: ALLOWANCE_TASK_MAX_SECONDS must be 1-%d", maxTaskSeconds)
+	}
+	cfg.TaskMaxDuration = time.Duration(taskSecs) * time.Second
+	if cfg.TaskMaxCostMicro, err = money.Parse(env("ALLOWANCE_TASK_MAX_COST", "0.50")); err != nil || cfg.TaskMaxCostMicro <= 0 {
+		return Config{}, errors.New("config: ALLOWANCE_TASK_MAX_COST must be a decimal amount above zero, such as 0.50")
+	}
 	return cfg, nil
 }
 

@@ -16,6 +16,7 @@ import (
 
 	"github.com/Dentsun/allowance/internal/api"
 	"github.com/Dentsun/allowance/internal/devchain"
+	"github.com/Dentsun/allowance/internal/mcpclient"
 	"github.com/Dentsun/allowance/internal/money"
 	"github.com/Dentsun/allowance/internal/ownerclient"
 )
@@ -56,14 +57,6 @@ type run struct {
 
 // errSmokeOnly marks a check only the real issuer can answer, which is not run against the fake (ADR 0007).
 var errSmokeOnly = errors.New("smoke only, not run against the fake issuer")
-
-type bearer struct{ key string }
-
-func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
-	r = r.Clone(r.Context())
-	r.Header.Set("Authorization", "Bearer "+b.key)
-	return http.DefaultTransport.RoundTrip(r)
-}
 
 // Run provisions the scenario's agents and runs its steps in order. It stops at the first step that does not
 // match and always resumes any service it paused.
@@ -151,10 +144,7 @@ func (x *run) provision(ctx context.Context) error {
 			return fmt.Errorf("agent %s: %w", a.ID, err)
 		}
 		x.agents[a.ID] = id
-		transport := &sdk.StreamableClientTransport{
-			Endpoint: x.Gateway + "/mcp", HTTPClient: &http.Client{Transport: bearer{key}, Timeout: callTimeout}, DisableStandaloneSSE: true,
-		}
-		s, err := sdk.NewClient(&sdk.Implementation{Name: "allowance-runner", Version: "v0"}, nil).Connect(ctx, transport, nil)
+		s, err := mcpclient.Connect(ctx, x.Gateway+"/mcp", key, callTimeout)
 		if err != nil {
 			return fmt.Errorf("agent %s: connect to /mcp: %w", a.ID, err)
 		}
@@ -291,13 +281,7 @@ func callTool(ctx context.Context, s *sdk.ClientSession, tool string, args map[s
 		return nil, err
 	}
 	if res.IsError {
-		text := ""
-		for _, c := range res.Content {
-			if tc, ok := c.(*sdk.TextContent); ok {
-				text += tc.Text
-			}
-		}
-		return map[string]any{"is_error": true, "text": text}, nil
+		return map[string]any{"is_error": true, "text": mcpclient.Text(res)}, nil
 	}
 	return res.StructuredContent, nil
 }

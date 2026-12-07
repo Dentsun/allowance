@@ -31,6 +31,7 @@ import (
 	"github.com/Dentsun/allowance/internal/mcp"
 	"github.com/Dentsun/allowance/internal/owners"
 	"github.com/Dentsun/allowance/internal/purchases"
+	"github.com/Dentsun/allowance/internal/tasks"
 	"github.com/Dentsun/allowance/internal/wallet"
 	"github.com/Dentsun/allowance/internal/web"
 )
@@ -116,22 +117,26 @@ func run() error {
 	pay := purchases.NewService(pool, clock.System{}, budget.NewService(pool, clock.System{}, chain), chain, signedPayments,
 		purchases.Settings{ChainID: cfg.ChainID, Token: cfg.TokenAddress, HTTPHosts: cfg.SellerHTTPHosts, PaymentProviders: cfg.PaymentProviders, Cards: agentLinks})
 
+	taskSvc := tasks.New(clock.System{}, tasks.Limits{Steps: cfg.TaskMaxSteps, Duration: cfg.TaskMaxDuration, CostMicro: cfg.TaskMaxCostMicro})
+
+	// Before the router, so the activity streams end on shutdown instead of holding srv.Shutdown to its deadline.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	router := api.NewRouter(api.Deps{Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: api.DeriveFingerprintKey(cfg.JWTKey), Replies: replies, Wallets: wallets,
-		Issuers: issuers, IssuerSecrets: issuerSecrets, Links: agentLinks,
-		MCP: mcp.NewHandler(mcp.Deps{Pool: pool, Pay: pay, Balances: chain})})
+		Issuers: issuers, IssuerSecrets: issuerSecrets, Links: agentLinks, Tasks: taskSvc, Done: ctx.Done(),
+		MCP: mcp.NewHandler(mcp.Deps{Pool: pool, Pay: pay, Balances: chain, Tasks: taskSvc})})
 	srv := &http.Server{
 		Addr:              net.JoinHostPort(cfg.HTTPHost, strconv.Itoa(cfg.HTTPPort)),
 		Handler:           web.New(web.Deps{API: router, Tokens: tokens}),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	// The background jobs write to the pool, so they must have stopped before the deferred pool.Close runs.
 	jobsCtx, stopJobs := context.WithCancel(ctx)
 	var jobs sync.WaitGroup
 	jobs.Go(func() { purchases.NewReconciler(pay).Run(jobsCtx) })
 	jobs.Go(func() { api.RunIdempotencySweep(jobsCtx, pool, clock.System{}, time.Hour) })
+	jobs.Go(func() { tasks.RunSweep(jobsCtx, pool, taskSvc, time.Minute) })
 	jobs.Go(func() {
 		connections.NewChecker(pool, issuerSecrets, verifiers, clock.System{}, cfg.IssuerCheckInterval).Run(jobsCtx)
 	})

@@ -45,6 +45,7 @@ var (
 type CheckoutInput struct {
 	ShopURL   string
 	SessionID string
+	TaskID    *uuid.UUID // the agent's open task, nil when it has none
 }
 
 // checkoutRecord is the non-secret record of a card payment in flight, kept in the purchase's raw detail under
@@ -189,6 +190,7 @@ func (s *Service) Checkout(ctx context.Context, agent db.Agent, in CheckoutInput
 
 	out, err := s.budget.Reserve(ctx, budget.Request{
 		AgentID: agent.ID, DedupeKey: key, Rail: "checkout", Source: "card", SellerHost: r.host, Category: desc.Category, Currency: "USD", AmountMicro: amount,
+		TaskID: in.TaskID,
 	})
 	switch {
 	case errors.Is(err, budget.ErrCardUnsynced):

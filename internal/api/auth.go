@@ -16,6 +16,7 @@ type ctxKey int
 const (
 	ownerKey ctxKey = iota
 	txKey
+	agentKey // the db.Agent a runner route authenticated
 )
 
 // publicRoutes are the only /v1 routes served without a token; every other route is denied by default.

@@ -26,8 +26,8 @@ select coalesce(sum(amount_micro), 0)::bigint from reservations
 where agent_id = $1 and source = 'wallet' and status = 'reserved';
 
 -- name: InsertPurchase :one
-insert into purchases (agent_id, seller_host, rail, source, dedupe_key, amount_micro, currency, status, reason, raw)
-values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) returning *;
+insert into purchases (agent_id, seller_host, rail, source, dedupe_key, amount_micro, currency, status, reason, raw, task_id)
+values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) returning *;
 
 -- name: InsertReservation :one
 insert into reservations (agent_id, purchase_id, source, amount_micro, usage_date)

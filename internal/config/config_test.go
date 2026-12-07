@@ -32,6 +32,9 @@ func setEnv(t *testing.T, databaseURL, httpPort string) {
 	t.Setenv("ALLOWANCE_ISSUER_DRIZZLE_URL", "")
 	t.Setenv("ALLOWANCE_ISSUER_CHECK_SECONDS", "")
 	t.Setenv("ALLOWANCE_PAYMENT_PROVIDERS", "")
+	t.Setenv("ALLOWANCE_TASK_MAX_STEPS", "")
+	t.Setenv("ALLOWANCE_TASK_MAX_SECONDS", "")
+	t.Setenv("ALLOWANCE_TASK_MAX_COST", "")
 	t.Setenv("ALLOWANCE_DATABASE_URL", databaseURL)
 	t.Setenv("ALLOWANCE_HTTP_PORT", httpPort)
 	t.Setenv("ALLOWANCE_JWT_KEY", jwtKey)
@@ -366,6 +369,42 @@ func TestLoadIssuerCheckSeconds(t *testing.T) {
 		if _, err := config.Load(); err == nil {
 			t.Errorf("ALLOWANCE_ISSUER_CHECK_SECONDS=%q was accepted", bad)
 		}
+	}
+}
+
+// ADR 0040: the task limits, which are both the defaults and the most an owner may set.
+func TestLoadTaskLimits(t *testing.T) {
+	tests := []struct {
+		name, env, value string
+		bad              []string
+		got              func(config.Config) any
+		def, want        any
+	}{
+		{"steps", "ALLOWANCE_TASK_MAX_STEPS", "5", []string{"0", "-1", "abc", "1001"},
+			func(c config.Config) any { return c.TaskMaxSteps }, int32(30), int32(5)},
+		{"seconds", "ALLOWANCE_TASK_MAX_SECONDS", "60", []string{"0", "-1", "1.5", "86401"},
+			func(c config.Config) any { return c.TaskMaxDuration }, 300 * time.Second, 60 * time.Second},
+		{"cost", "ALLOWANCE_TASK_MAX_COST", "2.25", []string{"0", "0.00", "-1", "1e3", "abc"},
+			func(c config.Config) any { return c.TaskMaxCostMicro }, int64(500_000), int64(2_250_000)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setEnv(t, "", "")
+			cfg, err := config.Load()
+			if err != nil || tt.got(cfg) != tt.def {
+				t.Fatalf("default: %v, %v; want %v", tt.got(cfg), err, tt.def)
+			}
+			t.Setenv(tt.env, tt.value)
+			if cfg, err = config.Load(); err != nil || tt.got(cfg) != tt.want {
+				t.Fatalf("override: %v, %v; want %v", tt.got(cfg), err, tt.want)
+			}
+			for _, bad := range tt.bad {
+				t.Setenv(tt.env, bad)
+				if _, err := config.Load(); err == nil {
+					t.Errorf("%s=%q was accepted", tt.env, bad)
+				}
+			}
+		})
 	}
 }
 

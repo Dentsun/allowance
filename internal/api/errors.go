@@ -26,6 +26,8 @@ const (
 	reasonNotConnected        = "not_connected"
 	reasonIssuerConflict      = "issuer_conflict"
 	reasonInsufficientFunds   = "insufficient_funds"
+	reasonTaskOpen            = "task_open"
+	reasonTaskNotOpen         = "task_not_open"
 	reasonInternalError       = "internal_error"
 )
 
@@ -49,6 +51,8 @@ var messages = map[string]string{ //nolint:gosec // fixed sentences, not credent
 	reasonNotConnected:        "This agent is not connected to an issuer card.",
 	reasonIssuerConflict:      "The issuer refused this request for the agent's state. Repeat the original request or wait for the agent to settle.",
 	reasonInsufficientFunds:   "There is not enough money at the issuer for this move.",
+	reasonTaskOpen:            "This agent already has an open task. Stop it or wait for it to end.",
+	reasonTaskNotOpen:         "This task has ended, or for a cost report, has not been claimed yet.",
 	reasonInternalError:       "Something went wrong on the server.",
 }
 

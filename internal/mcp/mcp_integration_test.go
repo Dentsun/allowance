@@ -24,6 +24,7 @@ import (
 	"github.com/Dentsun/allowance/internal/db"
 	"github.com/Dentsun/allowance/internal/dbtest"
 	"github.com/Dentsun/allowance/internal/purchases"
+	"github.com/Dentsun/allowance/internal/tasks"
 	"github.com/Dentsun/allowance/internal/wallet"
 	"github.com/Dentsun/allowance/internal/x402"
 )
@@ -71,6 +72,7 @@ type rig struct {
 	balance *fakeBalance
 	budget  *budget.Service
 	pay     *purchases.Service
+	tasks   *tasks.Service
 	srv     *httptest.Server
 }
 
@@ -90,9 +92,10 @@ func newRig(t *testing.T) *rig {
 		t.Fatal(err)
 	}
 	pay := purchases.NewService(pool, clk, b, fakeChain{t}, sealer, purchases.Settings{ChainID: 31337, Token: token, HTTPHosts: []string{"localhost"}})
-	srv := httptest.NewServer(NewHandler(Deps{Pool: pool, Pay: pay, Balances: balance, Clock: clk}))
+	ts := tasks.New(clk, tasks.Limits{Steps: 30, Duration: 300 * time.Second, CostMicro: 500_000})
+	srv := httptest.NewServer(NewHandler(Deps{Pool: pool, Pay: pay, Balances: balance, Clock: clk, Tasks: ts}))
 	t.Cleanup(srv.Close)
-	return &rig{t: t, pool: pool, q: q, owner: owner.ID, balance: balance, budget: b, pay: pay, srv: srv}
+	return &rig{t: t, pool: pool, q: q, owner: owner.ID, balance: balance, budget: b, pay: pay, tasks: ts, srv: srv}
 }
 
 type agentOpts struct {
