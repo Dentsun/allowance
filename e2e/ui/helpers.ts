@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { expect, type BrowserContext, type Page } from '@playwright/test';
 
-// One password per run; the owner behind each test is new, so tests never share state.
+// One password per worker process; the owner behind each test is new, so tests never share state.
 export const password = `pw-${randomUUID()}`;
 
 export const newEmail = (): string => `ui-${randomUUID()}@example.com`;

@@ -14,13 +14,10 @@ test('creating an agent shows its key once', async ({ page }) => {
 test('reloading the page does not show the key again', async ({ page }) => {
   await signUp(page);
   const key = await createAgent(page, 'ui reload');
-  await continueToAgent(page, 'ui reload');
 
+  // The boosted POST pushes /agents, so this reload is the one that could show the key again or re-submit the create.
   await page.reload();
-  await expect(heading(page, 'ui reload')).toBeVisible();
+  await expect(heading(page, 'Agents')).toBeVisible();
   expect((await page.content()).includes(key), 'the key is back after a reload').toBe(false);
-
-  await page.goto('/agents');
-  await expect(page.getByRole('link', { name: 'ui reload' })).toBeVisible();
-  expect((await page.content()).includes(key), 'the agents list shows the key').toBe(false);
+  await expect(page.getByRole('link', { name: 'ui reload' })).toHaveCount(1);
 });

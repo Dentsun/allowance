@@ -1,8 +1,10 @@
 import { defineConfig, devices } from '@playwright/test';
 
-// The suite is a client of the running Compose stack (ADR 0054): no webServer, and nothing that writes a page to disk,
-// because the agent key is shown once on a page and an artifact of it would keep the key.
+// The suite is a client of the running Compose stack (ADR 0054): no webServer, and nothing that keeps a page on disk,
+// because the agent key is shown once on a page and an artifact of it would keep the key. A failed matcher writes the
+// page's text to error-context.md, so preserveOutput 'never' deletes each test's output folder after the test.
 export default defineConfig({
+  preserveOutput: 'never',
   testDir: '.',
   testMatch: '*.spec.ts',
   reporter: 'list',
