@@ -67,6 +67,7 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 - 0047 The Drizzle adapter follows Drizzle's sub-account contract (drizzle ADR 0077)
 - 0048 Two balances: one shared read, and every chain or issuer read bounded at 5 seconds
 - 0049 The task gate is one SDK middleware with a conditional step; runners claim and report cost by agent key
+- 0051 The agent page: a balances route, a cookie-carried live stream and a form-size cap on its own routes
 
 ## Adding one
 
