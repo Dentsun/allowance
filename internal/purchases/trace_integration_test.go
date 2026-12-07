@@ -44,7 +44,7 @@ func TestTrace_PayCheckout_OneTraceAcrossSellerProviderIssuer(t *testing.T) {
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/v1/oauth/token" {
-			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "t", "token_type": "Bearer", "expires_in": 900, "scope": "agents"})
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "t", "token_type": "Bearer", "expires_in": 900, "scope": "sub-accounts"})
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": "acct", "available_minor": 100})
