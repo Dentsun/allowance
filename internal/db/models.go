@@ -143,16 +143,20 @@ type SellerDescriptor struct {
 }
 
 type Task struct {
-	ID        uuid.UUID
-	AgentID   uuid.UUID
-	Prompt    string
-	Brain     string
-	Status    string
-	Steps     int32
-	CostMicro int64
-	CreatedAt time.Time
-	StartedAt *time.Time
-	EndedAt   *time.Time
+	ID           uuid.UUID
+	AgentID      uuid.UUID
+	Prompt       string
+	Brain        string
+	Status       string
+	Steps        int32
+	CostMicro    int64
+	CreatedAt    time.Time
+	StartedAt    *time.Time
+	EndedAt      *time.Time
+	MaxSteps     int32
+	MaxSeconds   int32
+	MaxCostMicro int64
+	Summary      string
 }
 
 type WalletKey struct {
