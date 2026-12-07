@@ -192,8 +192,8 @@ func (s *Service) Move(ctx context.Context, row db.IssuerConnection, link db.Age
 // ErrNotLinked is an agent that has no card link, or one whose onboarding never finished.
 var ErrNotLinked = errors.New("links: the agent has no card link")
 
-// CardView is an agent's card as its issuer reports it now. Status is the link's status; the amounts are set only for
-// an active link, whose issuer was asked.
+// CardView is an agent's card as its issuer reports it now. Status is the link's status, or the connection's when that
+// is not active (broken); the amounts are set only for an active link on an active connection, whose issuer was asked.
 type CardView struct {
 	Status          string
 	AvailableMicros int64
@@ -219,7 +219,15 @@ func (s *Service) CardBalance(ctx context.Context, agentID uuid.UUID) (CardView,
 	if err != nil {
 		return view, err
 	}
+	// pay_checkout refuses a card whose connection is not active, so the card is not shown as one that can pay, and a
+	// rejected key pair is not sent to the issuer again.
+	if row.Status != "active" {
+		return CardView{Status: row.Status}, nil
+	}
 	sess, err := s.Dial(row)
+	if errors.Is(err, ErrNotOffered) {
+		return CardView{}, ErrNotLinked
+	}
 	if err != nil {
 		return view, err
 	}

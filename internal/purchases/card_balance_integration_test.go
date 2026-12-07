@@ -7,6 +7,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/Dentsun/allowance/internal/db"
 	"github.com/Dentsun/allowance/internal/issuer"
 	"github.com/Dentsun/allowance/internal/links"
 )
@@ -41,6 +42,18 @@ func TestLinksCardBalance_ReadsTheIssuerThroughTheLink(t *testing.T) {
 		t.Fatalf("issuer down: %+v, %v; want ErrUnavailable with the link's status", got, err)
 	}
 	c.issuer.SetUnavailable(false)
+
+	// A broken connection is not a card that can pay (pay_checkout refuses it), and its key pair is not sent again.
+	b := c.agent(agentOpts{})
+	c.onboard(b)
+	c.issuer.SetUnavailable(true)
+	if err := c.q.MarkIssuerConnectionBroken(ctx, db.MarkIssuerConnectionBrokenParams{ID: c.connRow.ID, SecretEnc: c.connRow.SecretEnc}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = c.links.CardBalance(ctx, b.ID)
+	if err != nil || got != (links.CardView{Status: "broken"}) {
+		t.Fatalf("broken connection: %+v, %v", got, err)
+	}
 
 	if _, err := c.q.StartOffboarding(ctx, a.ID); err != nil {
 		t.Fatal(err)

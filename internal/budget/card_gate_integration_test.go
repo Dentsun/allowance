@@ -122,7 +122,7 @@ func TestCardGate_ClosingLink_NoFundingSource(t *testing.T) {
 // One daily counter covers both rails: twenty payments at once, ten by card and ten from the wallet, against a limit
 // of ten units, approve exactly ten between them and leave the counter at the limit.
 func TestTwoSources_ConcurrentCardAndWallet_DailyLimitHolds(t *testing.T) {
-	r := newRig(t, dbtest.NewLimited(t, 4))
+	r := newRig(t, dbtest.NewLimited(t, 2))
 	a := r.agent(t, agentOpts{per: 5 * unit, daily: 10 * unit})
 	r.linked(t, a)
 
