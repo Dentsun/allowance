@@ -426,6 +426,72 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+  /v1/agents/{id}/wallet/withdrawals:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    post:
+      operationId: createWithdrawal
+      summary: Withdraw USDC from the agent's wallet
+      description: >
+        Under the agent's lock, the amount must fit the wallet balance less open wallet reservations and pending
+        withdrawals. The withdrawal is recorded pending, then the agent's wallet signs the transfer and a relayer sends
+        it and pays the gas. It does not count against the daily limit, and a frozen or closed agent may withdraw. The
+        reply is always pending, a repeat included; read the current status with the list. A withdrawal never sent
+        fails once its 5-minute signing window has passed, and its amount is free again.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WithdrawalCreate'
+      responses:
+        '202':
+          description: The withdrawal is recorded and on its way.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Withdrawal'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/IdempotencyConflict'
+        '413':
+          $ref: '#/components/responses/RequestTooLarge'
+        '422':
+          description: The wallet balance, less open reservations and pending withdrawals, is below the amount (reason insufficient_wallet_funds). Nothing is saved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Withdrawals are off on this gateway (reason withdrawals_off) or the chain could not be read (reason chain_unavailable). Nothing is saved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+    get:
+      operationId: listWithdrawals
+      summary: List the agent's withdrawals
+      description: Newest first, at most 50, with their current status.
+      responses:
+        '200':
+          description: The agent's withdrawals.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Withdrawal'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /v1/purchases/{id}:
     get:
       operationId: getPurchase
@@ -882,6 +948,43 @@ components:
         updated_at:
           type: string
           format: date-time
+    WithdrawalCreate:
+      type: object
+      required: [to_address, amount]
+      properties:
+        to_address:
+          type: string
+          description: The 0x address that receives the USDC; not the zero address.
+        amount:
+          type: string
+          description: USDC, a decimal string with at most 6 decimals, above zero.
+    Withdrawal:
+      type: object
+      required: [id, agent_id, to_address, amount, status, tx_hash, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        agent_id:
+          type: string
+          format: uuid
+        to_address:
+          type: string
+        amount:
+          type: string
+          description: USDC, a decimal string with at least 2 decimals.
+        status:
+          type: string
+          enum: [pending, submitted, confirmed, failed]
+        tx_hash:
+          type: string
+          description: The relayer's transaction hash once sent, or empty. A confirmed withdrawal whose send reply was lost has none.
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
     Error:
       type: object
       required: [reason, message]
@@ -891,7 +994,8 @@ components:
           description: >
             One of invalid_request, unauthorized, invalid_credentials, not_found, method_not_allowed,
             email_taken, agent_closed, idempotency_conflict, request_too_large, connection_rejected, missing_scope,
-            account_not_single, connection_in_use, issuer_unavailable, no_connection, already_connected, not_connected, issuer_conflict, insufficient_funds, internal_error.
+            account_not_single, connection_in_use, issuer_unavailable, no_connection, already_connected, not_connected, issuer_conflict, insufficient_funds,
+            insufficient_wallet_funds, withdrawals_off, chain_unavailable, internal_error.
         message:
           type: string
   responses:

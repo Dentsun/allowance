@@ -26,6 +26,9 @@ const (
 	reasonNotConnected        = "not_connected"
 	reasonIssuerConflict      = "issuer_conflict"
 	reasonInsufficientFunds   = "insufficient_funds"
+	reasonInsufficientWallet  = "insufficient_wallet_funds"
+	reasonWithdrawalsOff      = "withdrawals_off"
+	reasonChainUnavailable    = "chain_unavailable"
 	reasonInternalError       = "internal_error"
 )
 
@@ -49,6 +52,9 @@ var messages = map[string]string{ //nolint:gosec // fixed sentences, not credent
 	reasonNotConnected:        "This agent is not connected to an issuer card.",
 	reasonIssuerConflict:      "The issuer refused this request for the agent's state. Repeat the original request or wait for the agent to settle.",
 	reasonInsufficientFunds:   "There is not enough money at the issuer for this move.",
+	reasonInsufficientWallet:  "The wallet balance, less open reservations and pending withdrawals, is below this amount.",
+	reasonWithdrawalsOff:      "Withdrawals are not available on this gateway.",
+	reasonChainUnavailable:    "The chain could not be read. Try again.",
 	reasonInternalError:       "Something went wrong on the server.",
 }
 

@@ -188,6 +188,30 @@ func (e PurchaseStatus) Valid() bool {
 	}
 }
 
+// Defines values for WithdrawalStatus.
+const (
+	Confirmed WithdrawalStatus = "confirmed"
+	Failed    WithdrawalStatus = "failed"
+	Pending   WithdrawalStatus = "pending"
+	Submitted WithdrawalStatus = "submitted"
+)
+
+// Valid indicates whether the value is a known member of the WithdrawalStatus enum.
+func (e WithdrawalStatus) Valid() bool {
+	switch e {
+	case Confirmed:
+		return true
+	case Failed:
+		return true
+	case Pending:
+		return true
+	case Submitted:
+		return true
+	default:
+		return false
+	}
+}
+
 // Agent defines model for Agent.
 type Agent struct {
 	CreatedAt time.Time          `json:"created_at"`
@@ -287,7 +311,7 @@ type Credentials struct {
 type Error struct {
 	Message string `json:"message"`
 
-	// Reason One of invalid_request, unauthorized, invalid_credentials, not_found, method_not_allowed, email_taken, agent_closed, idempotency_conflict, request_too_large, connection_rejected, missing_scope, account_not_single, connection_in_use, issuer_unavailable, no_connection, already_connected, not_connected, issuer_conflict, insufficient_funds, internal_error.
+	// Reason One of invalid_request, unauthorized, invalid_credentials, not_found, method_not_allowed, email_taken, agent_closed, idempotency_conflict, request_too_large, connection_rejected, missing_scope, account_not_single, connection_in_use, issuer_unavailable, no_connection, already_connected, not_connected, issuer_conflict, insufficient_funds, insufficient_wallet_funds, withdrawals_off, chain_unavailable, internal_error.
 	Reason string `json:"reason"`
 }
 
@@ -428,6 +452,34 @@ type Session struct {
 	Token     string    `json:"token"`
 }
 
+// Withdrawal defines model for Withdrawal.
+type Withdrawal struct {
+	AgentId openapi_types.UUID `json:"agent_id"`
+
+	// Amount USDC, a decimal string with at least 2 decimals.
+	Amount    string             `json:"amount"`
+	CreatedAt time.Time          `json:"created_at"`
+	Id        openapi_types.UUID `json:"id"`
+	Status    WithdrawalStatus   `json:"status"`
+	ToAddress string             `json:"to_address"`
+
+	// TxHash The relayer's transaction hash once sent, or empty. A confirmed withdrawal whose send reply was lost has none.
+	TxHash    string    `json:"tx_hash"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// WithdrawalStatus defines model for Withdrawal.Status.
+type WithdrawalStatus string
+
+// WithdrawalCreate defines model for WithdrawalCreate.
+type WithdrawalCreate struct {
+	// Amount USDC, a decimal string with at most 6 decimals, above zero.
+	Amount string `json:"amount"`
+
+	// ToAddress The 0x address that receives the USDC; not the zero address.
+	ToAddress string `json:"to_address"`
+}
+
 // Id defines model for Id.
 type Id = openapi_types.UUID
 
@@ -527,6 +579,12 @@ type ListAgentPurchasesParams struct {
 	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
+// CreateWithdrawalParams defines parameters for CreateWithdrawal.
+type CreateWithdrawalParams struct {
+	// IdempotencyKey 1 to 255 visible ASCII characters (0x21 to 0x7E, no spaces). Sign-up keys share one namespace, so send a random key such as a UUID. The same key with the same request replays the first reply.
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
 // DeleteIssuerConnectionParams defines parameters for DeleteIssuerConnection.
 type DeleteIssuerConnectionParams struct {
 	// IdempotencyKey 1 to 255 visible ASCII characters (0x21 to 0x7E, no spaces). Sign-up keys share one namespace, so send a random key such as a UUID. The same key with the same request replays the first reply.
@@ -571,6 +629,9 @@ type AllocateAgentIssuerJSONRequestBody = IssuerAmount
 
 // ReturnAgentIssuerJSONRequestBody defines body for ReturnAgentIssuer for application/json ContentType.
 type ReturnAgentIssuerJSONRequestBody = IssuerAmount
+
+// CreateWithdrawalJSONRequestBody defines body for CreateWithdrawal for application/json ContentType.
+type CreateWithdrawalJSONRequestBody = WithdrawalCreate
 
 // PutIssuerConnectionJSONRequestBody defines body for PutIssuerConnection for application/json ContentType.
 type PutIssuerConnectionJSONRequestBody = IssuerConnectionPut
@@ -622,6 +683,12 @@ type ServerInterface interface {
 	// ListAgentPurchases List one agent's purchases
 	// (GET /v1/agents/{id}/purchases)
 	ListAgentPurchases(w http.ResponseWriter, r *http.Request, id Id, params ListAgentPurchasesParams)
+	// ListWithdrawals List the agent's withdrawals
+	// (GET /v1/agents/{id}/wallet/withdrawals)
+	ListWithdrawals(w http.ResponseWriter, r *http.Request, id Id)
+	// CreateWithdrawal Withdraw USDC from the agent's wallet
+	// (POST /v1/agents/{id}/wallet/withdrawals)
+	CreateWithdrawal(w http.ResponseWriter, r *http.Request, id Id, params CreateWithdrawalParams)
 	// ListIssuerConnections List the owner's issuer connections
 	// (GET /v1/issuer-connections)
 	ListIssuerConnections(w http.ResponseWriter, r *http.Request)
@@ -723,6 +790,18 @@ func (_ Unimplemented) RotateAgentKey(w http.ResponseWriter, r *http.Request, id
 // ListAgentPurchases List one agent's purchases
 // (GET /v1/agents/{id}/purchases)
 func (_ Unimplemented) ListAgentPurchases(w http.ResponseWriter, r *http.Request, id Id, params ListAgentPurchasesParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ListWithdrawals List the agent's withdrawals
+// (GET /v1/agents/{id}/wallet/withdrawals)
+func (_ Unimplemented) ListWithdrawals(w http.ResponseWriter, r *http.Request, id Id) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// CreateWithdrawal Withdraw USDC from the agent's wallet
+// (POST /v1/agents/{id}/wallet/withdrawals)
+func (_ Unimplemented) CreateWithdrawal(w http.ResponseWriter, r *http.Request, id Id, params CreateWithdrawalParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -1348,6 +1427,86 @@ func (siw *ServerInterfaceWrapper) ListAgentPurchases(w http.ResponseWriter, r *
 	handler.ServeHTTP(w, r)
 }
 
+// ListWithdrawals operation middleware
+func (siw *ServerInterfaceWrapper) ListWithdrawals(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id Id
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListWithdrawals(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CreateWithdrawal operation middleware
+func (siw *ServerInterfaceWrapper) CreateWithdrawal(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id Id
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params CreateWithdrawalParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = IdempotencyKey
+
+	} else {
+		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateWithdrawal(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ListIssuerConnections operation middleware
 func (siw *ServerInterfaceWrapper) ListIssuerConnections(w http.ResponseWriter, r *http.Request) {
 
@@ -1828,6 +1987,12 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/v1/agents/{id}/purchases", wrapper.ListAgentPurchases)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/v1/agents/{id}/wallet/withdrawals", wrapper.ListWithdrawals)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/v1/agents/{id}/wallet/withdrawals", wrapper.CreateWithdrawal)
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/v1/purchases/{id}", wrapper.GetPurchase)

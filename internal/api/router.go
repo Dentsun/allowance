@@ -9,6 +9,7 @@ import (
 	"github.com/Dentsun/allowance/internal/clock"
 	"github.com/Dentsun/allowance/internal/links"
 	"github.com/Dentsun/allowance/internal/owners"
+	"github.com/Dentsun/allowance/internal/purchases"
 	"github.com/Dentsun/allowance/internal/wallet"
 )
 
@@ -33,6 +34,8 @@ type Deps struct {
 	Links *links.Service
 	// MCP serves the agent tools at /mcp with its own agent-key auth, outside the owner API. Nil leaves the path unrouted.
 	MCP http.Handler
+	// Withdrawals runs owner withdrawals from agent wallets. Nil makes a withdrawal answer 503 withdrawals_off.
+	Withdrawals *purchases.Service
 }
 
 // NewRouter returns the gateway's routes: /healthz and /readyz, /mcp when given, and the /v1 API behind its middlewares.
@@ -51,7 +54,7 @@ func NewRouter(d Deps) http.Handler {
 	if d.MCP != nil {
 		r.With(noStore, limitBody).Handle("/mcp", d.MCP)
 	}
-	srv := &server{pool: d.Pool, tokens: d.Tokens, wallets: d.Wallets, clock: d.Clock, issuers: d.Issuers, issuerSecrets: d.IssuerSecrets, links: d.Links}
+	srv := &server{pool: d.Pool, tokens: d.Tokens, wallets: d.Wallets, clock: d.Clock, issuers: d.Issuers, issuerSecrets: d.IssuerSecrets, links: d.Links, withdrawals: d.Withdrawals}
 	// A group, not ChiServerOptions.Middlewares: the generated wrapper binds parameters before those run,
 	// so a missing header would answer 400 where an unauthenticated caller must get 401.
 	r.Group(func(v1 chi.Router) {

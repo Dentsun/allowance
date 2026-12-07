@@ -14,6 +14,7 @@ import (
 	"github.com/Dentsun/allowance/internal/db"
 	"github.com/Dentsun/allowance/internal/links"
 	"github.com/Dentsun/allowance/internal/owners"
+	"github.com/Dentsun/allowance/internal/purchases"
 	"github.com/Dentsun/allowance/internal/wallet"
 )
 
@@ -30,6 +31,7 @@ type server struct {
 	issuers       map[string]IssuerTarget
 	issuerSecrets wallet.Keystore
 	links         *links.Service
+	withdrawals   *purchases.Service
 }
 
 func (s *server) q(r *http.Request) *db.Queries {
