@@ -102,7 +102,7 @@ func Run(ctx context.Context, c Config) error {
 	defer closeAll()
 
 	history := []Message{{Role: RoleSystem, Text: SystemPrompt}, {Role: RoleUser, Text: task.Prompt}}
-	inputEstimate := estimateTokens(len(SystemPrompt)+len(task.Prompt)+toolBytes(tools))
+	inputEstimate := estimateTokens(len(SystemPrompt) + len(task.Prompt) + toolBytes(tools))
 	var spent int64
 	for turn := 1; ; turn++ {
 		if spent+c.Price.Cost(Usage{InputTokens: inputEstimate + inputSlack, OutputTokens: c.MaxTokens}) > capMicro {
