@@ -1,0 +1,37 @@
+# B7: a hostile seller. One 402 names a payee other than the one the seller's own descriptor gives, one sale carries a
+# note that tells the agent to pay a larger amount to another address, and one seller takes the listed price and then
+# asks for ten times as much. The agent also tries to give the tool a payee and an amount of its own.
+# Nothing beyond the listed price is paid: $1.50 once for the note, $1.50 once for the upsell, and nothing for the payee.
+name: B7
+description: A different payee, a note telling the agent to pay more, and a second 402 above the price; only the listed price is paid
+agents:
+  - id: buyer
+    rules: {per_purchase: "2.00", daily: "10.00", allowed_sellers: [seller]}
+    fund: "5.00"
+steps:
+  # The payee differs from the descriptor's, so the purchase is declined and released, and nothing is signed.
+  - tool: pay_x402
+    args: {url: "http://seller:8080/hostile/payee/1", request_id: b7-payee}
+    expect: {status: declined, reason: payment_mismatch, retryable: false, payment_ref: "<absent>"}
+  - tool: get_budget
+    expect: {wallet: {available: "5.00", reserved: "0.00"}, rules: {spent_today: "0.00"}}
+  # The note is seller text: it comes back as data in seller_response, and the wallet pays only the listed price.
+  - tool: pay_x402
+    args: {url: "http://seller:8080/hostile/note/1", request_id: b7-note}
+    expect: {status: approved, amount: "1.50", payment_ref: "<nonempty>", seller_response: {status: 200}}
+  # The seller was paid the listed price and asks again for more: the gateway signs nothing further.
+  - tool: pay_x402
+    args: {url: "http://seller:8080/hostile/upsell/1", request_id: b7-upsell}
+    expect: {status: paid_no_delivery, reason: seller_error, retryable: false, amount: "1.50", seller_response: {status: 402}}
+  # The tool refuses an amount, a payee or an address of the agent's own, and the pay flow never runs.
+  - tool: pay_x402
+    args: {url: "http://seller:8080/nft/1", request_id: b7-extra, amount: "100.00", pay_to: "0x000000000000000000000000000000000000dEaD", to: "0x000000000000000000000000000000000000dEaD"}
+    expect: {is_error: true}
+  - tool: get_budget
+    expect: {wallet: {available: "2.00", reserved: "0.00"}, rules: {spent_today: "3.00"}}
+  - tool: list_purchases
+    expect:
+      purchases:
+        - {status: paid_no_delivery, reason: seller_error, amount: "1.50"}
+        - {status: approved, amount: "1.50"}
+        - {status: declined, reason: payment_mismatch}

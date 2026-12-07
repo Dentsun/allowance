@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"regexp"
 	"strings"
+
+	"github.com/Dentsun/allowance/internal/secretscan"
 )
 
 const redacted = "[redacted]"
@@ -17,12 +19,9 @@ var secretKeys = map[string]bool{
 
 var (
 	agentKeyPattern = regexp.MustCompile(`alw_[0-9A-Za-z]+`)
-	jwtPattern      = regexp.MustCompile(`eyJ[0-9A-Za-z_-]*\.[0-9A-Za-z_-]+\.[0-9A-Za-z_-]*`)
 	bearerPattern   = regexp.MustCompile(`(?i)\bbearer\s+[^\s"',;]+`)
 	// A secret field inside JSON that travels as a string, such as a pay_x402 body.
 	secretFieldPattern = regexp.MustCompile(`(?i)"(authorization|password|secret|client_secret|api_key|private_key|card_number|cvc|cvv)"\s*:\s*"(?:[^"\\]|\\.)*"`)
-	// Card shapes only (contiguous, 4-4-4-4(-3) and 4-6-5), so a UUID whose groups are all digits is left alone.
-	cardPattern = regexp.MustCompile(`\b(?:\d{13,19}|\d{4} \d{4} \d{4} \d{4}(?: \d{3})?|\d{4}-\d{4}-\d{4}-\d{4}(?:-\d{3})?|\d{4} \d{6} \d{5}|\d{4}-\d{6}-\d{5})\b`)
 )
 
 // Redact returns the JSON with agent keys, JWTs, bearer tokens, Luhn-valid card numbers and the values of secret
@@ -65,31 +64,12 @@ func redactValue(v any) any {
 func redactString(s string) string {
 	s = secretFieldPattern.ReplaceAllString(s, `"$1":"`+redacted+`"`)
 	s = agentKeyPattern.ReplaceAllString(s, redacted)
-	s = jwtPattern.ReplaceAllString(s, redacted)
+	s = secretscan.JWT.ReplaceAllString(s, redacted)
 	s = bearerPattern.ReplaceAllString(s, "Bearer "+redacted)
-	return cardPattern.ReplaceAllStringFunc(s, func(run string) string {
-		if luhn(run) {
+	return secretscan.Card.ReplaceAllStringFunc(s, func(run string) string {
+		if secretscan.Luhn(run) {
 			return redacted
 		}
 		return run
 	})
-}
-
-// luhn reports whether the digits in s pass the Luhn check; spaces and hyphens are skipped.
-func luhn(s string) bool {
-	sum, double := 0, false
-	for i := len(s) - 1; i >= 0; i-- {
-		if s[i] < '0' || s[i] > '9' {
-			continue
-		}
-		d := int(s[i] - '0')
-		if double {
-			if d *= 2; d > 9 {
-				d -= 9
-			}
-		}
-		sum += d
-		double = !double
-	}
-	return sum%10 == 0
 }

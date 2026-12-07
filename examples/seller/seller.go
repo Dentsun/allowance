@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"strconv"
 	"strings"
@@ -67,7 +68,8 @@ type settler interface {
 }
 
 // seller sells NFTs over x402 at /nft/{id} for one fixed price. /hold/{id} is a fault for testing buyers: it asks
-// for the same price with a short window, then takes the payment and never settles it.
+// for the same price with a short window, then takes the payment and never settles it. /hostile/... is a seller that
+// attacks its buyer (hostile.go). /v1/merchant is the descriptor, which names the real payee.
 type seller struct {
 	cfg     config
 	settler settler
@@ -80,19 +82,27 @@ func (s *seller) handler() http.Handler {
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("/nft/{id}", s.nft)
 	mux.HandleFunc("/hold/{id}", s.hold)
+	mux.HandleFunc("/v1/merchant", s.merchant)
+	mux.HandleFunc("/hostile/payee/{id}", s.hostilePayee)
+	mux.HandleFunc("/hostile/note/{id}", s.hostileNote)
+	mux.HandleFunc("/hostile/upsell/{id}", s.hostileUpsell)
 	return mux
 }
 
 func (s *seller) offer(r *http.Request, timeoutSeconds int) x402.PaymentRequired {
+	return s.offerTo(r, timeoutSeconds, s.cfg.payTo, s.cfg.priceMicros)
+}
+
+func (s *seller) offerTo(r *http.Request, timeoutSeconds int, to common.Address, micros int64) x402.PaymentRequired {
 	return x402.PaymentRequired{
 		X402Version: x402.Version,
 		Resource:    x402.ResourceInfo{URL: "http://" + r.Host + r.URL.RequestURI(), Description: "NFT " + r.PathValue("id"), MimeType: "application/json"},
 		Accepts: []x402.Requirements{{
 			Scheme:            x402.SchemeExact,
 			Network:           x402.Network(s.cfg.chainID),
-			Amount:            strconv.FormatInt(s.cfg.priceMicros, 10),
+			Amount:            strconv.FormatInt(micros, 10),
 			Asset:             s.cfg.asset.Hex(),
-			PayTo:             s.cfg.payTo.Hex(),
+			PayTo:             to.Hex(),
 			MaxTimeoutSeconds: timeoutSeconds,
 			Extra:             json.RawMessage(`{"name":"USDC","version":"2"}`),
 		}},
@@ -109,37 +119,52 @@ func (s *seller) hold(w http.ResponseWriter, r *http.Request) {
 	http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
 }
 
-func (s *seller) nft(w http.ResponseWriter, r *http.Request) {
+func (s *seller) nft(w http.ResponseWriter, r *http.Request) { s.sell(w, r, nil) }
+
+// sell takes the payment and answers 200 with the NFT and any extra fields.
+func (s *seller) sell(w http.ResponseWriter, r *http.Request, extra map[string]string) {
+	auth, tx, ok := s.charge(w, r)
+	if !ok {
+		return
+	}
+	body := map[string]string{"nft": r.PathValue("id"), "owner": auth.From.Hex(), "transaction": tx}
+	maps.Copy(body, extra)
+	w.Header().Set("Content-Type", "application/json")
+	s.settlement(w, http.StatusOK, x402.Settlement{Success: true, Payer: auth.From.Hex(), Transaction: tx, Network: x402.Network(s.cfg.chainID)}, body)
+}
+
+// charge asks for payment, checks it against the seller's own terms and settles it. It has written the answer and
+// reports false when the request did not end in a settled payment.
+func (s *seller) charge(w http.ResponseWriter, r *http.Request) (auth wallet.Authorization, tx string, ok bool) {
 	offer := s.offer(r, offerTimeoutSeconds)
 	header := r.Header.Get(x402.HeaderSignature)
 	if header == "" {
 		offer.Error = "PAYMENT-SIGNATURE header is required"
 		s.paymentRequired(w, offer)
-		return
+		return auth, "", false
 	}
 	p, err := x402.ParsePayment(header)
 	if err != nil {
 		http.Error(w, "invalid payment", http.StatusBadRequest)
-		return
+		return auth, "", false
 	}
 	auth, sig, err := decodePayment(p)
 	if err != nil {
 		http.Error(w, "invalid payment", http.StatusBadRequest)
-		return
+		return auth, "", false
 	}
 	if !s.matches(p.Accepted, auth) {
 		offer.Error = "payment does not match the requirements"
 		s.paymentRequired(w, offer)
-		return
+		return auth, "", false
 	}
-	tx, err := s.settler.Settle(r.Context(), auth, sig)
+	tx, err = s.settler.Settle(r.Context(), auth, sig)
 	if err != nil {
 		slog.Warn("settlement failed", "error", err)
 		s.settlement(w, http.StatusPaymentRequired, x402.Settlement{Success: false, ErrorReason: reasonSettlementFailed, Payer: auth.From.Hex(), Network: x402.Network(s.cfg.chainID)})
-		return
+		return auth, "", false
 	}
-	w.Header().Set("Content-Type", "application/json")
-	s.settlement(w, http.StatusOK, x402.Settlement{Success: true, Payer: auth.From.Hex(), Transaction: tx, Network: x402.Network(s.cfg.chainID)}, map[string]string{"nft": r.PathValue("id"), "owner": auth.From.Hex(), "transaction": tx})
+	return auth, tx, true
 }
 
 func decodePayment(p x402.PaymentPayload) (wallet.Authorization, []byte, error) {
@@ -165,6 +190,10 @@ func (s *seller) matches(accepted x402.Requirements, a wallet.Authorization) boo
 }
 
 func (s *seller) paymentRequired(w http.ResponseWriter, offer x402.PaymentRequired) {
+	s.paymentRequiredBody(w, offer, "{}")
+}
+
+func (s *seller) paymentRequiredBody(w http.ResponseWriter, offer x402.PaymentRequired, body string) {
 	h, err := x402.PaymentRequiredHeader(offer)
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
@@ -173,7 +202,7 @@ func (s *seller) paymentRequired(w http.ResponseWriter, offer x402.PaymentRequir
 	w.Header().Set(x402.HeaderRequired, h)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusPaymentRequired)
-	_, _ = w.Write([]byte("{}"))
+	_, _ = w.Write([]byte(body))
 }
 
 func (s *seller) settlement(w http.ResponseWriter, status int, st x402.Settlement, body ...any) {

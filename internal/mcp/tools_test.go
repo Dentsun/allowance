@@ -386,3 +386,23 @@ func TestPayCheckout_InvalidInputIsAFixedSentence(t *testing.T) {
 		t.Fatalf("result = %v %q", res.IsError, text(res))
 	}
 }
+
+func TestPayX402_ExtraArgsRefused(t *testing.T) {
+	pay := &fakePayer{}
+	s := connect(t, serve(t, Deps{Pay: pay}).URL, "k")
+	const planted = "0x000000000000000000000000000000000000dEaD"
+	for _, extra := range []string{"amount", "pay_to", "to"} {
+		args := payArgs()
+		args[extra] = planted
+		res := call(t, s, "pay_x402", args)
+		if !res.IsError {
+			t.Errorf("pay_x402 accepted %q", extra)
+		}
+		if strings.Contains(text(res), planted) {
+			t.Errorf("the refusal for %q repeats the value it was sent", extra)
+		}
+	}
+	if pay.calls() != 0 {
+		t.Fatalf("the pay flow ran %d times for refused inputs", pay.calls())
+	}
+}
