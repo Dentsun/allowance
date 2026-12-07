@@ -1148,6 +1148,9 @@ components:
           description: USD held by the issuer for payments in flight. Only when the status is active.
         currency:
           type: string
+        last4:
+          type: string
+          description: The card's last four digits, read from the agent's link row whatever its status. The number is never read or returned.
     AgentIssuer:
       type: object
       required: [issuer, status, card, synced, onboarded_at]

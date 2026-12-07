@@ -58,6 +58,10 @@ func cardBalanceOf(b budget.Balances) CardBalance {
 		status := b.Card.Status
 		out.Status = &status
 	}
+	if b.Card.Last4 != "" {
+		last4 := b.Card.Last4
+		out.Last4 = &last4
+	}
 	if b.Card.Connected {
 		usd := "USD"
 		out.Currency = &usd

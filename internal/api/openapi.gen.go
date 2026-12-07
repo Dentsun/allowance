@@ -459,6 +459,9 @@ type CardBalance struct {
 	// Held USD held by the issuer for payments in flight. Only when the status is active.
 	Held *string `json:"held,omitempty"`
 
+	// Last4 The card's last four digits, read from the agent's link row whatever its status. The number is never read or returned.
+	Last4 *string `json:"last4,omitempty"`
+
 	// Status The card link status (active, closing, closed), or unavailable when the issuer did not answer in time.
 	Status *string `json:"status,omitempty"`
 }

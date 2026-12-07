@@ -181,3 +181,29 @@ func TestAgentsList_UnknownInclude_400(t *testing.T) {
 		t.Errorf("status %d, want 400", status)
 	}
 }
+
+// Each row carries its own agent's digits from its own link row, also when its issuer did not answer, and an agent
+// with no card carries none.
+func TestAgentsList_IncludeBalances_CarriesLast4(t *testing.T) {
+	e := newEnv(t)
+	token, _ := e.connectedOwner("digits@example.com", 100)
+	ids := e.onboardedAgents(token, 2)
+	bare := e.mustCreateAgent(token)
+	e.reader.Timeout = 200 * time.Millisecond
+	e.hangCards(ids[1])
+
+	status, list := e.listAgents(token, "?include=balances")
+	if status != http.StatusOK || len(list) != 3 {
+		t.Fatalf("status %d with %d agents, want 200 with 3", status, len(list))
+	}
+	got := byID(list)
+	for _, id := range ids {
+		want := e.linkRow(id).CardLast4
+		if b := got[id].Balances; want == "" || b == nil || b.Card.Last4 == nil || *b.Card.Last4 != want {
+			t.Errorf("agent %s = %+v, want last four %q from its link row", id, b, want)
+		}
+	}
+	if b := got[bare.Id].Balances; b == nil || b.Card.Last4 != nil {
+		t.Errorf("the agent with no card = %+v, want no last four", b)
+	}
+}

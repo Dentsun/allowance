@@ -40,6 +40,7 @@ type CardBalance struct {
 	Status    string
 	Available int64
 	Held      int64
+	Last4     string // from the agent's link row, whatever the status; empty with no card
 }
 
 // Balances is one agent's two balances, the wallet and the card.
@@ -144,9 +145,9 @@ func (r *Reader) card(ctx context.Context, agentID uuid.UUID) CardBalance {
 		return CardBalance{}
 	case err != nil:
 		slog.WarnContext(ctx, "budget: card balance unavailable", "agent_id", agentID, "status", view.Status, "error", err)
-		return CardBalance{Connected: view.Status == links.StatusActive, Status: CardUnavailable}
+		return CardBalance{Connected: view.Status == links.StatusActive, Status: CardUnavailable, Last4: view.Last4}
 	}
-	return CardBalance{Connected: view.Status == links.StatusActive, Status: view.Status, Available: view.AvailableMicros, Held: view.HeldMicros}
+	return CardBalance{Connected: view.Status == links.StatusActive, Status: view.Status, Available: view.AvailableMicros, Held: view.HeldMicros, Last4: view.Last4}
 }
 
 // readBalance reads one wallet's balance within timeout. A caller that left gets its own context error back: the
