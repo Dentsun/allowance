@@ -1,4 +1,4 @@
-//go:build e2e && hosted
+//go:build e2e && hosted && !shop3
 
 package e2e_test
 
