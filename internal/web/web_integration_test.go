@@ -243,3 +243,33 @@ func TestWeb_FreezeAndCloseFormsSubmittedTwiceChangeTheAgentOnce(t *testing.T) {
 		}
 	}
 }
+
+func TestWeb_TwentyConcurrentFreezeAndCloseSubmitsEachApplyOnce(t *testing.T) {
+	for _, tc := range []struct {
+		action string
+		form   url.Values
+		want   string
+	}{
+		{"freeze", url.Values{"idem": {"burst-freeze"}, "frozen": {"true"}}, "Frozen."},
+		{"close", url.Values{"idem": {"burst-close"}}, "Closed."},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			h, _ := newSite(t, 2)
+			cookie := signUp(t, h, "burst-"+tc.action+"@example.com")
+			id, _ := newAgent(t, h, cookie, "burst-"+tc.action)
+			recs := make([]*httptest.ResponseRecorder, 20)
+			var wg sync.WaitGroup
+			for i := range recs {
+				wg.Add(1)
+				go func() { defer wg.Done(); recs[i] = post(h, "/agents/"+id+"/"+tc.action, tc.form, cookie) }()
+			}
+			wg.Wait()
+			for i, rec := range recs {
+				body := rec.Body.String()
+				if rec.Code != http.StatusOK || !strings.Contains(body, tc.want) || strings.Contains(body, "already submitted") || strings.Contains(body, "went wrong") {
+					t.Fatalf("submit %d = %d, want %q: %s", i, rec.Code, tc.want, body)
+				}
+			}
+		})
+	}
+}

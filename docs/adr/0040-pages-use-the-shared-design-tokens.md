@@ -2,9 +2,9 @@
 status: accepted
 ---
 
-# The pages use the shared design tokens and bundled fonts, with no inline style or script
+# The pages use the shared design tokens and bundled fonts, with no inline style or script (amends 0020)
 
-Decided 2026-12-06, when the Drizzle, Allowance and Shop3 design handoff was ported to the three repositories at Denton's request.
+Chosen by the porting agent on 2026-12-06, under the authority Denton gave when he asked for the Drizzle, Allowance and Shop3 design handoff to be applied to the three repositories. It amends ADR 0020: the page policy gains `font-src 'self'` and the page routes gain `/agents/{id}` and its freeze, key and close forms.
 
 ## Context
 
@@ -22,5 +22,5 @@ Option 3. `tokens.css` and `fonts/` are copied unchanged from the handoff; `styl
 
 ## Consequences
 
-- The fonts are data files, not code dependencies; their licence (OFL 1.1) allows bundling and redistribution with the program. A token change is made in the handoff's `tokens.json` and the compiled file is copied again.
+- The fonts are data files, not code dependencies; their licence (OFL 1.1) allows bundling and redistribution with the program as long as the notice travels with them, so `fonts/OFL-Inter.txt` and `fonts/OFL-JetBrainsMono.txt` sit beside the font files. A token change is made in the handoff's `tokens.json` and the compiled file is copied again.
 - The screens assume figures the API does not return yet: per-agent USDC and card balances, the card's last four digits, today's spend split by rail, today's declined count, and which agents use a connection. The pages leave those out rather than show placeholders; they return when the API carries them.

@@ -38,7 +38,7 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 - 0018 Amounts, payees and the token come from the seller's offer and the owner's record, never the tool input
 - 0019 The agent tools are served by the official MCP Go SDK over stateless Streamable HTTP, one agent key per request
 - 0020 Allowance ships an API, a CLI and plain pages (templ, htmx); the combined dashboard lives in Drizzle and Pour
-- 0040 The pages use the shared design tokens and bundled fonts, with no inline style or script
+- 0040 The pages use the shared design tokens and bundled fonts, with no inline style or script (amends 0020)
 - 0021 REST API skeleton and the generator runtime pin
 - 0022 Migrations run by the gateway at start
 - 0023 Owner sign-in: argon2id and HS256 tokens

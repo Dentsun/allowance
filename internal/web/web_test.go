@@ -548,6 +548,9 @@ func TestAgent_ShowsRulesWalletAndPurchasesEscaped(t *testing.T) {
 			t.Errorf("the page is missing %q", want)
 		}
 	}
+	if !strings.Contains(body, `class="chip"><svg`) {
+		t.Error("the panel headers should carry their icon chips")
+	}
 	if strings.Contains(body, "<i>agent") || strings.Contains(body, agentKey) {
 		t.Error("the name must come out escaped and the key must not be on the page")
 	}
