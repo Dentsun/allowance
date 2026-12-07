@@ -13,20 +13,13 @@ import (
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/Dentsun/allowance/internal/mcpclient"
 )
-
-type bearer struct{ key string }
-
-func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
-	r = r.Clone(r.Context())
-	r.Header.Set("Authorization", "Bearer "+b.key)
-	return http.DefaultTransport.RoundTrip(r)
-}
 
 // connectMCP opens an MCP session on the running gateway with the agent key.
 func connectMCP(key string) (*sdk.ClientSession, error) {
-	transport := &sdk.StreamableClientTransport{Endpoint: baseURL() + "/mcp", HTTPClient: &http.Client{Transport: bearer{key}, Timeout: 30 * time.Second}, DisableStandaloneSSE: true}
-	return sdk.NewClient(&sdk.Implementation{Name: "e2e", Version: "v0"}, nil).Connect(context.Background(), transport, nil)
+	return mcpclient.Connect(context.Background(), baseURL()+"/mcp", key, 30*time.Second)
 }
 
 func TestMCP_AgentKeyListsToolsAndReadsItsBudget(t *testing.T) {
