@@ -8,11 +8,13 @@ import (
 	"github.com/Dentsun/allowance/internal/api"
 )
 
-// formPage is a sign-up or log-in form. Idem is the Idempotency-Key a sign-up submit carries.
+// formPage is a sign-up or log-in form. Idem is the Idempotency-Key a sign-up submit carries. Hosted shows the sign-up
+// page's demo sentence.
 type formPage struct {
-	Idem  string
-	Email string
-	Error string
+	Idem   string
+	Email  string
+	Error  string
+	Hosted bool
 }
 
 // agentsPage is the agents list with the create form.
@@ -42,6 +44,7 @@ type connectionsPage struct {
 	ClientID    string
 	Error       string
 	Notice      string
+	Hosted      bool // shows the Drizzle demo note
 }
 
 // layout is the page frame. active names the nav entry of the page.
@@ -119,6 +122,9 @@ templ message(err, notice string) {
 templ signupPage(p formPage) {
 	@layout("Sign up", false, "signup") {
 		@pageHead("Sign up", "One account holds your agents, their wallets and their rules.")
+		if p.Hosted {
+			<p class="hint">This is a demo: wallets hold testnet USDC and card money is simulated.</p>
+		}
 		<section class="panel narrow">
 			<form class="panel-body" method="post" action="/signup">
 				@message(p.Error, "")
@@ -304,6 +310,9 @@ templ connectionsView(p connectionsPage) {
 		<section class="panel" id="link">
 			@panelHead("Replace or link a key pair", "", iconKey())
 			<div class="panel-body">
+				if p.Hosted {
+					<p class="hint">Connect your own account on the Drizzle demo; its card money is simulated.</p>
+				}
 				<p class="sub">Create an API client with the sub-accounts scope in Drizzle and paste its ID and secret here. Linking again replaces the pair and restores a broken connection. The secret is never shown again.</p>
 				<form class="form-row" method="post" action="/connections">
 					<input type="hidden" name="idem" value={ p.Idem }/>

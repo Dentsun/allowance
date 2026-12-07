@@ -4,7 +4,7 @@ Any MCP client that speaks Streamable HTTP and can send a bearer header can be a
 
 ## What you need
 
-- A running gateway. Locally that is `make up`, and the MCP endpoint is `http://127.0.0.1:8081/mcp` (the port is `ALLOWANCE_HTTP_PORT`).
+- A running gateway. Locally that is `make up`, and the MCP endpoint is `http://127.0.0.1:8081/mcp` (the port is `ALLOWANCE_HTTP_PORT`). On a hosted gateway, the agent page's "Connect an MCP client" section gives the MCP URL to use in its place.
 - An agent and its key. The key (`alw_...`) is shown once, when the owner creates the agent on the Agents page or with `allowancectl agent create`. Rotating it makes the old one stop working at once. Fund the wallet locally with `allowancectl fund <wallet-address> 5.00`.
 - The rules the agent needs: for the sample seller, `--seller seller` (the host name the gateway reaches it by, `http://seller:8080/nft/1`) and a per-purchase cap of at least 1.50.
 

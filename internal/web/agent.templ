@@ -94,6 +94,9 @@ templ agentView(p agentPage) {
 				</section>
 			}
 			@todayPanel(p)
+			if p.MCPURL != "" && p.Agent.Status != api.AgentStatusClosed {
+				@mcpClientPanel(p.MCPURL)
+			}
 			<div class="two-up">
 				@fundingPanel(p)
 				<section class="panel">
@@ -164,6 +167,26 @@ templ agentView(p agentPage) {
 			<script src="/static/activity.js" defer></script>
 		</div>
 	}
+}
+
+// mcpClientPanel tells a visitor of the hosted demo how to point an MCP client at this gateway. It names the key's
+// environment variable and never holds the key (P4): the key is shown once, at creation or rotation.
+templ mcpClientPanel(mcpURL string) {
+	<section class="panel" id="mcp-client">
+		@panelHead("Connect an MCP client", "", iconLink())
+		<div class="panel-body">
+			<div class="stack">
+				<span class="label">MCP server URL</span>
+				<div class="copy-row">
+					<span class="well" id="mcp-url">{ mcpURL }</span>
+					<button class="btn" type="button" data-copy="mcp-url">Copy</button>
+				</div>
+				<span class="label">Header</span>
+				<code class="well">Authorization: Bearer $ALLOWANCE_AGENT_KEY</code>
+				<p class="hint">Put this agent's key in ALLOWANCE_AGENT_KEY in your client's environment. <a href={ templ.SafeURL(clientGuideURL) }>The client guide</a> shows the setup in Claude Code and other MCP clients.</p>
+			</div>
+		</div>
+	</section>
 }
 
 // todayPanel is the one headline of the day, what is left, with the one line it comes from.

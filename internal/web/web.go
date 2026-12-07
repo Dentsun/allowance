@@ -29,16 +29,22 @@ var static embed.FS
 type Deps struct {
 	API    http.Handler
 	Tokens *owners.Tokens
+	// Hosted marks the public demo (ADR 0053): Secure cookies, the demo sentences and the MCP client snippet.
+	Hosted bool
+	// PublicURL is the gateway's public address, without a trailing slash; the snippet's MCP URL is built on it.
+	PublicURL string
 }
 
 type server struct {
-	api    http.Handler
-	tokens *owners.Tokens
+	api       http.Handler
+	tokens    *owners.Tokens
+	hosted    bool
+	publicURL string
 }
 
 // New returns the page routes in front of d.API: what the pages do not serve goes to it unchanged.
 func New(d Deps) http.Handler {
-	s := &server{api: d.API, tokens: d.Tokens}
+	s := &server{api: d.API, tokens: d.Tokens, hosted: d.Hosted, publicURL: d.PublicURL}
 	mux := http.NewServeMux()
 	mux.Handle("/", d.API)
 	// Every page route goes through the browser cross-origin check; it exempts GET and answers 403 to a POST
@@ -122,18 +128,18 @@ func formKey(r *http.Request) string {
 }
 
 func (s *server) setSession(w http.ResponseWriter, r *http.Request, token string) {
-	writeSessionCookie(w, r, token, int(owners.TokenLifetime.Seconds()))
+	s.writeSessionCookie(w, r, token, int(owners.TokenLifetime.Seconds()))
 }
 
 func (s *server) clearSession(w http.ResponseWriter, r *http.Request) {
-	writeSessionCookie(w, r, "", -1)
+	s.writeSessionCookie(w, r, "", -1)
 }
 
-// writeSessionCookie sets the session cookie. Secure follows the request because the local stack is plain http; behind
-// TLS the cookie is Secure.
-func writeSessionCookie(w http.ResponseWriter, r *http.Request, value string, maxAge int) {
-	http.SetCookie(w, &http.Cookie{ //nolint:gosec // G124 wants Secure always, which would keep the cookie off the plain-http local stack
-		Name: cookieName, Value: value, Path: "/", MaxAge: maxAge, HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil,
+// writeSessionCookie sets the session cookie. A hosted gateway always marks it Secure, because a TLS-terminating proxy
+// hides r.TLS; otherwise Secure follows the request, because the local stack is plain http.
+func (s *server) writeSessionCookie(w http.ResponseWriter, r *http.Request, value string, maxAge int) {
+	http.SetCookie(w, &http.Cookie{ //nolint:gosec // G124 wants Secure always, which would keep the cookie off the plain-http local stack; hosted is always Secure
+		Name: cookieName, Value: value, Path: "/", MaxAge: maxAge, HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: s.hosted || r.TLS != nil,
 	})
 }
 
@@ -153,7 +159,7 @@ func (s *server) session(w http.ResponseWriter, r *http.Request) (string, bool) 
 }
 
 func (s *server) signupForm(w http.ResponseWriter, r *http.Request) {
-	render(w, r, signupPage(formPage{Idem: newKey()}))
+	render(w, r, signupPage(formPage{Idem: newKey(), Hosted: s.hosted}))
 }
 
 func (s *server) loginForm(w http.ResponseWriter, r *http.Request) {
@@ -172,7 +178,7 @@ func (s *server) signup(w http.ResponseWriter, r *http.Request) {
 		case status >= 500:
 			msg = serverTrouble
 		}
-		render(w, r, signupPage(formPage{Idem: newKey(), Email: email, Error: msg}))
+		render(w, r, signupPage(formPage{Idem: newKey(), Email: email, Error: msg, Hosted: s.hosted}))
 		return
 	}
 	// The owner exists now, so if the log-in that follows fails the log-in form is the place to retry.
@@ -312,7 +318,7 @@ func (s *server) showConnections(w http.ResponseWriter, r *http.Request, token s
 	if err != nil {
 		p.Error = serverTrouble
 	}
-	p.Connections, p.Idem = list, newKey()
+	p.Connections, p.Idem, p.Hosted = list, newKey(), s.hosted
 	render(w, r, connectionsView(p))
 }
 

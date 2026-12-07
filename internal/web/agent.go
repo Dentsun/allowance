@@ -26,6 +26,9 @@ const maxFormBytes = 64 << 10
 
 const nilCursor = "00000000-0000-0000-0000-000000000000"
 
+// clientGuideURL is the guide to connecting an MCP client, linked from the hosted agent page.
+const clientGuideURL = "https://github.com/Dentsun/allowance/blob/dev/docs/clients.md"
+
 // agentPage is everything the agent detail page shows, plus the outcome of the action that led to it. Rotated is set
 // once, in the reply to the rotate that made the key.
 type agentPage struct {
@@ -44,6 +47,7 @@ type agentPage struct {
 	TaskBrain    string
 	RulesForm    rulesForm
 	RulesTouched bool
+	MCPURL       string // where a visitor's MCP client connects; empty unless the gateway is hosted
 }
 
 // rulesForm is the rules the owner typed, kept when the API refuses them.
@@ -167,6 +171,9 @@ func (s *server) showAgent(w http.ResponseWriter, r *http.Request, token string,
 	}
 	if !p.RulesTouched {
 		p.RulesForm = rulesFormOf(p.Agent)
+	}
+	if s.hosted {
+		p.MCPURL = s.publicURL + "/mcp"
 	}
 	render(w, r, agentView(p))
 }

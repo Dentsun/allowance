@@ -148,7 +148,7 @@ func run() error {
 		MCP: mcp.NewHandler(mcp.Deps{Pool: pool, Pay: pay, Reader: balances, Tasks: taskSvc})})
 	srv := &http.Server{
 		Addr:              net.JoinHostPort(cfg.HTTPHost, strconv.Itoa(cfg.HTTPPort)),
-		Handler:           web.New(web.Deps{API: router, Tokens: tokens}),
+		Handler:           web.New(web.Deps{API: router, Tokens: tokens, Hosted: cfg.Hosted, PublicURL: cfg.PublicURL}),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 

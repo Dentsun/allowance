@@ -526,3 +526,49 @@ func TestAgentPage_CloseNeedsASessionAndSaysAReusedKey(t *testing.T) {
 		}
 	}
 }
+
+// mcpClientSection is the "Connect an MCP client" section of body, or "" when there is none. The page header shows the
+// key's prefix, so the key checks look at this section only.
+func mcpClientSection(body string) string {
+	i := strings.Index(body, `id="mcp-client"`)
+	if i < 0 {
+		return ""
+	}
+	section, _, _ := strings.Cut(body[i:], "</section>")
+	return section
+}
+
+// P4: the hosted snippet tells a visitor how to connect a client, and never holds the agent's key.
+func TestAgentPage_Hosted_SnippetHasNoKey(t *testing.T) {
+	g := newAgentRig(t)
+	g.h = New(Deps{API: g.api, Tokens: g.api.tokens, Hosted: true, PublicURL: "https://demo.example"})
+	base := "/agents/" + agentID
+	section := mcpClientSection(g.do(http.MethodGet, base, nil, g.cookie).Body.String())
+	for _, want := range []string{"https://demo.example/mcp", "ALLOWANCE_AGENT_KEY", clientGuideURL} {
+		if !strings.Contains(section, want) {
+			t.Errorf("the MCP client section lacks %q: %s", want, section)
+		}
+	}
+	for _, leak := range []string{agentKey, "alw_"} {
+		if strings.Contains(section, leak) {
+			t.Errorf("the MCP client section holds %q", leak)
+		}
+	}
+
+	rotated := g.do(http.MethodPost, base+"/rotate", url.Values{"idem": {"k-rotate"}}, g.cookie).Body.String()
+	if n := strings.Count(rotated, agentKey); n != 1 {
+		t.Errorf("the rotate reply shows the key %d times, want once, in the rotated panel", n)
+	}
+	if section := mcpClientSection(rotated); section == "" || strings.Contains(section, agentKey) {
+		t.Errorf("after a rotate the MCP client section is missing or holds the key: %q", section)
+	}
+
+	g.api.agentStatus = "closed"
+	if mcpClientSection(g.do(http.MethodGet, base, nil, g.cookie).Body.String()) != "" {
+		t.Error("a closed agent shows the MCP client section")
+	}
+	plain := newAgentRig(t)
+	if mcpClientSection(plain.do(http.MethodGet, base, nil, plain.cookie).Body.String()) != "" {
+		t.Error("a gateway that is not hosted shows the MCP client section")
+	}
+}
