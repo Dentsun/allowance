@@ -9,10 +9,12 @@ from purchases where id = $1;
 select id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, raw, created_at, updated_at, request_hash
 from purchases where agent_id = $1 and dedupe_key = $2;
 
--- A paying checkout is due only once its token has expired, so rows not yet due never fill the batch.
+-- A paying checkout is due only once its token has expired, so rows not yet due never fill the batch. The reconciler
+-- pages with the last row's (updated_at, id); a zero cursor starts from the beginning.
 -- name: ListDuePurchases :many
 select id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, raw, created_at, updated_at
 from purchases where status in ('reserved', 'paying') and updated_at < sqlc.arg(updated_before)
+  and (updated_at, id) > (sqlc.arg(after_updated_at)::timestamptz, sqlc.arg(after_id)::uuid)
   and (rail = 'x402' or status = 'reserved'
     or (raw->'checkout'->>'token_expires_at')::timestamptz < sqlc.arg(token_expired_before)::timestamptz)
 order by updated_at, id limit 100;
@@ -45,6 +47,11 @@ where id = sqlc.arg(id) and status = 'reserved';
 update purchases set status = sqlc.arg(new_status), reason = sqlc.arg(reason), payment_ref = sqlc.arg(payment_ref),
   order_id = sqlc.arg(order_id), raw = raw || sqlc.arg(raw)::jsonb, updated_at = sqlc.arg(updated_at)
 where id = sqlc.arg(id) and status = sqlc.arg(old_status);
+
+-- Stores the seller's reply on a purchase still paying, before settlement (ADR 0068). 0 rows means another settler
+-- finished it.
+-- name: StorePurchaseReply :execrows
+update purchases set raw = raw || sqlc.arg(raw)::jsonb where id = sqlc.arg(id) and status = 'paying';
 
 -- Moves a paying purchase whose replay stayed unclear to the back of the reconciler's queue.
 -- name: TouchPayingPurchase :exec

@@ -32,3 +32,4 @@ Three gaps remain in how a signed payment is settled:
 - A database fault while settling no longer loses the seller's body or the reason for a refusal.
 - A refused payment still ties up its reservation for about 70 seconds. That is the cost of never releasing money the chain could still spend.
 - One more write per paid purchase, on the row the caller already holds.
+- The reconciler pages through every due purchase by `(updated_at, id)`, 100 a page, until a short page, so stuck rows no longer hide the rest. ADR 0018's "at most 100 per pass" now holds only for withdrawals and faucet grants.

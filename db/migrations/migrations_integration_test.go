@@ -5,9 +5,11 @@ package migrations_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -108,6 +110,23 @@ func TestSchema_Integration_HasEveryTable(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("tables = %v, want %v", got, want)
 		}
+	}
+}
+
+// ADR 0026: the hourly sweep deletes stored replies by created_at, which an index serves.
+func TestMigrations_IdempotencyCreatedAtIndexExists(t *testing.T) {
+	pool := dbtest.New(t)
+	rows, err := pool.Query(context.Background(),
+		`select indexdef from pg_indexes where tablename = 'idempotency' and indexname = 'idempotency_created_at_idx'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(defs) != 1 || !strings.Contains(defs[0], "(created_at)") {
+		t.Fatalf("index definitions = %q, want one on (created_at)", defs)
 	}
 }
 
