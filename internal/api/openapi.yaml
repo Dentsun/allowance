@@ -192,6 +192,11 @@ paths:
       responses:
         '200':
           description: The agent.
+          headers:
+            ETag:
+              description: A strong entity tag over the allowed-seller list only, for If-Match on PATCH. Other rule changes leave it as it is.
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -203,10 +208,19 @@ paths:
     patch:
       operationId: updateAgent
       summary: Change one agent's rules or freeze it
-      description: Rules are merged field by field; allowed_sellers replaces the whole list. The rules version rises when any rule changes.
+      description: >
+        Rules are merged field by field; allowed_sellers replaces the whole list. The rules version rises when any rule
+        changes. With If-Match, the change applies only while the allowed-seller list still has that ETag, checked under
+        the agent's row lock; without it, the change applies as before.
       parameters:
         - $ref: '#/components/parameters/Id'
         - $ref: '#/components/parameters/IdempotencyKey'
+        - name: If-Match
+          in: header
+          required: false
+          description: The ETag from GET /v1/agents/{id}, or a comma-separated list of them, or *.
+          schema:
+            type: string
       requestBody:
         required: true
         content:
@@ -228,6 +242,12 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/ConflictAgentOrKey'
+        '412':
+          description: The allowed-seller list no longer has the If-Match ETag (reason precondition_failed). Nothing was changed; read the agent again and retry.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '413':
           $ref: '#/components/responses/RequestTooLarge'
     delete:
@@ -1419,7 +1439,7 @@ components:
           type: string
           description: >
             One of invalid_request, unauthorized, invalid_credentials, not_found, method_not_allowed,
-            email_taken, agent_closed, idempotency_conflict, request_too_large, connection_rejected, missing_scope,
+            email_taken, agent_closed, idempotency_conflict, precondition_failed, request_too_large, connection_rejected, missing_scope,
             account_not_single, connection_in_use, issuer_unavailable, no_connection, already_connected, not_connected, issuer_conflict, insufficient_funds, task_open, task_not_open, balance_unavailable,
             insufficient_wallet_funds, withdrawals_off, chain_unavailable, internal_error.
         message:

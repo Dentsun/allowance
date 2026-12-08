@@ -607,6 +607,128 @@ func TestAgentSellers_SameOrderEverywhere(t *testing.T) {
 	}
 }
 
+var etagPattern = regexp.MustCompile(`^"[0-9a-f]{64}"$`)
+
+// etag reads the agent at path and returns its ETag.
+func (e *env) etag(token, path string) string {
+	e.t.Helper()
+	rec := e.call(http.MethodGet, path, token, "", "")
+	if rec.Code != http.StatusOK {
+		e.t.Fatalf("read agent: %d %s", rec.Code, rec.Body)
+	}
+	return rec.Header().Get("ETag")
+}
+
+func ifMatch(tag string) http.Header { return http.Header{"If-Match": {tag}} }
+
+func TestGetAgent_ETagChangesWithTheList(t *testing.T) {
+	e := newEnv(t)
+	_, token := e.signUp("a@example.com")
+	path := "/v1/agents/" + e.mustCreateAgent(token).Id.String()
+	first := e.etag(token, path)
+	if !etagPattern.MatchString(first) {
+		t.Fatalf("ETag = %q, want a quoted sha256 hex", first)
+	}
+	patch := func(body string) {
+		t.Helper()
+		if rec := e.call(http.MethodPatch, path, token, uuid.NewString(), body); rec.Code != http.StatusOK {
+			t.Fatalf("patch %s: %d %s", body, rec.Code, rec.Body)
+		}
+	}
+	patch(`{"rules":{"daily":"7"},"frozen":true}`)
+	if got := e.etag(token, path); got != first {
+		t.Errorf("a change outside the seller list moved the ETag: %s to %s", first, got)
+	}
+	patch(`{"rules":{"allowed_sellers":["SELLER.test","api.example.org"]}}`)
+	if got := e.etag(token, path); got != first {
+		t.Errorf("the same sellers in another order and case moved the ETag: %s to %s", first, got)
+	}
+	patch(`{"rules":{"allowed_sellers":["api.example.org","seller.test","new.test"]}}`)
+	added := e.etag(token, path)
+	patch(`{"rules":{"allowed_sellers":[]}}`)
+	emptied := e.etag(token, path)
+	if added == first || emptied == added || emptied == first || !etagPattern.MatchString(emptied) {
+		t.Errorf("ETags %s, %s, %s: each seller list needs its own", first, added, emptied)
+	}
+}
+
+func TestPatchRules_StaleIfMatch_412NoWrite(t *testing.T) {
+	e := newEnv(t)
+	_, token := e.signUp("a@example.com")
+	path := "/v1/agents/" + e.mustCreateAgent(token).Id.String()
+	stale := e.etag(token, path)
+	if rec := e.call(http.MethodPatch, path, token, uuid.NewString(), `{"rules":{"allowed_sellers":["other.test"]}}`); rec.Code != http.StatusOK {
+		t.Fatalf("patch: %d %s", rec.Code, rec.Body)
+	}
+	before := e.call(http.MethodGet, path, token, "", "").Body.String()
+	body := `{"rules":{"daily":"3","allowed_sellers":["other.test","more.test"]},"frozen":true}`
+	rec := e.callWith(context.Background(), http.MethodPatch, path, token, uuid.NewString(), body, ifMatch(stale))
+	var refused api.Error
+	decode(t, rec, &refused)
+	if rec.Code != http.StatusPreconditionFailed || refused.Reason != "precondition_failed" {
+		t.Fatalf("stale If-Match: %d %s, want 412 precondition_failed", rec.Code, rec.Body)
+	}
+	if after := e.call(http.MethodGet, path, token, "", "").Body.String(); after != before {
+		t.Fatalf("a refused patch changed the agent:\n%s\n%s", before, after)
+	}
+	for _, tag := range []string{e.etag(token, path), `"x", ` + e.etag(token, path), "*"} {
+		key := uuid.NewString()
+		if rec := e.callWith(context.Background(), http.MethodPatch, path, token, key, `{"rules":{"daily":"4"}}`, ifMatch(tag)); rec.Code != http.StatusOK {
+			t.Errorf("If-Match %s: %d %s, want 200", tag, rec.Code, rec.Body)
+		}
+	}
+}
+
+func TestPatchRules_Duplicate_SameReply(t *testing.T) {
+	e := newEnv(t)
+	_, token := e.signUp("a@example.com")
+	path := "/v1/agents/" + e.mustCreateAgent(token).Id.String()
+	tag := e.etag(token, path)
+	body := `{"rules":{"allowed_sellers":["api.example.org","seller.test","new.test"]}}`
+	first := e.callWith(context.Background(), http.MethodPatch, path, token, "d1", body, ifMatch(tag))
+	// The ETag is stale by now: the repeat still gets the stored reply, not a 412.
+	second := e.callWith(context.Background(), http.MethodPatch, path, token, "d1", body, ifMatch(tag))
+	if first.Code != http.StatusOK || second.Code != http.StatusOK || first.Body.String() != second.Body.String() {
+		t.Fatalf("replies %d %s and %d %s, want the same 200 twice", first.Code, first.Body, second.Code, second.Body)
+	}
+	var got api.Agent
+	decode(t, e.call(http.MethodGet, path, token, "", ""), &got)
+	if got.Rules.Version != 2 || !slices.Contains(got.Rules.AllowedSellers, "new.test") {
+		t.Errorf("agent %+v, want version 2 with new.test: applied once", got.Rules)
+	}
+}
+
+func TestPatchRules_Concurrent_OneWins(t *testing.T) {
+	e := newLimitedEnv(t)
+	_, token := e.signUp("a@example.com")
+	path := "/v1/agents/" + e.mustCreateAgent(token).Id.String()
+	tag := e.etag(token, path)
+	replies := burst(t, 10, func(i int, ctx context.Context) *httptest.ResponseRecorder {
+		body := fmt.Sprintf(`{"rules":{"allowed_sellers":["api.example.org","seller.test","s%d.test"]}}`, i)
+		return e.callWith(ctx, http.MethodPatch, path, token, uuid.NewString(), body, ifMatch(tag))
+	})
+	var winner api.Agent
+	wins := 0
+	for i, rec := range replies {
+		switch rec.Code {
+		case http.StatusOK:
+			wins++
+			decode(t, rec, &winner)
+		case http.StatusPreconditionFailed:
+		default:
+			t.Errorf("reply %d: %d %s", i, rec.Code, rec.Body)
+		}
+	}
+	if wins != 1 {
+		t.Fatalf("%d patches won on one ETag, want exactly 1", wins)
+	}
+	var got api.Agent
+	decode(t, e.call(http.MethodGet, path, token, "", ""), &got)
+	if got.Rules.Version != 2 || !slices.Equal(got.Rules.AllowedSellers, winner.Rules.AllowedSellers) {
+		t.Errorf("stored %+v, want the winner's list %v at version 2", got.Rules, winner.Rules.AllowedSellers)
+	}
+}
+
 func TestKeyBearingReplies_AreNotCacheable(t *testing.T) {
 	e := newEnv(t)
 	_, token := e.signUp("a@example.com")
