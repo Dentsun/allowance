@@ -251,7 +251,7 @@ A task groups an agent's tool calls under one goal and one set of limits (ADRs 0
 - **The gate.** One SDK middleware sits in front of every tool call, so a call the SDK refuses also counts. Each call but `start_task` is one step, taken by one conditional update, so twenty calls at the limit cannot pass it. A spent task ends `limit_reached`. After `stopped`, `failed` or `limit_reached`, only `start_task` can run again, and only for a task the owner queued, so the model cannot undo a stop.
 - **Limits.** Steps count tool calls. Time runs from the first call, and a sweep ends overdue tasks. Cost comes only from the runner's reports.
 - **The activity log.** One row per tool call and one per change to a task. Every row passes one redaction function, which replaces keys, JWTs, bearer tokens, Luhn-valid card numbers and the values of fields such as `client_secret` with `[redacted]`. A trigger refuses `UPDATE`, `DELETE` and `TRUNCATE` on the table, also for its owner (ADR 0041).
-- **The live stream.** `GET /v1/agents/{id}/activity/stream` is server-sent events, read by polling once a second, and it resumes with `Last-Event-ID`.
+- **The live stream.** `GET /v1/agents/{id}/activity/stream` is server-sent events, read by polling once a second, and it resumes with `Last-Event-ID`. Each poll re-reads the two seconds before the newest row it sent and skips rows already sent, so a row that commits after a newer one still arrives, once (ADR 0069).
 
 The runner routes take the agent key as the bearer token and sit outside `/v1`, as `/mcp` does:
 

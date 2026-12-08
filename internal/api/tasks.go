@@ -1,6 +1,8 @@
 package api
 
 import (
+	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,6 +28,8 @@ const (
 	defaultActivityLimit = 50
 	maxActivityLimit     = 200
 	streamBatch          = 100
+	// streamWindowMillis covers a row whose short transaction commits after a newer row was sent (ADR 0069).
+	streamWindowMillis = 2000
 	// A stream ends after this long and EventSource reconnects with Last-Event-ID, so no stream outlives its owner
 	// token by more than this.
 	streamLifetime = 5 * time.Minute
@@ -197,11 +201,40 @@ func (s *server) ListActivity(w http.ResponseWriter, r *http.Request, id Id, par
 	writeJSON(w, http.StatusOK, out)
 }
 
+// uuidv7Millis returns the Unix millisecond timestamp held in a uuidv7's first 48 bits.
+func uuidv7Millis(id uuid.UUID) uint64 {
+	var b [8]byte
+	copy(b[2:], id[:6])
+	return binary.BigEndian.Uint64(b[:])
+}
+
+// windowStart returns the smallest uuidv7 of the millisecond streamWindowMillis before id's.
+func windowStart(id uuid.UUID) uuid.UUID {
+	var b [8]byte
+	if ms := uuidv7Millis(id); ms > streamWindowMillis {
+		binary.BigEndian.PutUint64(b[:], ms-streamWindowMillis)
+	}
+	var out uuid.UUID
+	copy(out[:6], b[2:])
+	return out
+}
+
+// laterID returns whichever of a and b sorts last, as Postgres orders uuids.
+func laterID(a, b uuid.UUID) uuid.UUID {
+	if bytes.Compare(a[:], b[:]) > 0 {
+		return a
+	}
+	return b
+}
+
 // StreamActivity sends the agent's new activity rows as server-sent events, polling by ID cursor (ADR 0041). Each poll
-// borrows a pool connection only for its query. The stream ends when the client leaves, the gateway shuts down or
+// borrows a pool connection only for its queries. The stream ends when the client leaves, the gateway shuts down or
 // streamLifetime passes.
-// shortcut: uuidv7 order is not commit order, so a row whose transaction commits after a newer row was sent is skipped;
-// rows are written in short transactions, so the window is milliseconds. Re-read a trailing window if a row goes missing.
+//
+// uuidv7 order is not commit order: a row can commit after a newer one was sent. So each poll re-reads from
+// streamWindowMillis before the newest sent row and skips the IDs it already sent (ADR 0069). Rows at or before the
+// client's starting point are never sent. Only a row newer than every row sent carries an event id, so Last-Event-ID
+// always resumes after the newest row sent.
 func (s *server) StreamActivity(w http.ResponseWriter, r *http.Request, id Id, params StreamActivityParams) {
 	ctx := r.Context()
 	owner, _ := ownerFrom(ctx)
@@ -232,27 +265,54 @@ func (s *server) StreamActivity(w http.ResponseWriter, r *http.Request, id Id, p
 	defer lifetime.Stop()
 	poll := time.NewTicker(s.activityPoll)
 	defer poll.Stop()
+	floor, newest := cursor, cursor
+	sent := map[uuid.UUID]struct{}{}
 	for {
-		rows, err := q.ListActivityAfter(ctx, db.ListActivityAfterParams{AgentID: id, OwnerID: owner, Limit: streamBatch, After: cursor})
-		if err != nil {
-			if ctx.Err() == nil {
-				slog.ErrorContext(ctx, "stream activity", "error", err)
-			}
-			return
-		}
-		for _, a := range rows {
-			data, err := json.Marshal(activityBody(a))
+		wrote := false
+		// Pages on only while a page is all rows already sent, so a window holding more than streamBatch of them still
+		// moves on and each poll sends at most streamBatch rows.
+		for after := laterID(windowStart(newest), floor); !wrote; {
+			rows, err := q.ListActivityAfter(ctx, db.ListActivityAfterParams{AgentID: id, OwnerID: owner, Limit: streamBatch, After: after})
 			if err != nil {
-				slog.ErrorContext(ctx, "stream activity", "error", err)
+				if ctx.Err() == nil {
+					slog.ErrorContext(ctx, "stream activity", "error", err)
+				}
 				return
 			}
-			if _, err := fmt.Fprintf(w, "id: %s\nevent: activity\ndata: %s\n\n", a.ID, data); err != nil {
-				return
+			for _, a := range rows {
+				after = a.ID
+				if _, dup := sent[a.ID]; dup {
+					continue
+				}
+				data, err := json.Marshal(activityBody(a))
+				if err != nil {
+					slog.ErrorContext(ctx, "stream activity", "error", err)
+					return
+				}
+				// A late row carries no event id, so the client's Last-Event-ID stays the newest row sent.
+				eventID := ""
+				if bytes.Compare(a.ID[:], newest[:]) > 0 {
+					eventID = "id: " + a.ID.String() + "\n"
+					newest = a.ID
+				}
+				if _, err := fmt.Fprintf(w, "%sevent: activity\ndata: %s\n\n", eventID, data); err != nil {
+					return
+				}
+				sent[a.ID] = struct{}{}
+				wrote = true
 			}
-			cursor = a.ID
+			if len(rows) < streamBatch {
+				break
+			}
 		}
-		if len(rows) > 0 && rc.Flush() != nil {
+		if wrote && rc.Flush() != nil {
 			return
+		}
+		start := windowStart(newest)
+		for sentID := range sent {
+			if bytes.Compare(sentID[:], start[:]) <= 0 {
+				delete(sent, sentID)
+			}
 		}
 		select {
 		case <-ctx.Done():
