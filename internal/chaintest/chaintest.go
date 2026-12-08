@@ -103,6 +103,8 @@ func start() {
 type Chain struct {
 	RPC    *rpc.Client
 	Client *ethclient.Client
+	// URL is the node's RPC endpoint, for code under test that dials the chain itself.
+	URL string
 }
 
 // New starts the shared Anvil on first use and returns a handle with its own connection.
@@ -117,7 +119,7 @@ func New(t *testing.T) *Chain {
 		t.Fatal(err)
 	}
 	t.Cleanup(r.Close)
-	c := &Chain{RPC: r, Client: ethclient.NewClient(r)}
+	c := &Chain{RPC: r, Client: ethclient.NewClient(r), URL: rpcURL}
 	if code, err := c.Client.CodeAt(context.Background(), Token, nil); err != nil || len(code) == 0 {
 		t.Fatalf("no MockUSDC at %s after deploying: %v", Token, err)
 	}
