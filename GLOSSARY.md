@@ -79,3 +79,43 @@ _Avoid_: Top-up, bonus
 **Trusted proxy**:
 A reverse proxy the operator names in configuration, whose `X-Forwarded-For` header the gateway believes. For any other peer the header is ignored and the connecting address counts.
 _Avoid_: Load balancer, ingress
+
+**Owner**:
+The person who signs up to the gateway, creates agents, sets their rules and moves money to their cards. Each owner sees only their own agents, purchases and connections.
+_Avoid_: User, customer, account holder
+
+**Agent**:
+An MCP client the owner has registered. It holds an `alw_` key, one USDC wallet and, if connected, one card. It can spend only through the gateway.
+_Avoid_: Bot, assistant, worker
+
+**Wallet**:
+The USDC address the gateway holds the key for on an agent's behalf. It pays x402 sellers and needs no gas.
+_Avoid_: Account, balance
+
+**Seller**:
+A merchant that sells over x402: it answers `402 Payment Required` with a price and a payee, and takes a signed payment on the second request.
+_Avoid_: Merchant (for x402 only), vendor
+
+**Seller descriptor**:
+What a seller says about itself at `GET /v1/merchant`: its category, its payee and whether it delivers to a buyer-chosen address. The gateway reads it before the first call to a host and keeps it for an hour.
+_Avoid_: Manifest, profile
+
+**Purchase**:
+One payment attempt for one request ID, from an agent to a seller or a shop. It ends approved, declined, expired, paid without delivery or refunded. A declined purchase is kept with the rule that declined it.
+_Avoid_: Order, transaction
+
+**Reservation**:
+The amount a purchase holds against an agent's limits while it is in flight. It is committed when the purchase is approved and released when it is declined, expires or is refunded.
+_Avoid_: Hold (a card hold is the issuer's, not the gateway's)
+
+**Payment provider**:
+The party that turns a card into a one-time token for a checkout session, named in the operator's configuration. A card goes only to a provider on that list.
+_Avoid_: Acquirer (the gateway does not call the acquirer directly)
+
+**Idempotency key**:
+A label a client sends with a mutating request. The same key with the same body returns the first reply and has one effect; the same key with a different body is refused.
+_Avoid_: Request ID (the MCP payment tools call their key a `request_id`)
+
+**Reconciler**:
+The background loop, every 30 seconds, that finishes or expires purchases, withdrawals and faucet grants left half-done. It never resends a payment.
+_Avoid_: Cron, janitor

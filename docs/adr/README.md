@@ -1,6 +1,8 @@
 # Architecture decisions
 
-Read this index first, then open only the ADRs your task depends on. Every ADR here is accepted. Numbers are local to this repo: drizzle-and-pour and shop3 have their own ADRs with the same numbers and different meanings, so cite as "allowance ADR 0010" outside this repo. Numbers reserved in `docs/plan.md` but not yet written are not listed here.
+Read this index first, then open only the ADRs your work depends on. Every ADR here is accepted. Numbers are local to this repo: drizzle-and-pour and shop3 have their own ADRs with the same numbers and different meanings, so cite as "allowance ADR 0010" outside this repo. The decision log and the architecture are in [`DECISIONS_AND_ARCHITECTURE.md`](../../DECISIONS_AND_ARCHITECTURE.md).
+
+Some ADRs name working files that are not in this repository: the design spec, `docs/plan.md`, `docs/deps.md`, `docs/environment.md`, `docs/decisions-pending.md` and `CLAUDE.md`. They are local files (ADRs 0002 and 0003), and each ADR stands without them.
 
 ## Repo and project rules
 
@@ -8,7 +10,8 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 - 0002 The design spec stays private
 - 0003 Git hooks and agent setup stay local
 - 0004 Public repository, governance files first
-- 0005 Acceptance scenario and safety property IDs are public
+- 0005 Acceptance scenario and safety property IDs are public (amended by 0065)
+- 0065 Acceptance scenario IDs are local to the repository
 - 0006 CI runs only on release pull requests
 - 0027 Search before writing a helper, and mark generated code
 - 0039 Agent loop speed: Docker once per stream, no minor-only fix cycles, opt-in task briefs (drizzle ADR 0068)
@@ -27,7 +30,7 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 - 0032 The gateway reads a seller's descriptor before the first call, and plain-http sellers work only in a local environment
 - 0034 Issuer connections: the issuer URL comes from configuration, and the route is scoped by name
 
-## Card payments and the issuer
+## Payments, keys and the API
 - 0011 A by-hand Base Sepolia smoke test
 - 0012 Go libraries and tools, pinned
 - 0013 MockUSDC, forge-std and the deploy step
@@ -45,7 +48,7 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 - 0025 Scenarios are YAML files run by a scripted MCP client that provisions its own agents and injects faults
 - 0026 Stored idempotency replies are kept 24 hours, then swept
 
-## Sprint 2 decisions
+## Card checkout and the issuer
 
 - 0028 The issuer interface reads the main balance and agent status, and syncs only four rules
 - 0029 A retryable card decline does not hold the checkout session
@@ -55,13 +58,13 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 - 0037 The Drizzle adapter, a Drizzle-shaped fake server for the gateway check, and three issuer-suite adjustments
 - 0038 make smoke runs Drizzle and Pour as its own Compose project, joined by one network (amends 0031)
 
-## Sprint 3 decisions
+## Tasks, the log, refunds and withdrawals
 
 - 0040 Tasks without MCP sessions: one open task per agent, opened by the owner or by `start_task`
 - 0041 The activity log: insert-only by a trigger, redacted before insert, live by a polled event stream
 - 0042 The LLM runner: a `Model` interface, Anthropic as the first provider, a fake for tests, a $0.50 cap per task
 - 0043 Trace context on every outbound client, export off by default, and B14 built before Drizzle's settlement
-- 0044 The sprint-3 combined smoke runs two local chains (amends 0031 and 0038)
+- 0044 The combined smoke runs two local chains (amends 0031 and 0038)
 - 0045 Withdrawals: owner-only, under the wallet lock, signed by the agent wallet and sent by a relayer
 - 0046 Refunds: the reconciler reads the shop's order hourly and releases the reservation once
 - 0047 The Drizzle adapter follows Drizzle's sub-account contract (drizzle ADR 0077)
@@ -71,7 +74,7 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 - 0051 The agent page: a balances route, a cookie-carried live stream and a form-size cap on its own routes
 - 0052 The design system: shared tokens and bundled fonts, a new stylesheet, server-rendered fragments for the interactions (amends 0020 and 0051)
 
-## Sprint 4 decisions
+## Hosted mode, the faucet and the page tests
 
 - 0053 Hosted mode: one flag that fails closed, the model runner off, visitors bring their own MCP client
 - 0054 Playwright UI tests in `e2e/ui`, run against the running stack
@@ -80,7 +83,7 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 - 0057 Card last four from the agent's own issuer link
 - 0058 Batched balances on the agents list, and today's split from reservations
 
-## Sprint 5 decisions
+## The hosted deploy and the demo
 
 - 0059 Hosted deploy shape: one Kustomize base, own Postgres, one gateway replica, no Secret object in the base
 - 0060 Nightly demo reset: sweep the wallets to the pool, then drop and rebuild the schema; confirmed by database name, refused while the gateway answers
