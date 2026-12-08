@@ -528,7 +528,7 @@ type IssuerConnectionPut struct {
 type Owner struct {
 	CreatedAt time.Time `json:"created_at"`
 
-	// DeliveryAddress Empty, or 0x plus 40 hex digits. Empty means NFTs go to the agent's own wallet.
+	// DeliveryAddress Empty, or 0x plus 40 hex digits in EIP-55 form. Empty means NFTs go to the agent's own wallet.
 	DeliveryAddress string             `json:"delivery_address"`
 	Email           string             `json:"email"`
 	Id              openapi_types.UUID `json:"id"`
@@ -536,6 +536,7 @@ type Owner struct {
 
 // OwnerUpdate defines model for OwnerUpdate.
 type OwnerUpdate struct {
+	// DeliveryAddress Empty, or 0x plus 40 hex digits. All lowercase or all uppercase is accepted and stored checksummed (EIP-55); mixed case must already match the checksum, or the request is a 400.
 	DeliveryAddress string `json:"delivery_address"`
 }
 

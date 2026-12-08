@@ -200,7 +200,7 @@ The REST contract is [`internal/api/openapi.yaml`](internal/api/openapi.yaml); `
 | --- | --- |
 | `POST /v1/owners` | Sign up with an email and a password. Public, and limited per client address (`429 too_many_signups`) |
 | `POST /v1/sessions` | Log in and get a token that works for 15 minutes. Public, and limited per client address and per email (`429 too_many_logins`) |
-| `GET /v1/owners/me`, `PATCH /v1/owners/me` | Read the signed-in owner; set or clear the delivery address |
+| `GET /v1/owners/me`, `PATCH /v1/owners/me` | Read the signed-in owner; set or clear the delivery address (a mixed-case address must carry a valid EIP-55 checksum; lowercase is accepted and stored checksummed) |
 | `POST /v1/agents` | Create an agent with a name, rules (`per_purchase`, `daily`, `any_seller`, `blocked_categories`, `allowed_sellers`) and an optional expiry. The reply holds its wallet address and its `alw_` key, shown once |
 | `GET /v1/agents`, `GET /v1/agents/{id}` | Read agents with their rules and status (the key prefix, never the key). `?include=balances` adds each agent's balances, read in batches under one 5-second bound (ADR 0058). `GET /v1/agents/{id}` sends an `ETag` over the allowed-seller list (ADR 0071) |
 | `PATCH /v1/agents/{id}` | Merge rule changes, replace the allowed sellers, freeze or unfreeze. An optional `If-Match` with that `ETag` applies the change only while the seller list is unchanged; otherwise `412 precondition_failed` and nothing is written (ADR 0071) |

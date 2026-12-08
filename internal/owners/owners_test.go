@@ -209,6 +209,49 @@ func TestValidatePassword(t *testing.T) {
 	}
 }
 
+// eip55Vector is a mixed-case test vector from the EIP-55 text.
+const eip55Vector = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"
+
+func TestValidateAddress_BadChecksumRefused(t *testing.T) {
+	for name, in := range map[string]string{
+		"one letter flipped":      "0x5aaeb6053F3E94C9b9A09f33669435E7Ef1BeAed",
+		"mixed case, no checksum": "0x" + strings.Repeat("aB", 20),
+		"last letter flipped":     "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAeD",
+	} {
+		if got, err := owners.NormalizeDeliveryAddress(in); err == nil || got != "" {
+			t.Errorf("%s: got %q, %v; want a refusal", name, got, err)
+		}
+	}
+}
+
+func TestValidateAddress_LowercaseAcceptedAndChecksummed(t *testing.T) {
+	for name, in := range map[string]string{
+		"lowercase": strings.ToLower(eip55Vector),
+		"uppercase": "0x" + strings.ToUpper(eip55Vector[2:]),
+	} {
+		if got, err := owners.NormalizeDeliveryAddress(in); err != nil || got != eip55Vector {
+			t.Errorf("%s: got %q, %v; want %q", name, got, err, eip55Vector)
+		}
+	}
+	digitsOnly := "0x" + strings.Repeat("1", 40)
+	if got, err := owners.NormalizeDeliveryAddress(digitsOnly); err != nil || got != digitsOnly {
+		t.Errorf("digits only: got %q, %v", got, err)
+	}
+}
+
+func TestValidateAddress_ValidChecksumAccepted(t *testing.T) {
+	for _, in := range []string{
+		eip55Vector,
+		"0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359",
+		"0xdbF03B407c01E7cD3CBea99509d93f8DDDC8C6FB",
+		"0xD1220A0cf47c7B9Be7A2E6BA89F429762e7b9aDb",
+	} {
+		if got, err := owners.NormalizeDeliveryAddress(in); err != nil || got != in {
+			t.Errorf("%s: got %q, %v", in, got, err)
+		}
+	}
+}
+
 func TestNormalizeDeliveryAddress(t *testing.T) {
 	hex40 := strings.Repeat("aB", 20)
 	cases := []struct {
@@ -216,7 +259,6 @@ func TestNormalizeDeliveryAddress(t *testing.T) {
 		ok             bool
 	}{
 		{"empty", "", "", true},
-		{"mixed case", "0x" + hex40, "0x" + strings.ToLower(hex40), true},
 		{"no prefix", hex40, "", false},
 		{"39 digits", "0x" + hex40[:39], "", false},
 		{"41 digits", "0x" + hex40 + "a", "", false},
