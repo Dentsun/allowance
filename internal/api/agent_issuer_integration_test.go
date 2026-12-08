@@ -5,6 +5,8 @@ package api_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -14,11 +16,13 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/Dentsun/allowance/internal/api"
 	"github.com/Dentsun/allowance/internal/db"
 	"github.com/Dentsun/allowance/internal/issuer"
 	"github.com/Dentsun/allowance/internal/issuer/fake"
+	"github.com/Dentsun/allowance/internal/links"
 	"github.com/Dentsun/allowance/internal/wallet"
 )
 
@@ -239,8 +243,12 @@ func TestOnboard_LostReply_RecoversWithReplaceCard(t *testing.T) {
 	if rec.Code != http.StatusBadGateway || reasonOf(t, rec) != "issuer_unavailable" {
 		t.Fatalf("the lost reply: %d %s", rec.Code, rec.Body)
 	}
-	if n := e.linkRows(); n != 0 {
-		t.Fatalf("%d link rows after a failed request, want none", n)
+	// ADR 0070: the failed request leaves its intent, which no reader takes for a link.
+	if n := e.pendingLinks(); n != 1 || e.linkRows() != 1 {
+		t.Fatalf("%d pending of %d link rows after a failed request, want the one intent", n, e.linkRows())
+	}
+	if _, err := db.New(e.pool).GetAgentIssuerLink(context.Background(), a.Id); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("the intent read as a link: %v", err)
 	}
 	if bal := e.mainBalance(conn); bal != 90*usd {
 		t.Fatalf("main balance %d, want the issuer to have moved 10 USD already", bal)
@@ -272,6 +280,321 @@ func TestOnboard_LostReply_RecoversWithReplaceCard(t *testing.T) {
 	link := e.linkRow(a.Id)
 	if number, _ := e.links.OpenCard(link); number != fake.CardOverLimit || link.IssuerAgentID != issuerID || e.linkRows() != 1 {
 		t.Errorf("stored number %q, issuer agent %q", number, link.IssuerAgentID)
+	}
+}
+
+// ADR 0070: the issuer made the agent and the gateway lost the reply (or died). A pending link row records the intent,
+// so the gateway knows the issuer may hold an agent and an allocation of the owner's money.
+func TestOnboard_CrashAfterIssuerCreate_RecoveryFinishesOnce(t *testing.T) {
+	e := newEnv(t)
+	token, conn := e.connectedOwner("a@example.com", 100)
+	a := e.mustCreateAgent(token)
+	e.spy.loseOnboardReply = true
+
+	if rec := e.connect(token, a.Id, "k1", "10.00"); rec.Code != http.StatusBadGateway {
+		t.Fatalf("the lost reply: %d %s", rec.Code, rec.Body)
+	}
+	if n := e.count("select count(*) from agent_issuer_links where status = 'pending' and opening_micros = $1", 10*usd); n != 1 {
+		t.Fatalf("%d pending link rows after the lost reply, want the intent", n)
+	}
+
+	e.recoverLinks() // the request may still be finishing it
+	if n := e.spy.n("Onboard"); n != 1 {
+		t.Fatalf("%d Onboard calls before the intent is 30 s old, want only the request's", n)
+	}
+	e.clk.Advance(31 * time.Second)
+	e.recoverLinks()
+	link := e.linkRow(a.Id)
+	if link.Status != "active" || link.OnboardedAt == nil || link.CardLast4 == "" || link.RulesSyncedVersion != 1 {
+		t.Fatalf("link after recovery %+v, want active with a card and the rules synced", link)
+	}
+	if number, err := e.links.OpenCard(link); err != nil || number == "" {
+		t.Errorf("stored card: %v", err)
+	}
+	if n, r := e.spy.n("Onboard"), e.spy.n("ReplaceCard"); n != 2 || r != 1 {
+		t.Errorf("%d Onboard and %d ReplaceCard calls, want 2 and 1", n, r)
+	}
+	if id := e.issuer.AgentID(conn, a.Id.String()); id == "" || id != link.IssuerAgentID {
+		t.Errorf("issuer agent %q, link holds %q: want the one agent", id, link.IssuerAgentID)
+	}
+	if bal := e.mainBalance(conn); bal != 90*usd {
+		t.Errorf("main balance %d, want 90 USD: the allocation moved once", bal)
+	}
+	calls := e.spy.total()
+	e.recoverLinks()
+	if e.spy.total() != calls {
+		t.Errorf("a second recovery pass called the issuer")
+	}
+}
+
+func (e *env) recoverLinks() {
+	e.t.Helper()
+	if err := e.links.RecoverOnce(context.Background()); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func (e *env) pendingLinks() int {
+	return e.count("select count(*) from agent_issuer_links where status = 'pending'")
+}
+
+// total is how many issuer calls the spy saw.
+func (s *spyIssuer) total() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, c := range s.calls {
+		n += c
+	}
+	return n
+}
+
+// ADR 0070: a pending link is not a link. Nothing answers with it, moves money through it or sends it to the issuer,
+// but it keeps the connection in use, and a repeat of the connect finishes it.
+func TestOnboard_PendingLinkNotReadAsLinked(t *testing.T) {
+	e := newEnv(t)
+	token, conn := e.connectedOwner("a@example.com", 100)
+	a := e.mustCreateAgent(token)
+	e.issuer.SetUnavailable(true)
+	if rec := e.connect(token, a.Id, "k1", "10.00"); rec.Code != http.StatusBadGateway {
+		t.Fatalf("connect with the issuer down: %d %s", rec.Code, rec.Body)
+	}
+	e.issuer.SetUnavailable(false)
+	if n := e.pendingLinks(); n != 1 {
+		t.Fatalf("%d pending links, want 1", n)
+	}
+
+	calls := e.spy.total()
+	if rec := e.call(http.MethodDelete, issuerPath(a.Id, ""), token, uuid.NewString(), ""); rec.Code != http.StatusConflict || reasonOf(t, rec) != "not_connected" {
+		t.Errorf("disconnect: %d %s", rec.Code, rec.Body)
+	}
+	for _, p := range []string{"/allocations", "/returns", "/card"} {
+		if rec := e.call(http.MethodPost, issuerPath(a.Id, p), token, uuid.NewString(), `{"amount":"1.00"}`); rec.Code != http.StatusConflict || reasonOf(t, rec) != "not_connected" {
+			t.Errorf("%s: %d %s", p, rec.Code, rec.Body)
+		}
+	}
+	if code, b := e.balances(token, a.Id); code != http.StatusOK || b.Card.Connected || b.Card.Status != nil || b.Card.Available != nil {
+		t.Errorf("balances %d %+v, want the card not connected", code, b.Card)
+	}
+	if _, err := e.links.CardBalance(context.Background(), a.Id); !errors.Is(err, links.ErrNotLinked) {
+		t.Errorf("CardBalance: %v, want ErrNotLinked", err)
+	}
+	e.loop()
+	if n := e.spy.total(); n != calls {
+		t.Errorf("%d issuer calls for a pending link, want none", n-calls)
+	}
+	if rec := e.call(http.MethodDelete, drizzlePath, token, uuid.NewString(), ""); rec.Code != http.StatusConflict || reasonOf(t, rec) != "connection_in_use" {
+		t.Errorf("removing the connection: %d %s", rec.Code, rec.Body)
+	}
+	if n := e.pendingLinks(); n != 1 {
+		t.Fatalf("%d pending links after the reads, want 1", n)
+	}
+
+	rec := e.connect(token, a.Id, "k2", "10.00")
+	if rec.Code != http.StatusCreated || decodeLink(t, rec).Status != api.AgentIssuerStatus("active") {
+		t.Fatalf("the repeat with a new key: %d %s", rec.Code, rec.Body)
+	}
+	if e.pendingLinks() != 0 || e.mainBalance(conn) != 90*usd {
+		t.Errorf("%d pending links, main balance %d; want the link finished and 10 USD moved", e.pendingLinks(), e.mainBalance(conn))
+	}
+
+	b := e.mustCreateAgent(token)
+	e.issuer.SetUnavailable(true)
+	if rec := e.connect(token, b.Id, "k3", "1.00"); rec.Code != http.StatusBadGateway {
+		t.Fatalf("connect b with the issuer down: %d %s", rec.Code, rec.Body)
+	}
+	e.issuer.SetUnavailable(false)
+	before := e.spy.n("Onboard")
+	if rec := e.connect(token, b.Id, "k4", "2.00"); rec.Code != http.StatusConflict || reasonOf(t, rec) != "issuer_conflict" {
+		t.Errorf("a repeat with another amount: %d %s", rec.Code, rec.Body)
+	}
+	if n := e.spy.n("Onboard"); n != before {
+		t.Errorf("%d Onboard calls for a repeat with another amount, want none", n-before)
+	}
+}
+
+// B10, ADR 0070: after a lost reply, the same request twice: the first finishes the intent, the second replays it.
+func TestOnboard_Duplicate_OneIssuerAgent(t *testing.T) {
+	e := newEnv(t)
+	token, conn := e.connectedOwner("a@example.com", 100)
+	a := e.mustCreateAgent(token)
+	e.spy.loseOnboardReply = true
+	if rec := e.connect(token, a.Id, "k1", "10.00"); rec.Code != http.StatusBadGateway {
+		t.Fatalf("the lost reply: %d %s", rec.Code, rec.Body)
+	}
+	first := e.connect(token, a.Id, "k1", "10.00")
+	second := e.connect(token, a.Id, "k1", "10.00")
+	if first.Code != http.StatusCreated || second.Code != first.Code || second.Body.String() != first.Body.String() {
+		t.Fatalf("first %d %s, second %d %s", first.Code, first.Body, second.Code, second.Body)
+	}
+	if id := e.issuer.AgentID(conn, a.Id.String()); id == "" || id != e.issuerID(a.Id) {
+		t.Errorf("issuer agent %q, link holds %q: want the one agent", id, e.issuerID(a.Id))
+	}
+	if n := e.spy.n("Onboard"); n != 2 || e.linkRows() != 1 || e.mainBalance(conn) != 90*usd {
+		t.Errorf("%d Onboard calls, %d links, balance %d; want 2, 1 and 90 USD", n, e.linkRows(), e.mainBalance(conn))
+	}
+}
+
+// B10, ADR 0070: connects with different keys race the recovery job for one stranded intent. One of them finishes it,
+// the rest see the link, and nothing hangs on the two-connection pool.
+func TestOnboard_Concurrent_OneLink(t *testing.T) {
+	e := newLimitedEnv(t)
+	token, conn := e.connectedOwner("a@example.com", 100)
+	a := e.mustCreateAgent(token)
+	e.spy.loseOnboardReply = true
+	if rec := e.connect(token, a.Id, "k0", "10.00"); rec.Code != http.StatusBadGateway {
+		t.Fatalf("the lost reply: %d %s", rec.Code, rec.Body)
+	}
+	e.clk.Advance(31 * time.Second)
+
+	var recoverErr error
+	replies := burst(t, 21, func(i int, ctx context.Context) *httptest.ResponseRecorder {
+		if i == 0 {
+			recoverErr = e.links.RecoverOnce(ctx)
+			return nil
+		}
+		return e.callCtx(ctx, http.MethodPost, issuerPath(a.Id, ""), token, uuid.NewString(), `{"opening_allocation":"10.00"}`)
+	})
+	if recoverErr != nil {
+		t.Fatal(recoverErr)
+	}
+	created := 0
+	for i, rec := range replies[1:] {
+		switch {
+		case rec.Code == http.StatusCreated:
+			created++
+		case rec.Code == http.StatusConflict && reasonOf(t, rec) == "already_connected":
+		default:
+			t.Errorf("reply %d: %d %s", i, rec.Code, rec.Body)
+		}
+	}
+	if created > 1 {
+		t.Errorf("%d connects answered 201, want at most one", created)
+	}
+	if n := e.count("select count(*) from agent_issuer_links where status = 'active'"); n != 1 || e.linkRows() != 1 {
+		t.Errorf("%d active links of %d, want one", n, e.linkRows())
+	}
+	if bal, r := e.mainBalance(conn), e.spy.n("ReplaceCard"); bal != 90*usd || r != 1 {
+		t.Errorf("main balance %d, %d ReplaceCard calls; want 90 USD and 1", bal, r)
+	}
+}
+
+// ADR 0070: with the issuer down, recovery tries ten times, then stops with one error line that names the agent and
+// nothing secret. The owner's repeat still finishes the link.
+func TestRecovery_GivesUpAfterTenAttemptsAndLogsByID(t *testing.T) {
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(old) })
+
+	e := newEnv(t)
+	token, conn := e.connectedOwner("a@example.com", 100)
+	a := e.mustCreateAgent(token)
+	e.issuer.SetUnavailable(true)
+	if rec := e.connect(token, a.Id, "k1", "10.00"); rec.Code != http.StatusBadGateway {
+		t.Fatalf("connect with the issuer down: %d %s", rec.Code, rec.Body)
+	}
+	e.clk.Advance(31 * time.Second)
+	for range 12 {
+		e.recoverLinks()
+	}
+	if n := e.spy.n("Onboard"); n != 11 {
+		t.Errorf("%d Onboard calls, want the request's and 10 recovery attempts", n)
+	}
+	if n := e.count("select onboard_attempts from agent_issuer_links where agent_id = $1 and status = 'pending'", a.Id); n != 10 {
+		t.Errorf("%d attempts recorded, want 10 and the link still pending", n)
+	}
+	var gaveUp []map[string]any
+	for line := range strings.Lines(logs.String()) {
+		var rec map[string]any
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("log line %q: %v", line, err)
+		}
+		if rec["level"] == "ERROR" && strings.Contains(rec["msg"].(string), "gave up finishing a link intent") {
+			gaveUp = append(gaveUp, rec)
+		}
+	}
+	if len(gaveUp) != 1 || gaveUp[0]["agent"] != a.Id.String() {
+		t.Fatalf("give-up lines %v, want one naming the agent", gaveUp)
+	}
+	for k := range gaveUp[0] {
+		if k != "time" && k != "level" && k != "msg" && k != "agent" && k != "error" {
+			t.Errorf("the give-up line carries %q", k)
+		}
+	}
+	if strings.Contains(logs.String(), conn.Secret) {
+		t.Error("a log line holds the client secret")
+	}
+
+	e.issuer.SetUnavailable(false)
+	if rec := e.connect(token, a.Id, "k2", "10.00"); rec.Code != http.StatusCreated {
+		t.Fatalf("the owner's repeat: %d %s", rec.Code, rec.Body)
+	}
+	if e.pendingLinks() != 0 || e.mainBalance(conn) != 90*usd {
+		t.Errorf("%d pending links, main balance %d", e.pendingLinks(), e.mainBalance(conn))
+	}
+}
+
+// ADR 0070: an agent closed while its link was pending. Recovery finishes the link, so the gateway learns the issuer
+// agent, and starts closing it; the loop then returns the opening allocation to the owner.
+func TestRecovery_ClosedAgentIsFinishedThenOffboarded(t *testing.T) {
+	e := newEnv(t)
+	token, conn := e.connectedOwner("a@example.com", 100)
+	a := e.mustCreateAgent(token)
+	e.spy.loseOnboardReply = true
+	if rec := e.connect(token, a.Id, "k1", "10.00"); rec.Code != http.StatusBadGateway {
+		t.Fatalf("the lost reply: %d %s", rec.Code, rec.Body)
+	}
+	if rec := e.call(http.MethodDelete, "/v1/agents/"+a.Id.String(), token, "kc", ""); rec.Code != http.StatusOK {
+		t.Fatalf("close: %d %s", rec.Code, rec.Body)
+	}
+	e.clk.Advance(31 * time.Second)
+	e.recoverLinks()
+	if s := e.linkRow(a.Id).Status; s != "closing" {
+		t.Fatalf("link %q after recovery, want closing", s)
+	}
+	for range 3 { // the first pass asks the issuer to close the agent, a later one sees it closed
+		e.loop()
+	}
+	if s, bal := e.linkRow(a.Id).Status, e.mainBalance(conn); s != "closed" || bal != 100*usd {
+		t.Errorf("link %q, main balance %d; want closed and the money back", s, bal)
+	}
+}
+
+// ADR 0070: recovery leaves an agent alone while a request holds it.
+func TestRecovery_SkipsAnAgentARequestHolds(t *testing.T) {
+	e := newEnv(t)
+	token, _ := e.connectedOwner("a@example.com", 100)
+	a := e.mustCreateAgent(token)
+	e.spy.loseOnboardReply = true
+	if rec := e.connect(token, a.Id, "k1", "10.00"); rec.Code != http.StatusBadGateway {
+		t.Fatalf("the lost reply: %d %s", rec.Code, rec.Body)
+	}
+	e.clk.Advance(31 * time.Second)
+
+	ctx := context.Background()
+	tx, err := e.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, "select id from agents where id = $1 for update", a.Id); err != nil {
+		t.Fatal(err)
+	}
+	calls := e.spy.total()
+	e.recoverLinks()
+	if n := e.spy.total(); n != calls {
+		t.Errorf("%d issuer calls for an agent a request holds", n-calls)
+	}
+	if n := e.count("select onboard_attempts from agent_issuer_links where agent_id = $1", a.Id); n != 0 {
+		t.Errorf("%d attempts counted, want none", n)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	e.recoverLinks()
+	if s := e.linkRow(a.Id).Status; s != "active" {
+		t.Errorf("link %q once the request let go, want active", s)
 	}
 }
 
@@ -328,8 +651,9 @@ func TestOnboard_Refusals(t *testing.T) {
 
 	e.issuer.Revoke(conn)
 	check("revoked pair", e.connect(token, a.Id, "k1", "1.00"), http.StatusUnprocessableEntity, "connection_rejected")
-	if n := e.linkRows(); n != 0 {
-		t.Fatalf("%d link rows after refusals", n)
+	// ADR 0070: the refusals before the issuer call write nothing; the revoked pair leaves a's intent.
+	if n := e.pendingLinks(); n != 1 || e.linkRows() != 1 {
+		t.Fatalf("%d pending of %d link rows after refusals, want a's intent only", n, e.linkRows())
 	}
 
 	token2, _ := e.connectedOwner("b@example.com", 100)
@@ -337,10 +661,14 @@ func TestOnboard_Refusals(t *testing.T) {
 	e.issuer.SetUnavailable(true)
 	check("issuer down", e.connect(token2, b.Id, "k2", "1.00"), http.StatusBadGateway, "issuer_unavailable")
 	e.issuer.SetUnavailable(false)
-	if n := e.linkRows(); n != 0 {
-		t.Fatalf("%d link rows after an outage, want none", n)
+	// ADR 0070: the outage leaves b's intent too, and the next connect finishes it.
+	if n := e.pendingLinks(); n != 2 || e.linkRows() != 2 {
+		t.Fatalf("%d pending of %d link rows after an outage, want a's and b's intents", n, e.linkRows())
 	}
 	check("first", e.connect(token2, b.Id, "k3", "1.00"), http.StatusCreated, "")
+	if n := e.pendingLinks(); n != 1 {
+		t.Fatalf("%d pending links after b's connect, want a's only", n)
+	}
 	check("again with another key", e.connect(token2, b.Id, "k4", "1.00"), http.StatusConflict, "already_connected")
 	if rec := e.call(http.MethodDelete, "/v1/agents/"+b.Id.String(), token2, "kc", ""); rec.Code != http.StatusOK {
 		t.Fatalf("close: %d", rec.Code)

@@ -138,7 +138,19 @@ func run() error {
 		verifiers[issuer.Drizzle] = client
 		cardIssuers[issuer.Drizzle] = client
 	}
-	agentLinks := links.New(pool, clock.System{}, cardIssuers, issuerSecrets, issuerCards)
+	// A link intent commits on a pool of its own while its request holds a connection of the main pool, so a burst of
+	// connects cannot starve it (ADR 0070).
+	intentsCfg, err := pgxpool.ParseConfig(cfg.DatabaseURL)
+	if err != nil {
+		return fmt.Errorf("parse the database URL: %w", err)
+	}
+	intentsCfg.MaxConns = 2
+	intents, err := pgxpool.NewWithConfig(context.Background(), intentsCfg)
+	if err != nil {
+		return fmt.Errorf("open the link intents pool: %w", err)
+	}
+	defer intents.Close()
+	agentLinks := links.New(pool, intents, clock.System{}, cardIssuers, issuerSecrets, issuerCards)
 	// Never log the key or its address: the mode is enough to tell which relayer runs.
 	relayer := wallet.NewRelayer(eth, cfg.ChainID, cfg.TokenAddress, cfg.RelayerKey)
 	if relayer == nil {
@@ -197,6 +209,7 @@ func run() error {
 		connections.NewChecker(pool, issuerSecrets, verifiers, clock.System{}, cfg.IssuerCheckInterval).Run(jobsCtx)
 	})
 	jobs.Go(func() { agentLinks.Run(jobsCtx, linkSyncInterval) })
+	jobs.Go(func() { agentLinks.RunRecovery(jobsCtx, time.Minute) })
 	defer func() {
 		stopJobs()
 		jobs.Wait()

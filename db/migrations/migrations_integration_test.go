@@ -130,6 +130,51 @@ func TestMigrations_IdempotencyCreatedAtIndexExists(t *testing.T) {
 	}
 }
 
+// ADR 0070: a link may be a pending intent, a link written without a status is active, and the intent keeps what the
+// recovery job needs.
+func TestMigrations_LinkStatusAllowsPending(t *testing.T) {
+	ctx := context.Background()
+	pool := dbtest.New(t)
+	var def string
+	if err := pool.QueryRow(ctx, `select pg_get_constraintdef(oid) from pg_constraint
+		where conrelid = 'agent_issuer_links'::regclass and conname = 'agent_issuer_links_status_check'`).Scan(&def); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(def, "'pending'") || !strings.Contains(def, "'active'") || !strings.Contains(def, "'closed'") {
+		t.Errorf("status check %q, want pending beside the old statuses", def)
+	}
+
+	var ownerID, agentID, connID string
+	if err := pool.QueryRow(ctx, `insert into owners (email, password_hash) values ('a@b.co', 'x') returning id`).Scan(&ownerID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `insert into agents (owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref)
+		values ($1, 'bot', '\x01', 'alw_', '0x01', 'ref') returning id`, ownerID).Scan(&agentID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `insert into issuer_connections (owner_id, issuer, base_url, client_id, secret_enc, issuer_account_id)
+		values ($1, 'drizzle', 'http://issuer.test', 'c', '\x01', 'acct') returning id`, ownerID).Scan(&connID); err != nil {
+		t.Fatal(err)
+	}
+	var status string
+	var opening int64
+	var attempts int
+	var requested *string
+	if err := pool.QueryRow(ctx, `insert into agent_issuer_links (agent_id, connection_id) values ($1, $2)
+		returning status, opening_micros, requested_at::text, onboard_attempts`, agentID, connID).Scan(&status, &opening, &requested, &attempts); err != nil {
+		t.Fatal(err)
+	}
+	if status != "active" || opening != 0 || requested != nil || attempts != 0 {
+		t.Errorf("a link without a status: %q, opening %d, requested %v, attempts %d; want active, 0, null, 0", status, opening, requested, attempts)
+	}
+	if _, err := pool.Exec(ctx, `update agent_issuer_links set status = 'pending' where agent_id = $1`, agentID); err != nil {
+		t.Errorf("a pending link: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `update agent_issuer_links set status = 'lost' where agent_id = $1`, agentID); sqlState(err) != "23514" {
+		t.Errorf("an unknown status: %v, want a check violation", err)
+	}
+}
+
 func sqlState(err error) string {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {

@@ -45,6 +45,9 @@ type AgentIssuerLink struct {
 	OnboardedAt        *time.Time
 	Status             string
 	IssuerFrozen       bool
+	OpeningMicros      int64
+	RequestedAt        *time.Time
+	OnboardAttempts    int32
 }
 
 type AllowedSeller struct {

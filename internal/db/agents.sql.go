@@ -389,6 +389,29 @@ func (q *Queries) LockAgentForOwner(ctx context.Context, arg LockAgentForOwnerPa
 	return i, err
 }
 
+const lockAgentForRecovery = `-- name: LockAgentForRecovery :one
+select id, owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, status, expires_at, created_at from agents where id = $1 for update skip locked
+`
+
+// No row means a request or another pass holds the agent: it is left to them.
+func (q *Queries) LockAgentForRecovery(ctx context.Context, id uuid.UUID) (Agent, error) {
+	row := q.db.QueryRow(ctx, lockAgentForRecovery, id)
+	var i Agent
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.Name,
+		&i.KeyHash,
+		&i.KeyPrefix,
+		&i.WalletAddress,
+		&i.WalletKeyRef,
+		&i.Status,
+		&i.ExpiresAt,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const setAgentKey = `-- name: SetAgentKey :one
 update agents set key_hash = $2, key_prefix = $3 where id = $1 returning id, owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, status, expires_at, created_at
 `
