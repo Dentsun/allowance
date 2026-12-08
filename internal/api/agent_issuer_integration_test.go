@@ -275,6 +275,22 @@ func TestOnboard_LostReply_RecoversWithReplaceCard(t *testing.T) {
 	}
 }
 
+// ADR 0070: the issuer made the agent and the gateway lost the reply (or died). A pending link row records the intent,
+// so the gateway knows the issuer may hold an agent and an allocation of the owner's money.
+func TestOnboard_CrashAfterIssuerCreate_RecoveryFinishesOnce(t *testing.T) {
+	e := newEnv(t)
+	token, _ := e.connectedOwner("a@example.com", 100)
+	a := e.mustCreateAgent(token)
+	e.spy.loseOnboardReply = true
+
+	if rec := e.connect(token, a.Id, "k1", "10.00"); rec.Code != http.StatusBadGateway {
+		t.Fatalf("the lost reply: %d %s", rec.Code, rec.Body)
+	}
+	if n := e.count("select count(*) from agent_issuer_links where status = 'pending'"); n != 1 {
+		t.Fatalf("%d pending link rows after the lost reply, want the intent", n)
+	}
+}
+
 // B10: an opening allocation the main balance cannot cover leaves the agent connected with nothing on the card.
 func TestOnboard_AllocationRefused_ConnectedWithZero(t *testing.T) {
 	e := newEnv(t)
