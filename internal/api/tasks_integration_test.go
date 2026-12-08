@@ -5,6 +5,7 @@ package api_test
 import (
 	"bufio"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -378,4 +379,75 @@ func TestActivityStream_StreamsEachCall(t *testing.T) {
 			t.Fatalf("resumed with %s, want %s", ev.id, want.id)
 		}
 	}
+}
+
+// openOwnStream starts a stream on a new agent with no rows yet, so every row recorded after it opens is new.
+func openOwnStream(t *testing.T, e *env) (uuid.UUID, <-chan sseEvent) {
+	t.Helper()
+	ownerID, token := e.signUp("a@example.com")
+	agent := e.insertAgent(ownerID)
+	srv := httptest.NewServer(e.h)
+	t.Cleanup(srv.Close)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	events := openStream(t, ctx, srv.URL+"/v1/agents/"+agent.String()+"/activity/stream", token, "")
+	time.Sleep(100 * time.Millisecond) // let the stream take its starting point before any row exists
+	return agent, events
+}
+
+// expectQuiet fails if the stream sends anything more within a few polls.
+func expectQuiet(t *testing.T, events <-chan sseEvent) {
+	t.Helper()
+	select {
+	case ev := <-events:
+		t.Fatalf("an extra event %s (%q)", ev.id, ev.data.Tool)
+	case <-time.After(300 * time.Millisecond):
+	}
+}
+
+// earlierID returns a uuidv7 whose timestamp is ms milliseconds before id's, as a row created before id would have.
+func earlierID(id uuid.UUID, ms uint64) uuid.UUID {
+	at := binary.BigEndian.Uint64(append([]byte{0, 0}, id[:6]...)) - ms
+	var stamp [8]byte
+	binary.BigEndian.PutUint64(stamp[:], at)
+	out := id
+	copy(out[:6], stamp[2:])
+	return out
+}
+
+func TestStreamActivity_LateCommitIsDelivered(t *testing.T) {
+	e := newEnv(t)
+	agent, events := openOwnStream(t, e)
+	e.record(agent, "newer")
+	newer := next(t, events)
+	if newer.data.Tool != "newer" {
+		t.Fatalf("first event %q", newer.data.Tool)
+	}
+	// A row created 500 ms before the newer one whose transaction commits only now.
+	late := earlierID(newer.data.Id, 500)
+	if _, err := e.pool.Exec(context.Background(), `insert into activity (id, agent_id, kind, tool) values ($1, $2, $3, 'late')`, late, agent, tasks.KindToolCall); err != nil {
+		t.Fatal(err)
+	}
+	if ev := next(t, events); ev.data.Tool != "late" || ev.id != late.String() {
+		t.Fatalf("event %q (id %s), want the late row %s", ev.data.Tool, ev.id, late)
+	}
+	expectQuiet(t, events)
+}
+
+func TestStreamActivity_NoRepeatsAcrossTheWindow(t *testing.T) {
+	e := newEnv(t)
+	agent, events := openOwnStream(t, e)
+	const rows = 1000 // ten times the stream's batch, all inside one window
+	if _, err := e.pool.Exec(context.Background(), `insert into activity (agent_id, kind, tool) select $1, $2, 'bulk_' || n from generate_series(1, $3::int) n`, agent, tasks.KindToolCall, rows); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for range rows {
+		ev := next(t, events)
+		if seen[ev.id] {
+			t.Fatalf("%s (%q) arrived twice", ev.id, ev.data.Tool)
+		}
+		seen[ev.id] = true
+	}
+	expectQuiet(t, events)
 }
