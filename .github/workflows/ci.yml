@@ -1,9 +1,10 @@
 name: CI
 
-# Release pull requests (dev into main) only; every task runs the same checks locally first (ADR 0006).
+# The fast jobs (lint, test) run on pull requests into dev and main. The Docker jobs (integration, e2e) run only on
+# pull requests into main and on a manual dispatch; every task runs the full checks locally first (ADR 0066).
 on:
   pull_request:
-    branches: [main]
+    branches: [dev, main]
     types: [opened, synchronize, reopened]
   workflow_dispatch:
 
@@ -37,6 +38,7 @@ jobs:
           RACE: "1"
 
   integration:
+    if: github.base_ref == 'main' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -47,6 +49,7 @@ jobs:
       - run: make test-int
 
   e2e:
+    if: github.base_ref == 'main' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
