@@ -68,7 +68,7 @@ Ports and the other settings can be overridden through [`env.example`](env.examp
 
 ## Checks
 
-Run these locally before a pull request. CI runs only on pull requests into `main` (ADR 0006).
+Run these locally before a pull request. CI runs the fast job on pull requests into `dev` and `main` and the Docker jobs on `main` or by hand (ADR 0066).
 
 - `make lint` and `make test`: the unit tests, with no Docker.
 - `make test-contracts`: the Solidity tests for the mock token, in a Docker image.
