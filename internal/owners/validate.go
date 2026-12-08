@@ -5,6 +5,8 @@ import (
 	"net/mail"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/ethereum/go-ethereum/common"
 )
 
 var errInvalid = errors.New("owners: invalid input")
@@ -37,30 +39,22 @@ func ValidatePassword(p string) error {
 }
 
 // NormalizeDeliveryAddress accepts "" (the NFT goes to the agent's own wallet) or 0x plus 40 hex digits that
-// are not the zero address, and returns it lowercase.
+// are not the zero address, and returns it in EIP-55 form. All-lowercase and all-uppercase input carries no
+// checksum and is accepted; mixed case must already match the checksum, so a mistyped letter is refused.
 func NormalizeDeliveryAddress(s string) (string, error) {
 	if s == "" {
 		return "", nil
 	}
-	digits, ok := strings.CutPrefix(s, "0x")
-	if !ok || len(digits) != 40 {
+	if !strings.HasPrefix(s, "0x") || !common.IsHexAddress(s) {
 		return "", errInvalid
 	}
-	zero := true
-	for i := 0; i < len(digits); i++ {
-		c := digits[i]
-		switch {
-		case c >= '0' && c <= '9':
-			zero = zero && c == '0'
-		case c >= 'a' && c <= 'f', c >= 'A' && c <= 'F':
-			zero = false
-		default:
-			return "", errInvalid
-		}
-	}
-	if zero {
+	addr := common.HexToAddress(s)
+	if addr == (common.Address{}) {
 		return "", errInvalid
 	}
-	// shortcut: the EIP-55 checksum is not checked, add it when go-ethereum arrives with the agent wallet task
-	return "0x" + strings.ToLower(digits), nil
+	digits, checksummed := s[2:], addr.Hex()
+	if digits != strings.ToLower(digits) && digits != strings.ToUpper(digits) && checksummed[2:] != digits {
+		return "", errInvalid
+	}
+	return checksummed, nil
 }
