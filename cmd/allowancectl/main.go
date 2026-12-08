@@ -8,8 +8,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -114,13 +116,11 @@ func agentCommand(ctx context.Context, c *ownerclient.Client, verb string, args 
 		if err != nil {
 			return err
 		}
-		a, err := c.GetAgent(ctx, id)
-		if err != nil {
-			return err
+		a, err := allowSeller(ctx, c, id, args[1])
+		if ownerclient.IsStatus(err, http.StatusPreconditionFailed) {
+			a, err = allowSeller(ctx, c, id, args[1]) // another edit landed between the read and the write
 		}
-		// shortcut: read-modify-write of the whole list, a concurrent rules edit is lost; upgrade when RulesPatch takes an expected version
-		sellers := append(append([]string{}, a.Rules.AllowedSellers...), args[1])
-		if a, err = c.PatchAgent(ctx, id, api.AgentUpdate{Rules: &api.RulesPatch{AllowedSellers: &sellers}}); err != nil {
+		if err != nil {
 			return err
 		}
 		_, _ = fmt.Fprintf(out, "%s may pay: %s\n", a.Id, strings.Join(a.Rules.AllowedSellers, ", "))
@@ -147,6 +147,17 @@ func agentCommand(ctx context.Context, c *ownerclient.Client, verb string, args 
 		return w.Flush()
 	}
 	return errors.New(usage)
+}
+
+// allowSeller reads the agent's allowed-seller list and writes it back with host added, on the condition that the list
+// has not changed in between (ADR 0071).
+func allowSeller(ctx context.Context, c *ownerclient.Client, id uuid.UUID, host string) (api.Agent, error) {
+	a, etag, err := c.GetAgent(ctx, id)
+	if err != nil {
+		return api.Agent{}, err
+	}
+	sellers := append(slices.Clone(a.Rules.AllowedSellers), host)
+	return c.PatchAgentIfMatch(ctx, id, etag, api.AgentUpdate{Rules: &api.RulesPatch{AllowedSellers: &sellers}})
 }
 
 // withdraw sends one withdrawal; --key may come anywhere among the arguments. Without it a fresh key is made and

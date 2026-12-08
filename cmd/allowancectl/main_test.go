@@ -6,7 +6,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -104,6 +107,73 @@ func TestAgentCommands_FreezeUnfreezeAndAllowSeller(t *testing.T) {
 	sellers, _ := rules["allowed_sellers"].([]any)
 	if len(sellers) != 2 || sellers[0] != "a.example" || sellers[1] != "Seller.Example" {
 		t.Fatalf("allowed_sellers = %v, want the old list plus the new host (the gateway normalises the case)", sellers)
+	}
+}
+
+// TestAllowSeller_ConcurrentEditKeepsBoth holds both runs' first reads until each has read the same list, so both
+// writes start from one ETag: the gateway refuses the second, which re-reads and adds its seller to the first's.
+func TestAllowSeller_ConcurrentEditKeepsBoth(t *testing.T) {
+	var (
+		mu         sync.Mutex
+		sellers    = []string{"a.example"}
+		patches    int
+		reads      atomic.Int32
+		firstReads sync.WaitGroup
+	)
+	firstReads.Add(2)
+	etag := func() string { return `"` + strings.Join(sellers, ",") + `"` }
+	agent := func() []byte {
+		list, _ := json.Marshal(sellers)
+		return []byte(`{"id":"` + agentID + `","name":"buyer","status":"active","wallet_address":"0xabc","key_prefix":"alw_AAAA","rules":{"per_purchase":"1.50","daily":"10.00","allowed_sellers":` + string(list) + `,"version":1}}`)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/sessions", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"token":"t","expires_at":"2030-01-01T00:00:00Z"}`))
+	})
+	mux.HandleFunc("GET /v1/agents/{id}", func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		w.Header().Set("ETag", etag())
+		body := agent()
+		mu.Unlock()
+		if reads.Add(1) <= 2 {
+			firstReads.Done()
+			firstReads.Wait()
+		}
+		_, _ = w.Write(body)
+	})
+	mux.HandleFunc("PATCH /v1/agents/{id}", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Rules struct {
+				AllowedSellers []string `json:"allowed_sellers"`
+			} `json:"rules"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		mu.Lock()
+		defer mu.Unlock()
+		patches++
+		if m := r.Header.Get("If-Match"); m != "" && m != etag() {
+			w.WriteHeader(http.StatusPreconditionFailed)
+			_, _ = w.Write([]byte(`{"reason":"precondition_failed"}`))
+			return
+		}
+		sellers = in.Rules.AllowedSellers
+		_, _ = w.Write(agent())
+	})
+	g := &gateway{Server: httptest.NewServer(mux)}
+	t.Cleanup(g.Close)
+
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i, host := range []string{"b.example", "c.example"} {
+		wg.Go(func() { _, errs[i] = do(g, "agent", "allow-seller", agentID, host) })
+	}
+	wg.Wait()
+	if errs[0] != nil || errs[1] != nil {
+		t.Fatalf("runs: %v", errs)
+	}
+	got := slices.Sorted(slices.Values(sellers))
+	if !slices.Equal(got, []string{"a.example", "b.example", "c.example"}) || patches != 3 {
+		t.Fatalf("sellers %v after %d writes, want all three after 3 (two first tries, one retry)", got, patches)
 	}
 }
 
