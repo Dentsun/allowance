@@ -18,7 +18,7 @@ A CronJob runs the scripted demo agent ten minutes after the nightly reset, so t
 
 - **The CronJob `allowance-demo` runs a second scenario, `scenarios/demo-hosted.yaml`.** A new agent waits for its faucet grant and reads its funded budget. It makes no payment. `scenarios/demo.yaml` and its two tests are unchanged and keep proving the whole path on the Compose rehearsal.
 - **It runs `runner --brain=script` from the gateway image, with `ALLOWANCE_HOSTED=true`, no model key and no Secret.** The runner needs no key, since a hosted runner never mints. The image gains the `runner` binary and the scenario file. The runner reaches the gateway at the in-cluster Service, `http://gateway:8081`.
-- **03:10 UTC, `concurrencyPolicy: Forbid`, one try, stopped at five minutes.** The reset's own deadline is nine minutes after 03:00, so the two never overlap.
+- **03:10 UTC, `concurrencyPolicy: Forbid`, one try, stopped at five minutes.** The reset may start up to 30 seconds late (`startingDeadlineSeconds: 30`) and is stopped 540 seconds after it starts, so it ends by 570 seconds after 03:00 and the two never overlap. A test pins that sum.
 - **When the hosted Shop3 sells over x402, one `pay_x402` step with its https URL is added to `demo-hosted.yaml`.** The test `TestCronJob_DemoHasNoModelKeyAndNoLLMBrain` already refuses a plain-http payment step.
 
 ## Considered Options

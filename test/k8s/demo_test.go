@@ -2,7 +2,6 @@ package k8s_test
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -39,8 +38,8 @@ func strs(v any) []string {
 	return out
 }
 
-// The demo runs ten minutes after the reset, once the reset's own deadline has passed, so it never meets a half-rebuilt
-// schema; it runs hosted, so the runner refuses to mint and the faucet is the only money.
+// The demo runs ten minutes after the reset, once the latest the reset can end (start window plus active deadline) has
+// passed, so it never meets a half-rebuilt schema; it runs hosted, so the runner refuses to mint and the faucet is the only money.
 func TestCronJob_DemoRunsTenMinutesAfterReset(t *testing.T) {
 	reset, demo := find(t, "CronJob", "allowance-reset"), find(t, "CronJob", "allowance-demo")
 	for field, want := range map[string]string{"schedule": "10 3 * * *", "timeZone": "Etc/UTC", "concurrencyPolicy": "Forbid"} {
@@ -49,9 +48,10 @@ func TestCronJob_DemoRunsTenMinutesAfterReset(t *testing.T) {
 		}
 	}
 	gap := minutes(t, dig(demo, "spec", "schedule").(string)) - minutes(t, dig(reset, "spec", "schedule").(string))
-	resetDeadline, _ := dig(reset, "spec", "jobTemplate", "spec", "activeDeadlineSeconds").(int)
-	if gap != 10 || resetDeadline <= 0 || resetDeadline >= gap*60 {
-		t.Errorf("demo starts %d minutes after the reset, whose deadline is %d s; want 10 minutes and a deadline under 600 s", gap, resetDeadline)
+	resetStart, _ := dig(reset, "spec", "startingDeadlineSeconds").(int)
+	resetActive, _ := dig(reset, "spec", "jobTemplate", "spec", "activeDeadlineSeconds").(int)
+	if gap != 10 || resetStart <= 0 || resetActive <= 0 || resetStart+resetActive >= gap*60 {
+		t.Errorf("demo starts %d minutes after the reset, which may start %d s late and run %d s; want 10 minutes and a latest end under 600 s", gap, resetStart, resetActive)
 	}
 	if d, _ := dig(demo, "spec", "jobTemplate", "spec", "activeDeadlineSeconds").(int); d <= 0 || d > 600 {
 		t.Errorf("demo activeDeadlineSeconds %d, want 1-600", d)
@@ -140,12 +140,8 @@ func TestDemoDoc_CommandsExist(t *testing.T) {
 		t.Fatal(err)
 	}
 	have := map[string]bool{}
-	for _, line := range strings.Split(string(mk), "\n") {
-		if names, ok := strings.CutPrefix(line, ".PHONY:"); ok {
-			for _, n := range strings.Fields(names) {
-				have[n] = true
-			}
-		}
+	for _, m := range regexp.MustCompile(`(?m)^([a-z0-9-]+):`).FindAllStringSubmatch(string(mk), -1) {
+		have[m[1]] = true
 	}
 	named := regexp.MustCompile("`make ([a-z0-9-]+)")
 	// The README names other repos' targets elsewhere (Drizzle's make certs), so only its Hosted demo section is read.
@@ -172,39 +168,20 @@ func TestDemoDoc_CommandsExist(t *testing.T) {
 			}
 		}
 	}
-	if !strings.Contains(string(mk), `echo "targets: `) || !strings.Contains(string(mk), " k3d-demo") {
+	if line := regexp.MustCompile(`(?m)^.*echo "targets: .*$`).FindString(string(mk)); !strings.Contains(line, " k3d-demo") {
 		t.Error("k3d-demo is missing from the Makefile's help line")
 	}
 }
 
 // The context check comes first: another cluster gets no port-forward and no run.
 func TestK3dDemo_RefusesOtherContext(t *testing.T) {
-	for _, tool := range []string{"make", "bash"} {
-		if _, err := exec.LookPath(tool); err != nil {
-			t.Skipf("%s is not on PATH", tool)
-		}
-	}
 	for _, context := range []string{"docker-desktop", ""} {
-		dir := t.TempDir()
-		fake := filepath.Join(dir, "kubectl")
-		if err := os.WriteFile(fake, []byte(fakeKubectl), 0o600); err != nil {
-			t.Fatal(err)
+		r := runMake(t, t.TempDir(), context, "k3d-demo", nil)
+		if r.err == nil || !strings.Contains(r.out, "k3d-demo: refusing context") || !strings.Contains(r.out, "only a k3d-* context is allowed") {
+			t.Errorf("context %q: %v, output %q; want a refusal", context, r.err, r.out)
 		}
-		log := filepath.ToSlash(filepath.Join(dir, "kubectl.log"))
-		cmd := exec.Command("make", "-C", root, "k3d-demo", "KUBECTL=bash "+filepath.ToSlash(fake)) //nolint:gosec // G204: the path is the test's own temp file
-		for _, kv := range os.Environ() {
-			if name, _, _ := strings.Cut(kv, "="); !slices.Contains([]string{"MAKEFLAGS", "MFLAGS", "MAKELEVEL"}, strings.ToUpper(name)) {
-				cmd.Env = append(cmd.Env, kv)
-			}
-		}
-		cmd.Env = append(cmd.Env, "FAKE_CONTEXT="+context, "FAKE_LOG="+log)
-		out, err := cmd.CombinedOutput()
-		if err == nil || !strings.Contains(string(out), "k3d-demo: refusing context") || !strings.Contains(string(out), "only a k3d-* context is allowed") {
-			t.Errorf("context %q: %v, output %q; want a refusal", context, err, out)
-		}
-		raw, readErr := os.ReadFile(log) //nolint:gosec // G304: the test's own temp file
-		if readErr != nil || strings.TrimSpace(string(raw)) != "config current-context" {
-			t.Errorf("context %q: kubectl calls %q (%v), want only config current-context", context, raw, readErr)
+		if calls := r.calls(t); len(calls) != 1 || calls[0] != "config current-context" {
+			t.Errorf("context %q: kubectl calls %q, want only config current-context", context, calls)
 		}
 	}
 }

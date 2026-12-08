@@ -28,12 +28,22 @@ type secretsRun struct {
 	err       error
 }
 
-// runHostedSecrets runs make hosted-secrets against the fake kubectl. Every path is given with forward slashes,
-// since bash reads a backslash as an escape, and the fake runs through bash so neither its exec bit nor a shebang
-// matters. The caller's own faucet and relayer keys and any outer make's flags are left out of the environment.
+// runHostedSecrets runs make hosted-secrets against the fake kubectl.
 func runHostedSecrets(t *testing.T, dir, context string, env ...string) secretsRun {
 	t.Helper()
-	for _, tool := range []string{"make", "bash", "openssl"} {
+	if _, err := exec.LookPath("openssl"); err != nil {
+		t.Skip("openssl is not on PATH")
+	}
+	return runMake(t, dir, context, "hosted-secrets", nil, env...)
+}
+
+// runMake runs a make target against the fake kubectl. Every path is given with forward slashes,
+// since bash reads a backslash as an escape, and the fake runs through bash so neither its exec bit nor a shebang
+// matters. The caller's own faucet and relayer keys, HOSTED_CONTEXT and any outer make's flags are left out of the
+// environment, and HOSTED_CONTEXT is also emptied on the make line.
+func runMake(t *testing.T, dir, context, target string, makeArgs []string, env ...string) secretsRun {
+	t.Helper()
+	for _, tool := range []string{"make", "bash"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("%s is not on PATH", tool)
 		}
@@ -43,12 +53,12 @@ func runHostedSecrets(t *testing.T, dir, context string, env ...string) secretsR
 		t.Fatal(err)
 	}
 	r := secretsRun{file: filepath.ToSlash(filepath.Join(dir, "hosted.env")), log: filepath.ToSlash(filepath.Join(dir, "kubectl.log"))}
-	cmd := exec.Command("make", "-C", "../..", "hosted-secrets", //nolint:gosec // G204: the paths are the test's own temp files
-		"KUBECTL=bash "+filepath.ToSlash(fake), "HOSTED_SECRETS_FILE="+r.file, "HOSTED_CONTEXT=")
+	args := append([]string{"-C", "../..", target, "KUBECTL=bash " + filepath.ToSlash(fake), "HOSTED_SECRETS_FILE=" + r.file, "HOSTED_CONTEXT="}, makeArgs...)
+	cmd := exec.Command("make", args...) //nolint:gosec // G204: the paths are the test's own temp files
 	for _, kv := range os.Environ() {
 		name, _, _ := strings.Cut(kv, "=")
 		switch strings.ToUpper(name) {
-		case "ALLOWANCE_FAUCET_KEY", "ALLOWANCE_RELAYER_KEY", "MAKEFLAGS", "MFLAGS", "MAKELEVEL", "FAKE_CONTEXT", "FAKE_LOG":
+		case "ALLOWANCE_FAUCET_KEY", "ALLOWANCE_RELAYER_KEY", "MAKEFLAGS", "MFLAGS", "MAKELEVEL", "HOSTED_CONTEXT", "FAKE_CONTEXT", "FAKE_LOG":
 			continue
 		}
 		cmd.Env = append(cmd.Env, kv)

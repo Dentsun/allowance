@@ -15,8 +15,9 @@ spec:
   schedule: "0 3 * * *"
   timeZone: Etc/UTC
   concurrencyPolicy: Forbid
-  # A run missed by more than five minutes is skipped, so a late reset never meets the 03:10 demo.
-  startingDeadlineSeconds: 300
+  # A run missed by more than 30 seconds is skipped. With the 540 s active deadline below, the latest a reset can end
+  # is 570 s after 03:00, still before the 03:10 demo.
+  startingDeadlineSeconds: 30
   jobTemplate:
     spec:
       # One try a night: the sweep waits up to five minutes and the migration up to 30 seconds, and the Job is stopped

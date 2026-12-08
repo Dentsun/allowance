@@ -25,7 +25,7 @@ The hosted demo collects owners, agents, purchases and activity every day, and i
 - **What is still open at the deadline is written off.** Its balance stays in the agent's wallet, and the rebuild loses the key. A relay that fails is read back like the others, since its reply may have been lost. Without a pool key or a relayer nothing can move, so every balance is written off. The loss is bounded by the daily grant cap: at most the day's grant count times the grant.
 - **It stops before the rebuild** when a wallet cannot be read or signed for, since rebuilding then would lose money that could be recovered. The next night's run tries again.
 - **One result line,** `reset done`, with the agents swept, the total swept, and the count and total written off. It holds no address and no key.
-- **A CronJob, `allowance-reset`,** at `0 3 * * *` with `timeZone: Etc/UTC` and `concurrencyPolicy: Forbid`. It skips a run missed by more than five minutes, makes one try a night (`backoffLimit: 0`) and is stopped at nine minutes. That keeps it clear of the demo agent at 03:10. It runs `resetdemo` from the `allowance-gateway` image (ADR 0059). It takes its environment from the ConfigMap, which holds `ALLOWANCE_RESET_CONFIRM`, and from the Secret.
+- **A CronJob, `allowance-reset`,** at `0 3 * * *` with `timeZone: Etc/UTC` and `concurrencyPolicy: Forbid`. It skips a run missed by more than 30 seconds, makes one try a night (`backoffLimit: 0`) and is stopped nine minutes after it starts. That keeps it clear of the demo agent at 03:10. It runs `resetdemo` from the `allowance-gateway` image (ADR 0059). It takes its environment from the ConfigMap, which holds `ALLOWANCE_RESET_CONFIRM`, and from the Secret.
 
 ## Considered Options
 
