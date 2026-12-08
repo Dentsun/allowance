@@ -6,7 +6,7 @@ The hosted demo is Allowance running on a public address with testnet money only
 
 1. **Sign up** on the public URL (see the README's Hosted demo section). The page says it is a demo. Use any email address; it is never mailed.
 2. **Create an agent** and set its rules: a per-purchase cap, a daily limit and which sellers it may pay. The agent key and wallet address appear once, so copy them.
-3. **Read the faucet grant.** A new agent gets 2.00 testnet USDC from the faucet pool (ADR 0055), sent within about a minute. The agent page shows it as the wallet balance, with nothing reserved. The pool gives at most 50 grants a day.
+3. **Read the faucet grant.** A new agent gets 2.00 testnet USDC from the faucet pool (ADR 0055), sent within about a minute. The agent page shows it as the wallet balance, with nothing reserved. By default the pool gives at most 50 grants a day.
 4. **Give the agent a task.** Queue one on the agent page, or connect your own MCP client with the URL and header the page shows (see [`docs/clients.md`](clients.md)) and call `start_task`.
 5. **Watch the activity log.** Each tool call the agent makes is one row, live, with secrets removed. The log is insert-only (ADR 0041).
 6. **See the purchase.** A payment the rules allow shows as a purchase with its amount and transaction hash. One they decline shows the rule and the numbers it compared, such as "over the per-purchase cap of 1.50". The hosted demo has no seller of its own yet, so a purchase needs an https x402 seller that you point the agent at, until the hosted Shop3 sells over x402 (ADR 0064).
@@ -16,7 +16,7 @@ The hosted demo is Allowance running on a public address with testnet money only
 - **Testnet money only.** The USDC is Base Sepolia's test token. It has no value, and nothing here moves real money.
 - **The card rates are modelled.** The card rail runs against a simulated issuer, so card balances, limits and fees are not a real bank's.
 - **No model and no LLM runner.** A hosted gateway refuses a model key at start, and `runner --brain=llm` refuses on a hosted gateway. Nothing on the server writes an agent's decisions.
-- **It is rebuilt every night, once that is automated.** At 03:00 UTC the database is to be dropped and recreated (ADR 0060), after the agents' wallets are swept back to the faucet pool, and your account, agents and keys go with it. Until the reset's gateway scale-down is automated, an operator runs it by hand, so do not rely on either outcome.
+- **It is rebuilt every night.** At 03:00 UTC the agents' wallets are swept back to the faucet pool and the database is dropped and recreated (ADR 0060), so your account, agents and keys do not survive it. The reset CronJob refuses to run while the gateway answers, and nothing scales the gateway down yet, so an operator runs the reset by hand (ADR 0060). A night can pass without a reset; do not rely on either.
 
 ## The nightly script
 
