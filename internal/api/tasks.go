@@ -233,7 +233,8 @@ func laterID(a, b uuid.UUID) uuid.UUID {
 //
 // uuidv7 order is not commit order: a row can commit after a newer one was sent. So each poll re-reads from
 // streamWindowMillis before the newest sent row and skips the IDs it already sent (ADR 0069). Rows at or before the
-// client's starting point are never sent.
+// client's starting point are never sent. Only a row newer than every row sent carries an event id, so Last-Event-ID
+// always resumes after the newest row sent.
 func (s *server) StreamActivity(w http.ResponseWriter, r *http.Request, id Id, params StreamActivityParams) {
 	ctx := r.Context()
 	owner, _ := ownerFrom(ctx)
@@ -268,8 +269,9 @@ func (s *server) StreamActivity(w http.ResponseWriter, r *http.Request, id Id, p
 	sent := map[uuid.UUID]struct{}{}
 	for {
 		wrote := false
-		// Pages through the whole window, so a window holding more than streamBatch sent rows still moves on.
-		for after := laterID(windowStart(newest), floor); ; {
+		// Pages on only while a page is all rows already sent, so a window holding more than streamBatch of them still
+		// moves on and each poll sends at most streamBatch rows.
+		for after := laterID(windowStart(newest), floor); !wrote; {
 			rows, err := q.ListActivityAfter(ctx, db.ListActivityAfterParams{AgentID: id, OwnerID: owner, Limit: streamBatch, After: after})
 			if err != nil {
 				if ctx.Err() == nil {
@@ -287,11 +289,16 @@ func (s *server) StreamActivity(w http.ResponseWriter, r *http.Request, id Id, p
 					slog.ErrorContext(ctx, "stream activity", "error", err)
 					return
 				}
-				if _, err := fmt.Fprintf(w, "id: %s\nevent: activity\ndata: %s\n\n", a.ID, data); err != nil {
+				// A late row carries no event id, so the client's Last-Event-ID stays the newest row sent.
+				eventID := ""
+				if bytes.Compare(a.ID[:], newest[:]) > 0 {
+					eventID = "id: " + a.ID.String() + "\n"
+					newest = a.ID
+				}
+				if _, err := fmt.Fprintf(w, "%sevent: activity\ndata: %s\n\n", eventID, data); err != nil {
 					return
 				}
 				sent[a.ID] = struct{}{}
-				newest = laterID(newest, a.ID)
 				wrote = true
 			}
 			if len(rows) < streamBatch {

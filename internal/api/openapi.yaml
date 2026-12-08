@@ -704,8 +704,9 @@ paths:
       operationId: streamActivity
       summary: Watch one agent's activity live
       description: >
-        Server-sent events, oldest first, polled about once a second. Each event is "activity" with the row's ID as its
-        id and an Activity as its data. The stream starts after Last-Event-ID, else after the `after` row, else with the
+        Server-sent events, oldest first, polled about once a second. Each event is "activity" with an Activity as its
+        data. An event whose row is newer than every row sent before carries that row's ID as its id; a row that commits
+        late, after a newer one was sent, carries none, so Last-Event-ID stays the newest row sent. The stream starts after Last-Event-ID, else after the `after` row, else with the
         rows that come after it opens. It ends after five minutes; EventSource reconnects with Last-Event-ID.
       parameters:
         - $ref: '#/components/parameters/Id'

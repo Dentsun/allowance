@@ -318,7 +318,7 @@ func openStream(t *testing.T, ctx context.Context, url, token, lastEventID strin
 				ev.id = strings.TrimPrefix(line, "id: ")
 			case strings.HasPrefix(line, "data: "):
 				_ = json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &ev.data)
-			case line == "" && ev.id != "":
+			case line == "" && ev.data.Id != uuid.Nil:
 				events <- ev
 				ev = sseEvent{}
 			}
@@ -381,18 +381,20 @@ func TestActivityStream_StreamsEachCall(t *testing.T) {
 	}
 }
 
-// openOwnStream starts a stream on a new agent with no rows yet, so every row recorded after it opens is new.
-func openOwnStream(t *testing.T, e *env) (uuid.UUID, <-chan sseEvent) {
+// openOwnStream starts a stream on a new agent with no rows yet, so every row recorded after it opens is new. reopen
+// opens another stream on the same agent, resuming from a Last-Event-ID.
+func openOwnStream(t *testing.T, e *env) (agent uuid.UUID, events <-chan sseEvent, reopen func(lastEventID string) <-chan sseEvent) {
 	t.Helper()
 	ownerID, token := e.signUp("a@example.com")
-	agent := e.insertAgent(ownerID)
+	agent = e.insertAgent(ownerID)
 	srv := httptest.NewServer(e.h)
 	t.Cleanup(srv.Close)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	events := openStream(t, ctx, srv.URL+"/v1/agents/"+agent.String()+"/activity/stream", token, "")
+	url := srv.URL + "/v1/agents/" + agent.String() + "/activity/stream"
+	events = openStream(t, ctx, url, token, "")
 	time.Sleep(100 * time.Millisecond) // let the stream take its starting point before any row exists
-	return agent, events
+	return agent, events, func(lastEventID string) <-chan sseEvent { return openStream(t, ctx, url, token, lastEventID) }
 }
 
 // expectQuiet fails if the stream sends anything more within a few polls.
@@ -417,37 +419,65 @@ func earlierID(id uuid.UUID, ms uint64) uuid.UUID {
 
 func TestStreamActivity_LateCommitIsDelivered(t *testing.T) {
 	e := newEnv(t)
-	agent, events := openOwnStream(t, e)
-	e.record(agent, "newer")
-	newer := next(t, events)
-	if newer.data.Tool != "newer" {
-		t.Fatalf("first event %q", newer.data.Tool)
-	}
-	// A row created 500 ms before the newer one whose transaction commits only now.
-	late := earlierID(newer.data.Id, 500)
-	if _, err := e.pool.Exec(context.Background(), `insert into activity (id, agent_id, kind, tool) values ($1, $2, $3, 'late')`, late, agent, tasks.KindToolCall); err != nil {
+	agent, events, _ := openOwnStream(t, e)
+	ctx := context.Background()
+	tx, err := e.pool.Begin(ctx)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if ev := next(t, events); ev.data.Tool != "late" || ev.id != late.String() {
-		t.Fatalf("event %q (id %s), want the late row %s", ev.data.Tool, ev.id, late)
+	defer func() { _ = tx.Rollback(ctx) }()
+	var late uuid.UUID
+	if err := tx.QueryRow(ctx, `insert into activity (agent_id, kind, tool) values ($1, $2, 'late') returning id`, agent, tasks.KindToolCall).Scan(&late); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(5 * time.Millisecond) // so the newer row's uuidv7 is clearly later
+	e.record(agent, "newer")
+	if newer := next(t, events); newer.data.Tool != "newer" {
+		t.Fatalf("first event %q", newer.data.Tool)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if ev := next(t, events); ev.data.Tool != "late" || ev.data.Id != late || ev.id != "" {
+		t.Fatalf("event %q (data id %s, event id %q), want the late row %s with no event id", ev.data.Tool, ev.data.Id, ev.id, late)
 	}
 	expectQuiet(t, events)
 }
 
+// Regression: a late row sent with its own ID as the event id moved Last-Event-ID back, so a reconnect sent the
+// newer rows again.
+func TestStreamActivity_ResumeAfterLateRowRepeatsNothing(t *testing.T) {
+	e := newEnv(t)
+	agent, events, reopen := openOwnStream(t, e)
+	e.record(agent, "newer")
+	newer := next(t, events)
+	late := earlierID(newer.data.Id, 500)
+	if _, err := e.pool.Exec(context.Background(), `insert into activity (id, agent_id, kind, tool) values ($1, $2, $3, 'late')`, late, agent, tasks.KindToolCall); err != nil {
+		t.Fatal(err)
+	}
+	lastEventID := newer.id
+	if ev := next(t, events); ev.data.Id != late {
+		t.Fatalf("event %q, want the late row", ev.data.Tool)
+	} else if ev.id != "" {
+		lastEventID = ev.id // EventSource keeps the last id it saw
+	}
+	expectQuiet(t, reopen(lastEventID))
+}
+
 func TestStreamActivity_NoRepeatsAcrossTheWindow(t *testing.T) {
 	e := newEnv(t)
-	agent, events := openOwnStream(t, e)
+	agent, events, _ := openOwnStream(t, e)
 	const rows = 1000 // ten times the stream's batch, all inside one window
 	if _, err := e.pool.Exec(context.Background(), `insert into activity (agent_id, kind, tool) select $1, $2, 'bulk_' || n from generate_series(1, $3::int) n`, agent, tasks.KindToolCall, rows); err != nil {
 		t.Fatal(err)
 	}
-	seen := map[string]bool{}
+	seen := map[uuid.UUID]bool{}
 	for range rows {
 		ev := next(t, events)
-		if seen[ev.id] {
-			t.Fatalf("%s (%q) arrived twice", ev.id, ev.data.Tool)
+		if seen[ev.data.Id] {
+			t.Fatalf("%s (%q) arrived twice", ev.data.Id, ev.data.Tool)
 		}
-		seen[ev.id] = true
+		seen[ev.data.Id] = true
 	}
 	expectQuiet(t, events)
 }

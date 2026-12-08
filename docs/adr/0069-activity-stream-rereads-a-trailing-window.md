@@ -28,3 +28,6 @@ The live log polls `activity` once a second from an id cursor. Row IDs are uuidv
 - A row that commits up to two seconds after a newer one is still delivered, once. The table is append-only (ADR 0041) and activity transactions are short, so the window covers the gap.
 - Each poll reads a little more than before, still one indexed query a second per open page.
 - A transaction that stays open longer than two seconds can still be missed by the live stream. A page reload shows it.
+- Only an event whose row is newer than every row sent carries an SSE id. A late row carries none, so Last-Event-ID stays at the newest row sent and a reconnect never repeats rows.
+- The window covers late rows within one connection only. A row that commits late across a reconnect (every five minutes, or after a network drop) with an ID before the resume point is not sent on the new stream. A page reload shows it.
+- Each poll sends at most one page of new rows; it pages on only past rows it already sent.
