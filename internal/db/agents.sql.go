@@ -213,6 +213,35 @@ func (q *Queries) GetRules(ctx context.Context, agentID uuid.UUID) (Rule, error)
 	return i, err
 }
 
+const listAgentWallets = `-- name: ListAgentWallets :many
+select wallet_address, wallet_key_ref from agents order by id
+`
+
+type ListAgentWalletsRow struct {
+	WalletAddress string
+	WalletKeyRef  string
+}
+
+func (q *Queries) ListAgentWallets(ctx context.Context) ([]ListAgentWalletsRow, error) {
+	rows, err := q.db.Query(ctx, listAgentWallets)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAgentWalletsRow
+	for rows.Next() {
+		var i ListAgentWalletsRow
+		if err := rows.Scan(&i.WalletAddress, &i.WalletKeyRef); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAgentsForOwner = `-- name: ListAgentsForOwner :many
 select id, owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, status, expires_at, created_at from agents where owner_id = $1 order by id
 `

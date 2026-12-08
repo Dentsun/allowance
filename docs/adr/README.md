@@ -80,6 +80,15 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 - 0057 Card last four from the agent's own issuer link
 - 0058 Batched balances on the agents list, and today's split from reservations
 
+## Sprint 5 decisions
+
+- 0059 Hosted deploy shape: one Kustomize base, own Postgres, one gateway replica, no Secret object in the base
+- 0060 Nightly demo reset: sweep the wallets to the pool, then drop and rebuild the schema; confirmed by database name, refused while the gateway answers
+- 0061 k3d for manifest checks: kubectl only on a `k3d-*` context, the guard hook unchanged
+- 0062 Public testnet RPC: Base Sepolia's keyless endpoint in the ConfigMap
+- 0063 Log-in limits: per client address and per email, the same refusal for known and unknown emails (supersedes 0056 in part)
+- 0064 Hosted demo script: the nightly run shows the faucet grant and pays no seller, since the cluster has no https seller
+
 ## Adding one
 
 Take the next free number, copy the shape of the nearest existing ADR (context, options considered, decision, consequences), and add a line to the matching group above in the same change.

@@ -1,0 +1,41 @@
+# The nightly demo agent (ADR 0064): ten minutes after the reset (ADR 0060), the script brain signs up a new owner on the
+# hosted gateway, waits for the faucet grant and reads the agent's budget. It runs hosted, with no model key and no
+# Secret: the runner needs no key, since a hosted runner never mints. The gateway must be up (the operator scales it
+# back to one after the reset, see reset-cronjob.yaml); with the pool or the relayer key missing from the Secret the
+# grant never arrives and the Job fails at the budget check.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: allowance-demo
+spec:
+  schedule: "10 3 * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  # A run missed by more than five minutes is skipped: the next one is a day away, and the reset must not meet it.
+  startingDeadlineSeconds: 300
+  jobTemplate:
+    spec:
+      # One try a night, so a failing gateway costs one sign-up, not several against the hourly limit.
+      backoffLimit: 0
+      activeDeadlineSeconds: 300
+      template:
+        spec:
+          restartPolicy: Never
+          enableServiceLinks: false
+          containers:
+            - name: runner
+              image: allowance-gateway
+              imagePullPolicy: IfNotPresent
+              command: ["runner"]
+              args: ["--brain=script", "--scenario=/scenarios/demo-hosted.yaml"]
+              env:
+                - name: ALLOWANCE_HOSTED
+                  value: "true"
+                # The Service, never the public host: the Job needs no TLS and no Traefik.
+                - name: ALLOWANCE_GATEWAY_URL
+                  value: http://gateway:8081
+              resources:
+                requests:
+                  memory: 32Mi
+                limits:
+                  memory: 128Mi

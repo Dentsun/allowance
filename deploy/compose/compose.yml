@@ -63,6 +63,7 @@ services:
       ALLOWANCE_SELLER_HTTP_HOSTS: seller
       # Every local test and the scenario runner share one client address, so the rate limits are raised (ADR 0056).
       ALLOWANCE_SIGNUP_PER_HOUR: "1000"
+      ALLOWANCE_LOGIN_PER_HOUR: "1000"
       ALLOWANCE_AGENT_RPS: "50"
       ALLOWANCE_AGENT_BURST: "200"
     ports:

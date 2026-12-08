@@ -80,6 +80,8 @@ type Config struct {
 	TrustedProxies []netip.Prefix
 	// SignupPerHour is how many sign-ups one client address may make an hour, all of them at once at most.
 	SignupPerHour int
+	// LoginPerHour is how many log-ins one client address, and separately one email, may make an hour (ADR 0063).
+	LoginPerHour int
 	// AgentRPS and AgentBurst limit each agent's calls on /mcp and the runner routes.
 	AgentRPS   int
 	AgentBurst int
@@ -112,8 +114,8 @@ var providerName = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 // ALLOWANCE_PUBLIC_URL (default none) is its public address, checked as the issuer URL is. When hosted, Load refuses
 // to start with ALLOWANCE_MODEL_API_KEY set (only its presence is checked) or with no public URL.
 // ALLOWANCE_TRUSTED_PROXIES (default none) is a comma list of CIDRs whose X-Forwarded-For is believed.
-// ALLOWANCE_SIGNUP_PER_HOUR (default 5), ALLOWANCE_AGENT_RPS (default 5) and ALLOWANCE_AGENT_BURST (default 20), each
-// 1 to 1,000,000, are the rate limits (ADR 0056).
+// ALLOWANCE_SIGNUP_PER_HOUR (default 5), ALLOWANCE_LOGIN_PER_HOUR (default 20), ALLOWANCE_AGENT_RPS (default 5) and
+// ALLOWANCE_AGENT_BURST (default 20), each 1 to 1,000,000, are the rate limits (ADRs 0056 and 0063).
 // ALLOWANCE_FAUCET_KEY (default none, parsed as the relayer key), ALLOWANCE_FAUCET_GRANT (default 2.00, 0.10-10.00) and
 // ALLOWANCE_FAUCET_PER_DAY (default 50, 1-10000) set the testnet faucet pool, which is on only when hosted.
 func Load() (Config, error) {
@@ -229,6 +231,9 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	if cfg.SignupPerHour, err = rateValue("ALLOWANCE_SIGNUP_PER_HOUR", "5"); err != nil {
+		return Config{}, err
+	}
+	if cfg.LoginPerHour, err = rateValue("ALLOWANCE_LOGIN_PER_HOUR", "20"); err != nil {
 		return Config{}, err
 	}
 	if cfg.AgentRPS, err = rateValue("ALLOWANCE_AGENT_RPS", "5"); err != nil {

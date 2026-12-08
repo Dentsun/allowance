@@ -52,3 +52,6 @@ update agents set key_hash = $2, key_prefix = $3 where id = $1 returning *;
 
 -- name: GetAgent :one
 select * from agents where id = $1;
+
+-- name: ListAgentWallets :many
+select wallet_address, wallet_key_ref from agents order by id;
