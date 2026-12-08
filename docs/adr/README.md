@@ -2,13 +2,16 @@
 
 Read this index first, then open only the ADRs your work depends on. Every ADR here is accepted. Numbers are local to this repo: drizzle-and-pour and shop3 have their own ADRs with the same numbers and different meanings, so cite as "allowance ADR 0010" outside this repo. The decision log and the architecture are in [`DECISIONS_AND_ARCHITECTURE.md`](../../DECISIONS_AND_ARCHITECTURE.md).
 
+Some ADRs name working files that are not in this repository: the design spec, `docs/plan.md`, `docs/deps.md`, `docs/environment.md`, `docs/decisions-pending.md` and `CLAUDE.md`. They are local files (ADRs 0002 and 0003), and each ADR stands without them.
+
 ## Repo and project rules
 
 - 0001 Apache-2.0 licence
 - 0002 The design spec stays private
 - 0003 Git hooks and agent setup stay local
 - 0004 Public repository, governance files first
-- 0005 Acceptance scenario and safety property IDs are public
+- 0005 Acceptance scenario and safety property IDs are public (amended by 0065)
+- 0065 Acceptance scenario IDs are local to the repository
 - 0006 CI runs only on release pull requests
 - 0027 Search before writing a helper, and mark generated code
 - 0039 Agent loop speed: Docker once per stream, no minor-only fix cycles, opt-in task briefs (drizzle ADR 0068)
