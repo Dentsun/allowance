@@ -158,11 +158,12 @@ sequenceDiagram
     G->>D: store the sealed payment, purchase paying
     G->>X: request the URL again with the payment
     X-->>G: 200 with the seller's reply
+    G->>D: store the seller's reply on the paying purchase
     G->>D: settle approved, activity row
     G-->>A: approved, seller_response
 ```
 
-If the seller never answers the second request, the reconciler reads the token's `authorizationState` after the payment's window and settles the purchase by what the chain says. It never resends a payment.
+If the seller never answers the second request, the reconciler reads the token's `authorizationState` after the payment's window and settles the purchase by what the chain says. It never resends a payment. The seller's reply is stored before settlement, so a purchase the reconciler settles keeps it, and an expired purchase's message names a seller refusal (ADR 0068).
 
 ## The gateway's settings
 
