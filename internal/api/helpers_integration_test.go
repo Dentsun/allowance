@@ -390,7 +390,7 @@ func newChainEnv(t *testing.T, pool *pgxpool.Pool) (*env, *chaintest.Chain, *pur
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc := purchases.NewService(pool, clk, budget.NewService(pool, clk, chain), chain, sealer,
+	svc := purchases.NewService(pool, clk, budget.NewService(pool, clk, chain), chain, sealer, api.DeriveFingerprintKey(testKey),
 		purchases.Settings{ChainID: chaintest.ChainID, Token: chaintest.Token, Relayer: wallet.NewUnlockedRelayer(anvil.RPC, chaintest.Token)})
 	return newEnvWith(t, pool, true, clk, svc), anvil, purchases.NewReconciler(svc)
 }

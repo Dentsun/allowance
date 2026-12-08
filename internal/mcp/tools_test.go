@@ -249,6 +249,17 @@ func TestPayX402_FailuresAreFixedSentences(t *testing.T) {
 			t.Errorf("the cause must be logged and not returned; log = %s", logs.String())
 		}
 	})
+	t.Run("request id reused", func(t *testing.T) {
+		logs.Reset()
+		s := connect(t, serve(t, Deps{Pay: &fakePayer{err: purchases.ErrRequestIDReused}}).URL, "k")
+		res := call(t, s, "pay_x402", payArgs())
+		if !res.IsError || text(res) != msgRequestIDReused {
+			t.Fatalf("result = %v %q", res.IsError, text(res))
+		}
+		if strings.Contains(logs.String(), "mcp: pay_x402") {
+			t.Errorf("a reused request ID was logged as a fault: %s", logs.String())
+		}
+	})
 }
 
 func TestPayX402_ACallerWhoLeavesIsNotALoggedFault(t *testing.T) {

@@ -87,7 +87,7 @@ func newCheckoutRigOn(t *testing.T, pool *pgxpool.Pool) *checkoutRig {
 		t.Fatal(err)
 	}
 	cards := &countingCards{inner: ls}
-	co := purchases.NewService(pool, r.clk, r.budget, r.chain, r.sealer, purchases.Settings{
+	co := purchases.NewService(pool, r.clk, r.budget, r.chain, r.sealer, testKey, purchases.Settings{
 		ChainID: chaintest.ChainID, Token: chaintest.Token, HTTPHosts: []string{"localhost"},
 		PaymentProviders: map[string]string{"mock": shop.url("/mock-acquirer")}, Cards: cards,
 	})
@@ -593,6 +593,29 @@ func TestPayCheckout_Duplicate(t *testing.T) {
 		t.Errorf("%d purchases, want 1", n)
 	}
 	wantCounts(t, c.shop, 1, 1, 1)
+}
+
+// ADR 0067: a checkout is keyed by its session and takes no fingerprint. Two sessions are two purchases, a session
+// replays its stored result, and no checkout row carries a request hash.
+func TestPayCheckout_KeyIsTheSession_DifferentSessionNotRefused(t *testing.T) {
+	c := newCheckoutRig(t)
+	a := c.cardAgent(agentOpts{})
+	one, two := c.shop.newSession(sessionCents), c.shop.newSession(sessionCents)
+
+	first, second := c.checkout(a, one), c.checkout(a, two)
+	if first.Status != "approved" || second.Status != "approved" || first.PurchaseID == second.PurchaseID {
+		t.Fatalf("results %+v and %+v", first, second)
+	}
+	if again := c.checkout(a, one); !reflect.DeepEqual(again, first) {
+		t.Fatalf("replay = %+v, want the stored result %+v", again, first)
+	}
+	var rows, hashed int
+	if err := c.pool.QueryRow(context.Background(), "select count(*), count(request_hash) from purchases where agent_id = $1", a.ID).Scan(&rows, &hashed); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 2 || hashed != 0 {
+		t.Fatalf("%d checkout rows, %d with a request hash; want 2 and 0", rows, hashed)
+	}
 }
 
 // P3, AGENTS rule 5: twenty concurrent calls on one session make one purchase and one order, and all answer alike.

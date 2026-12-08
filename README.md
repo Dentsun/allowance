@@ -230,7 +230,7 @@ Agents connect to `/mcp` over Streamable HTTP with their own key as the bearer t
 | Tool | Input | Returns |
 | --- | --- | --- |
 | `get_budget` | none | Both balances and the rules. `wallet`: the address, the available and reserved USDC. `card`: `{"connected": false}` until an issuer is linked; then `connected`, `status` (the link's status, `broken` when the owner's key pair was rejected, or `unavailable` when the issuer did not answer in 5 seconds), `available` and `held` in USD. `rules`: the cap, the daily limit, what was spent today, the allowed sellers, blocked categories, expiry and frozen |
-| `pay_x402` | `url`, `request_id`, optional `method` and `body` | `approved`, `declined` with a reason and a retry flag, `paid_no_delivery`, `expired`, `pending` or `free`. The seller's reply is in `seller_response`, cut at 32 KB. There is no amount, payee or address input |
+| `pay_x402` | `url`, `request_id`, optional `method` and `body` | `approved`, `declined` with a reason and a retry flag, `paid_no_delivery`, `expired`, `pending` or `free`. The seller's reply is in `seller_response`, cut at 32 KB. There is no amount, payee or address input. A `request_id` reused for a different url, method or body is a tool error (ADR 0067) |
 | `pay_checkout` | `shop_url`, `checkout_session_id` | The same statuses, plus `refunded` on a replay of a session the shop refunded, with the shop's `order_id` and `payment_ref`. There is no amount, merchant, card or provider input |
 | `list_purchases` | optional `limit` (1 to 50, default 20) | The agent's own purchases, newest first |
 | `start_task` | `goal` (1 to 4000 characters) | The owner's queued task if there is one, else a new task with the goal. Calling again returns the same task. Not a step |

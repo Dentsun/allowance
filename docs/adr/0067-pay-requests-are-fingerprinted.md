@@ -29,3 +29,4 @@ The REST middleware already stores a fingerprint with each idempotency key and a
 - An agent that changes its mind under the same ID gets an error it can act on, and the same request still gets the stored result.
 - The "known limits" bullet in ADR 0018 about a changed body or URL no longer holds; ADR 0018's text is left as written and this ADR is the record of the change.
 - The hash does not hide anything: it is a keyed digest of input the agent already holds, and it appears in no result, log or error.
+- In a race, a losing call that passed the first lookup before the winner's row committed may already have sent the unpaid first request when `Reserve` finds the mismatch, but it signs, pays, reserves and writes nothing.

@@ -39,7 +39,7 @@ func (q *Queries) EnsureUsageRow(ctx context.Context, arg EnsureUsageRowParams) 
 }
 
 const getPurchaseByDedupe = `-- name: GetPurchaseByDedupe :one
-select id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, signed_payment, raw, created_at, updated_at from purchases where agent_id = $1 and dedupe_key = $2
+select id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, signed_payment, raw, created_at, updated_at, request_hash from purchases where agent_id = $1 and dedupe_key = $2
 `
 
 type GetPurchaseByDedupeParams struct {
@@ -69,6 +69,7 @@ func (q *Queries) GetPurchaseByDedupe(ctx context.Context, arg GetPurchaseByDedu
 		&i.Raw,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.RequestHash,
 	)
 	return i, err
 }
@@ -110,8 +111,8 @@ func (q *Queries) GetUsage(ctx context.Context, arg GetUsageParams) (int64, erro
 }
 
 const insertPurchase = `-- name: InsertPurchase :one
-insert into purchases (agent_id, seller_host, rail, source, dedupe_key, amount_micro, currency, status, reason, raw, task_id, created_at)
-values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) returning id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, signed_payment, raw, created_at, updated_at
+insert into purchases (agent_id, seller_host, rail, source, dedupe_key, amount_micro, currency, status, reason, raw, task_id, created_at, request_hash)
+values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) returning id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, signed_payment, raw, created_at, updated_at, request_hash
 `
 
 type InsertPurchaseParams struct {
@@ -127,6 +128,7 @@ type InsertPurchaseParams struct {
 	Raw         []byte
 	TaskID      *uuid.UUID
 	CreatedAt   time.Time
+	RequestHash []byte
 }
 
 func (q *Queries) InsertPurchase(ctx context.Context, arg InsertPurchaseParams) (Purchase, error) {
@@ -143,6 +145,7 @@ func (q *Queries) InsertPurchase(ctx context.Context, arg InsertPurchaseParams) 
 		arg.Raw,
 		arg.TaskID,
 		arg.CreatedAt,
+		arg.RequestHash,
 	)
 	var i Purchase
 	err := row.Scan(
@@ -164,6 +167,7 @@ func (q *Queries) InsertPurchase(ctx context.Context, arg InsertPurchaseParams) 
 		&i.Raw,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.RequestHash,
 	)
 	return i, err
 }

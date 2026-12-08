@@ -166,7 +166,7 @@ func newRigOn(t *testing.T, pool *pgxpool.Pool) *rig {
 		t.Fatal(err)
 	}
 	b := budget.NewService(pool, clk, balance)
-	svc := purchases.NewService(pool, clk, b, chain, sealer, purchases.Settings{ChainID: chaintest.ChainID, Token: chaintest.Token, HTTPHosts: []string{"localhost"},
+	svc := purchases.NewService(pool, clk, b, chain, sealer, testKey, purchases.Settings{ChainID: chaintest.ChainID, Token: chaintest.Token, HTTPHosts: []string{"localhost"},
 		Relayer: wallet.NewUnlockedRelayer(anvil.RPC, chaintest.Token)})
 	svc.PollEvery = 20 * time.Millisecond
 	r := &rig{t: t, pool: pool, q: q, anvil: anvil, clk: clk, chain: chain, balance: balance, budget: b, sealer: sealer, svc: svc, rec: purchases.NewReconciler(svc), owner: owner.ID}

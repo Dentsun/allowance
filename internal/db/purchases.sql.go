@@ -116,7 +116,7 @@ func (q *Queries) GetPurchase(ctx context.Context, id uuid.UUID) (GetPurchaseRow
 }
 
 const getPurchaseByRequest = `-- name: GetPurchaseByRequest :one
-select id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, raw, created_at, updated_at
+select id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, raw, created_at, updated_at, request_hash
 from purchases where agent_id = $1 and dedupe_key = $2
 `
 
@@ -143,6 +143,7 @@ type GetPurchaseByRequestRow struct {
 	Raw         []byte
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
+	RequestHash []byte
 }
 
 func (q *Queries) GetPurchaseByRequest(ctx context.Context, arg GetPurchaseByRequestParams) (GetPurchaseByRequestRow, error) {
@@ -166,6 +167,7 @@ func (q *Queries) GetPurchaseByRequest(ctx context.Context, arg GetPurchaseByReq
 		&i.Raw,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.RequestHash,
 	)
 	return i, err
 }

@@ -129,6 +129,7 @@ type Purchase struct {
 	Raw           []byte
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
+	RequestHash   []byte
 }
 
 type Reservation struct {
