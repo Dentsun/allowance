@@ -50,7 +50,7 @@ func (s *scriptedRelayer) Relay(ctx context.Context, a wallet.Authorization, sig
 
 // withRelayer is a second Service and Reconciler on the rig's pool, budget, chain and sealer with another relayer.
 func (r *rig) withRelayer(relayer wallet.Relayer) (*purchases.Service, *purchases.Reconciler) {
-	svc := purchases.NewService(r.pool, r.clk, r.budget, r.chain, r.sealer,
+	svc := purchases.NewService(r.pool, r.clk, r.budget, r.chain, r.sealer, testKey,
 		purchases.Settings{ChainID: chaintest.ChainID, Token: chaintest.Token, HTTPHosts: []string{"localhost"}, Relayer: relayer})
 	return svc, purchases.NewReconciler(svc)
 }

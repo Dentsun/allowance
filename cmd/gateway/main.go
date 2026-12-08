@@ -160,7 +160,8 @@ func run() error {
 	} else {
 		slog.Info("faucet off")
 	}
-	pay := purchases.NewService(pool, clock.System{}, budget.NewService(pool, clock.System{}, chain), chain, signedPayments, settings)
+	fpKey := api.DeriveFingerprintKey(cfg.JWTKey)
+	pay := purchases.NewService(pool, clock.System{}, budget.NewService(pool, clock.System{}, chain), chain, signedPayments, fpKey, settings)
 
 	balances := budget.NewReader(pool, chain, agentLinks)
 	taskSvc := tasks.New(clock.System{}, tasks.Limits{Steps: cfg.TaskMaxSteps, Duration: cfg.TaskMaxDuration, CostMicro: cfg.TaskMaxCostMicro})
@@ -174,7 +175,7 @@ func run() error {
 	loginEvery := rate.Every(time.Hour / time.Duration(cfg.LoginPerHour))
 	loginAddressLimit := ratelimit.New(loginEvery, cfg.LoginPerHour, clock.System{})
 	loginEmailLimit := ratelimit.New(loginEvery, cfg.LoginPerHour, clock.System{})
-	router := api.NewRouter(api.Deps{Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: api.DeriveFingerprintKey(cfg.JWTKey), Replies: replies, Wallets: wallets,
+	router := api.NewRouter(api.Deps{Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: fpKey, Replies: replies, Wallets: wallets,
 		Issuers: issuers, IssuerSecrets: issuerSecrets, Links: agentLinks, Tasks: taskSvc, Balances: balances, Done: ctx.Done(), Withdrawals: pay, Faucet: faucet,
 		SignupLimit: signupLimit, AgentLimit: agentLimit, TrustedProxies: cfg.TrustedProxies,
 		LoginAddressLimit: loginAddressLimit, LoginEmailLimit: loginEmailLimit,

@@ -87,7 +87,7 @@ func newCheckoutRigOn(t *testing.T, pool *pgxpool.Pool) *checkoutRig {
 		t.Fatal(err)
 	}
 	cards := &countingCards{inner: ls}
-	co := purchases.NewService(pool, r.clk, r.budget, r.chain, r.sealer, purchases.Settings{
+	co := purchases.NewService(pool, r.clk, r.budget, r.chain, r.sealer, testKey, purchases.Settings{
 		ChainID: chaintest.ChainID, Token: chaintest.Token, HTTPHosts: []string{"localhost"},
 		PaymentProviders: map[string]string{"mock": shop.url("/mock-acquirer")}, Cards: cards,
 	})

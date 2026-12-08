@@ -6,7 +6,7 @@ select id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micr
 from purchases where id = $1;
 
 -- name: GetPurchaseByRequest :one
-select id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, raw, created_at, updated_at
+select id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, raw, created_at, updated_at, request_hash
 from purchases where agent_id = $1 and dedupe_key = $2;
 
 -- A paying checkout is due only once its token has expired, so rows not yet due never fill the batch.

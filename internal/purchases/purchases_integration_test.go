@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net/http"
 	"net/url"
 	"reflect"
 	"strings"
@@ -72,6 +73,57 @@ func TestPay_DuplicateReturnsSameResult(t *testing.T) {
 	if s.signed.Load() != 1 || s.probes.Load() != probes || r.purchaseCount(a) != 1 || r.onChain(a) != 10*unit-1_500_000 {
 		t.Fatalf("a replay reached the seller or paid again: %d signed, %d probes (was %d)", s.signed.Load(), s.probes.Load(), probes)
 	}
+}
+
+// ADR 0067: a request ID names one request. Reused for another url, method or body, it is refused: nothing reaches the
+// seller, nothing is paid and no row is written or changed.
+func TestPay_ReusedRequestID_DifferentURLMethodOrBody_Refused(t *testing.T) {
+	r := newRig(t)
+	s := newSeller(t, r.anvil)
+	a := r.agent(agentOpts{})
+
+	first := r.pay(a, s.url("/nft/1"), "reuse-1")
+	probes, signed, stored, count, held := s.probes.Load(), s.signed.Load(), r.purchase(a, "reuse-1"), r.purchaseCount(a), r.onChain(a)
+	unchanged := func(t *testing.T) {
+		t.Helper()
+		if s.probes.Load() != probes || s.signed.Load() != signed {
+			t.Errorf("the seller saw %d probes and %d signed requests, want %d and %d", s.probes.Load(), s.signed.Load(), probes, signed)
+		}
+		if got := r.purchase(a, "reuse-1"); !reflect.DeepEqual(got, stored) {
+			t.Errorf("the row changed:\n got  %+v\n want %+v", got, stored)
+		}
+		if r.purchaseCount(a) != count || r.onChain(a) != held {
+			t.Errorf("%d purchases and a wallet of %d, want %d and %d", r.purchaseCount(a), r.onChain(a), count, held)
+		}
+	}
+
+	for _, c := range []struct {
+		name string
+		in   purchases.Input
+	}{
+		{"another url", purchases.Input{URL: s.url("/nft/2"), RequestID: "reuse-1"}},
+		{"another method", purchases.Input{URL: s.url("/nft/1"), RequestID: "reuse-1", Method: http.MethodPost}},
+		{"another body", purchases.Input{URL: s.url("/nft/1"), RequestID: "reuse-1", Body: `{"x":1}`}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			res, err := r.svc.Pay(ctx, a, c.in)
+			if !errors.Is(err, purchases.ErrRequestIDReused) || !reflect.DeepEqual(res, purchases.Result{}) {
+				t.Fatalf("Pay = %+v, %v; want ErrRequestIDReused and no result", res, err)
+			}
+			unchanged(t)
+		})
+	}
+	t.Run("an empty method is GET", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		res, err := r.svc.Pay(ctx, a, purchases.Input{URL: s.url("/nft/1"), RequestID: "reuse-1", Method: http.MethodGet})
+		if err != nil || !reflect.DeepEqual(res, first) {
+			t.Fatalf("Pay = %+v, %v; want the stored result %+v", res, err, first)
+		}
+		unchanged(t)
+	})
 }
 
 func TestP3_Concurrent20SamePayMakesOnePayment(t *testing.T) {
@@ -255,7 +307,7 @@ func TestPay_HungChainRPC_ProcessorUnavailableWithinBound(t *testing.T) {
 	s := newSeller(t, r.anvil)
 	a := r.agent(agentOpts{})
 	hung := wallet.NewChain(hungBackend{}, chaintest.ChainID, chaintest.Token, r.clk, nil)
-	svc := purchases.NewService(r.pool, r.clk, r.budget, hung, r.sealer, purchases.Settings{ChainID: chaintest.ChainID, Token: chaintest.Token, HTTPHosts: []string{"localhost"}})
+	svc := purchases.NewService(r.pool, r.clk, r.budget, hung, r.sealer, testKey, purchases.Settings{ChainID: chaintest.ChainID, Token: chaintest.Token, HTTPHosts: []string{"localhost"}})
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -778,7 +830,7 @@ func TestPay_NoSignatureInRowsResultsOrLogs(t *testing.T) {
 	}
 	// A failing node whose error carries a provider key in its URL.
 	leaky := &faultChain{Chain: wallet.NewChain(urlErrBackend{}, chaintest.ChainID, chaintest.Token, r.clk, nil)}
-	svc := purchases.NewService(r.pool, r.clk, r.budget, leaky, r.sealer, purchases.Settings{ChainID: chaintest.ChainID, Token: chaintest.Token, HTTPHosts: []string{"localhost"}})
+	svc := purchases.NewService(r.pool, r.clk, r.budget, leaky, r.sealer, testKey, purchases.Settings{ChainID: chaintest.ChainID, Token: chaintest.Token, HTTPHosts: []string{"localhost"}})
 	if res, err := svc.Pay(context.Background(), a, purchases.Input{URL: s.url("/nft/1"), RequestID: "leaky-1"}); err != nil || res.Reason != reasons.ProcessorUnavailable {
 		t.Fatalf("leaky chain: %+v, %v", res, err)
 	}
