@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime"
 	"strconv"
 	"sync"
 	"syscall"
@@ -44,7 +45,15 @@ import (
 // linkSyncInterval is how often the links of agents whose issuer lags behind are brought up to date.
 const linkSyncInterval = 30 * time.Second
 
+// version is set at build time (-ldflags "-X main.version=...").
+var version = "dev"
+
 func main() {
+	// Before any configuration, so an image answers it with no environment (the arm64 image check runs it).
+	if len(os.Args) == 2 && os.Args[1] == "--version" {
+		fmt.Println("gateway", version, runtime.GOOS+"/"+runtime.GOARCH)
+		return
+	}
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
 	if err := run(); err != nil {
 		slog.Error("gateway stopped", "error", err)
