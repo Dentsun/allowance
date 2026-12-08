@@ -315,7 +315,11 @@ func (s *Service) Pay(ctx context.Context, agent db.Agent, in Input) (Result, er
 	if ctx.Err() != nil {
 		return s.result(ctx, id) // the caller left: the reconciler settles it
 	}
-	return s.settle(ctx, id, *paying, newPaidReply(paid, callErr), true)
+	rep := newPaidReply(paid, callErr)
+	if err := s.storeReply(ctx, id, rep); err != nil {
+		slog.ErrorContext(ctx, "pay: could not store the seller's reply; settling with it in memory", "purchase_id", id, "error", err)
+	}
+	return s.settle(ctx, id, *paying, rep, true)
 }
 
 // chainDown answers a read of the chain that failed before anything was stored. A caller that left is not the

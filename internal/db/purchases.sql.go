@@ -253,13 +253,16 @@ func (q *Queries) GetWalletKey(ctx context.Context, ref string) ([]byte, error) 
 const listDuePurchases = `-- name: ListDuePurchases :many
 select id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, raw, created_at, updated_at
 from purchases where status in ('reserved', 'paying') and updated_at < $1
+  and (updated_at, id) > ($2::timestamptz, $3::uuid)
   and (rail = 'x402' or status = 'reserved'
-    or (raw->'checkout'->>'token_expires_at')::timestamptz < $2::timestamptz)
+    or (raw->'checkout'->>'token_expires_at')::timestamptz < $4::timestamptz)
 order by updated_at, id limit 100
 `
 
 type ListDuePurchasesParams struct {
 	UpdatedBefore      time.Time
+	AfterUpdatedAt     time.Time
+	AfterID            uuid.UUID
 	TokenExpiredBefore time.Time
 }
 
@@ -283,9 +286,15 @@ type ListDuePurchasesRow struct {
 	UpdatedAt   time.Time
 }
 
-// A paying checkout is due only once its token has expired, so rows not yet due never fill the batch.
+// A paying checkout is due only once its token has expired, so rows not yet due never fill the batch. The reconciler
+// pages with the last row's (updated_at, id); a zero cursor starts from the beginning.
 func (q *Queries) ListDuePurchases(ctx context.Context, arg ListDuePurchasesParams) ([]ListDuePurchasesRow, error) {
-	rows, err := q.db.Query(ctx, listDuePurchases, arg.UpdatedBefore, arg.TokenExpiredBefore)
+	rows, err := q.db.Query(ctx, listDuePurchases,
+		arg.UpdatedBefore,
+		arg.AfterUpdatedAt,
+		arg.AfterID,
+		arg.TokenExpiredBefore,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -454,6 +463,25 @@ func (q *Queries) MarkPurchasePaying(ctx context.Context, arg MarkPurchasePaying
 		arg.UpdatedAt,
 		arg.ID,
 	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const storePurchaseReply = `-- name: StorePurchaseReply :execrows
+update purchases set raw = raw || $1::jsonb where id = $2 and status = 'paying'
+`
+
+type StorePurchaseReplyParams struct {
+	Raw []byte
+	ID  uuid.UUID
+}
+
+// Stores the seller's reply on a purchase still paying, before settlement (ADR 0068). 0 rows means another settler
+// finished it.
+func (q *Queries) StorePurchaseReply(ctx context.Context, arg StorePurchaseReplyParams) (int64, error) {
+	result, err := q.db.Exec(ctx, storePurchaseReply, arg.Raw, arg.ID)
 	if err != nil {
 		return 0, err
 	}

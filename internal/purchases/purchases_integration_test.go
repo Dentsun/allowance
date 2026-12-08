@@ -4,6 +4,7 @@ package purchases_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/big"
@@ -12,12 +13,14 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Dentsun/allowance/internal/budget"
 	"github.com/Dentsun/allowance/internal/chaintest"
@@ -661,6 +664,174 @@ func TestSettle_InvalidatesBalanceCacheBeforeCommit(t *testing.T) {
 	}
 }
 
+// failOnce makes the first update of a purchase that matches when fail with a database error. The sequence counts
+// the attempts, because it keeps its value through the rollback the error causes; a table row would not.
+func failOnce(t *testing.T, pool *pgxpool.Pool, name, when string) {
+	t.Helper()
+	ctx := context.Background()
+	stmts := []string{
+		fmt.Sprintf("create sequence %s", name),
+		fmt.Sprintf(`create function %[1]s() returns trigger language plpgsql as $$
+			begin if nextval('%[1]s') = 1 then raise exception 'injected fault'; end if; return new; end $$`, name),
+		fmt.Sprintf("create trigger %[1]s before update on purchases for each row when (%[2]s) execute function %[1]s()", name, when),
+	}
+	for _, s := range stmts {
+		if _, err := pool.Exec(ctx, s); err != nil {
+			t.Fatalf("failOnce %s: %v", name, err)
+		}
+	}
+}
+
+const (
+	whenSettleWrite = "old.status = 'paying' and new.status <> 'paying'"
+	whenReplyWrite  = "old.status = 'paying' and new.status = 'paying'"
+)
+
+// ADR 0068: the seller's reply is stored before settlement, so a fault in the settle write cannot lose it.
+func TestSettle_DBFaultOnSettle_KeepsSellerReply(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		fault []string
+	}{
+		{"settle write fails once", []string{whenSettleWrite}},
+		{"reply write and settle write each fail once", []string{whenSettleWrite, whenReplyWrite}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			s := newSeller(t, r.anvil)
+			a := r.agent(agentOpts{})
+			for i, when := range tc.fault {
+				failOnce(t, r.pool, fmt.Sprintf("fault_%d", i), when)
+			}
+
+			r.syncClock()
+			if _, err := r.svc.Pay(context.Background(), a, purchases.Input{URL: s.url("/nft/1"), RequestID: "fault-1"}); err == nil {
+				t.Fatal("Pay succeeded although its settle write failed")
+			}
+			p := r.purchase(a, "fault-1")
+			if sr := parseStored(t, p.Raw).SellerResponse; p.Status != "paying" || p.ReservationStatus != "reserved" || sr == nil || sr.Status != 200 {
+				t.Fatalf("after the failed settle: status %s, reservation %s, raw %s", p.Status, p.ReservationStatus, p.Raw)
+			}
+
+			r.clk.Advance(71 * time.Second)
+			if err := r.rec.Once(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			p = r.purchase(a, "fault-1")
+			if p.Status != "approved" || p.ReservationStatus != "committed" || r.used(a) != 1_500_000 || r.onChain(a) != 10*unit-1_500_000 {
+				t.Fatalf("after the reconciler: status %s, reservation %s, counter %d, wallet %d", p.Status, p.ReservationStatus, r.used(a), r.onChain(a))
+			}
+			raw := parseStored(t, p.Raw)
+			if raw.SellerResponse == nil || raw.SellerResponse.Status != 200 || raw.SellerResponse.Body != `{"nft":"1"}` || raw.Settlement.ResolvedBy != "reconciler" {
+				t.Fatalf("raw after the reconciler: %s", p.Raw)
+			}
+			if res := r.pay(a, s.url("/nft/1"), "fault-1"); res.Status != "approved" || res.SellerResponse == nil {
+				t.Fatalf("replay: %+v", res)
+			}
+		})
+	}
+}
+
+// The caller and the reconciler settle one paying purchase whose token says spent: exactly one wins the
+// compare-and-set, the money is counted once, and the stored reply survives the winner's write.
+func TestSettle_TwoSettlersEndWithOneWinner(t *testing.T) {
+	r := newRig(t)
+	s := newSeller(t, r.anvil)
+	s.setMode(modeSettleThen500)
+	a := r.agent(agentOpts{})
+	var first atomic.Bool
+	r.chain.set(func(f *faultChain) {
+		f.onInvalidate = func() { // the caller's, right before its own compare-and-set
+			if !first.CompareAndSwap(false, true) {
+				return
+			}
+			r.clk.Advance(71 * time.Second)
+			if err := r.rec.Once(context.Background()); err != nil {
+				t.Errorf("Once: %v", err)
+			}
+		}
+	})
+
+	res := r.pay(a, s.url("/nft/1"), "two-1")
+	if res.Status != "paid_no_delivery" {
+		t.Fatalf("caller's result = %+v", res)
+	}
+	if again := r.pay(a, s.url("/nft/1"), "two-1"); !reflect.DeepEqual(again, res) {
+		t.Fatalf("replay differs: %+v, first %+v", again, res)
+	}
+	p := r.purchase(a, "two-1")
+	if p.ReservationStatus != "committed" || r.reservationCount(a) != 1 || r.used(a) != 1_500_000 || r.onChain(a) != 10*unit-1_500_000 || s.signed.Load() != 1 {
+		t.Fatalf("reservation %s (%d rows), counter %d, wallet %d, signed %d", p.ReservationStatus, r.reservationCount(a), r.used(a), r.onChain(a), s.signed.Load())
+	}
+	raw := parseStored(t, p.Raw)
+	if raw.Settlement.ResolvedBy != "reconciler" || raw.Settlement.ReplyStatus != 500 || raw.SellerResponse == nil || raw.SellerResponse.Status != 500 {
+		t.Fatalf("raw = %s, want the reconciler's settlement with the stored 500 reply", p.Raw)
+	}
+}
+
+// ADR 0068: a refusal with an unspent authorization still waits out the window, and the expiry names the refusal.
+func TestSettle_SellerRefusalUnspent_WaitsThenExpiresWithReason(t *testing.T) {
+	r := newRig(t)
+	s := newSeller(t, r.anvil)
+	s.setMode(mode500)
+	a := r.agent(agentOpts{})
+	done := r.payAsync(context.Background(), a, s.url("/nft/1"), "refused-1")
+
+	r.waitFor("the chain to be asked three times", func() bool { return r.chain.authorizationCalls() >= 3 })
+	stillPaying := func(when string) {
+		t.Helper()
+		select {
+		case res := <-done:
+			t.Fatalf("%s: Pay answered inside the window: %+v", when, res)
+		default:
+		}
+		p := r.purchase(a, "refused-1")
+		if p.Status != "paying" || p.ReservationStatus != "reserved" || r.used(a) != 1_500_000 {
+			t.Fatalf("%s: status %s, reservation %s, counter %d", when, p.Status, p.ReservationStatus, r.used(a))
+		}
+		raw := parseStored(t, p.Raw)
+		if raw.SellerResponse == nil || raw.SellerResponse.Status != 500 || raw.Settlement.ReplyReason != "seller_error" {
+			t.Fatalf("%s: the reply is not stored before settlement: %s", when, p.Raw)
+		}
+	}
+	stillPaying("at once")
+
+	// The signed window is 60 seconds from signing and the slack 10, so 68 seconds on is still inside it.
+	r.clk.Advance(68 * time.Second)
+	n := r.chain.authorizationCalls()
+	r.waitFor("two more reads of the token", func() bool { return r.chain.authorizationCalls() >= n+2 })
+	stillPaying("68 seconds on")
+
+	r.clk.Advance(3 * time.Second)
+	res := <-done
+	if res.Status != "expired" || res.Reason != reasons.PaymentExpired || !res.Retryable || !strings.Contains(res.Message, "refused the payment (HTTP 500, seller_error)") {
+		t.Fatalf("result = %+v", res)
+	}
+	p := r.purchase(a, "refused-1")
+	if p.Status != "expired" || p.ReservationStatus != "released" || r.used(a) != 0 || r.onChain(a) != 10*unit {
+		t.Fatalf("status %s, reservation %s, counter %d, wallet %d", p.Status, p.ReservationStatus, r.used(a), r.onChain(a))
+	}
+}
+
+// storedRaw is the part of a purchase's raw detail the settlement tests read.
+type storedRaw struct {
+	SellerResponse *purchases.SellerResponse `json:"seller_response"`
+	Settlement     struct {
+		ResolvedBy  string `json:"resolved_by"`
+		ReplyStatus int    `json:"reply_status"`
+		ReplyReason string `json:"reply_reason"`
+	} `json:"settlement"`
+}
+
+func parseStored(t *testing.T, raw string) storedRaw {
+	t.Helper()
+	var s storedRaw
+	if err := json.Unmarshal([]byte(raw), &s); err != nil {
+		t.Fatalf("raw %q: %v", raw, err)
+	}
+	return s
+}
+
 // B9: a crash after the signed payment is stored. The reconciler finishes it and nothing is paid twice.
 
 // crashAfterPaying leaves a purchase paying: a seller that holds the payment, and a caller that goes away.
@@ -781,6 +952,55 @@ func TestReconciler_SkipsFreshAndInWindow(t *testing.T) {
 	}
 	if n := r.chain.authorizationCalls(); n != 0 {
 		t.Fatalf("the reconciler asked the token %d times about a payment still inside its window", n)
+	}
+}
+
+// ADR 0068: one pass pages through every due purchase, so 100 rows that stay paying cannot hide the rest.
+func TestReconciler_PagesPastOneHundredStuckRows(t *testing.T) {
+	r := newRig(t)
+	a := r.agent(agentOpts{})
+	ctx := context.Background()
+	var stuck, due []string
+	for i := range 100 {
+		stuck = append(stuck, fmt.Sprintf("stuck-%03d", i))
+	}
+	for i := range 50 {
+		due = append(due, fmt.Sprintf("due-%03d", i))
+	}
+	for _, key := range append(append([]string{}, stuck...), due...) {
+		out, err := r.budget.Reserve(ctx, budget.Request{AgentID: a.ID, DedupeKey: key, Rail: "x402", Source: "wallet", SellerHost: "localhost", Currency: "USDC", AmountMicro: 10_000})
+		if err != nil || out.Reservation == nil {
+			t.Fatalf("Reserve %s: %+v, %v", key, out, err)
+		}
+	}
+	// Paying, old enough to list and sorted first, but inside their signed window: the reconciler skips them.
+	payment := fmt.Sprintf(`{"payment":{"from":"0x1","to":"0x2","nonce":"0x3","valid_before":%d}}`, r.clk.Now().Unix()+3600)
+	if _, err := r.pool.Exec(ctx, `update purchases set status = 'paying', raw = raw || $2::jsonb, updated_at = $3
+		where agent_id = $1 and dedupe_key like 'stuck-%'`, a.ID, payment, r.clk.Now().Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, "update purchases set updated_at = $2 where agent_id = $1 and dedupe_key like 'due-%'", a.ID, r.clk.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	r.clk.Advance(2*time.Minute + time.Second)
+	onePass, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if err := r.rec.Once(onePass); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range due {
+		if p := r.purchase(a, key); p.Status != "expired" || p.ReservationStatus != "released" {
+			t.Fatalf("%s: status %s, reservation %s; the pass never reached it", key, p.Status, p.ReservationStatus)
+		}
+	}
+	for _, key := range stuck {
+		if p := r.purchase(a, key); p.Status != "paying" {
+			t.Fatalf("%s: status %s, want paying inside its window", key, p.Status)
+		}
+	}
+	if n := r.chain.authorizationCalls(); n != 0 {
+		t.Fatalf("the reconciler asked the token %d times about payments still inside their window", n)
 	}
 }
 

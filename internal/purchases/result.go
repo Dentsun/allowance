@@ -85,7 +85,7 @@ type payment struct {
 
 // settlementDetail records how a payment was settled, for the owner reading the purchase.
 type settlementDetail struct {
-	ResolvedBy  string         `json:"resolved_by"` // caller or reconciler
+	ResolvedBy  string         `json:"resolved_by,omitempty"` // caller or reconciler; empty on a reply stored before settlement
 	ReplyStatus int            `json:"reply_status,omitempty"`
 	ReplyReason reasons.Reason `json:"reply_reason,omitempty"`
 }
@@ -125,6 +125,9 @@ func resultFor(p db.GetPurchaseRow) Result {
 	case "expired":
 		r.Status, r.Reason, r.Retryable, r.SellerResponse = "expired", reasons.PaymentExpired, true, st.SellerResponse
 		r.Message = MessageFor(budget.Decline{Reason: reasons.PaymentExpired}) + advice(p.Rail, false)
+		if st.Settlement != nil && st.Settlement.ReplyStatus >= 400 && st.Settlement.ReplyReason != "" {
+			r.Message = fmt.Sprintf("The seller refused the payment (HTTP %d, %s). ", st.Settlement.ReplyStatus, st.Settlement.ReplyReason) + r.Message
+		}
 	case "declined":
 		d := budget.Decline{Reason: reasons.Reason(p.Reason)}
 		if st.Decline != nil {
