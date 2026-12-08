@@ -7,15 +7,15 @@ import (
 	"github.com/Dentsun/allowance/internal/ratelimit"
 )
 
-// limitSignup refuses a sign-up over its client address's limit. It runs before the idempotency transaction, so a
-// refused sign-up takes no pool connection and hashes no password.
-func limitSignup(l *ratelimit.Limiter, trusted []netip.Prefix) func(http.Handler) http.Handler {
+// limitAddress refuses a call to route (method and pattern) over its client address's limit. It runs before the
+// idempotency transaction, so a refused sign-up or log-in takes no pool connection and hashes no password.
+func limitAddress(route, reason string, l *ratelimit.Limiter, trusted []netip.Prefix) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method+" "+routePattern(r) == http.MethodPost+" /v1/owners" {
+			if r.Method+" "+routePattern(r) == route {
 				if ok, retry := l.Allow(ratelimit.ClientIP(r, trusted)); !ok {
 					ratelimit.SetRetryAfter(w.Header(), retry)
-					writeError(w, http.StatusTooManyRequests, reasonTooManySignups)
+					writeError(w, http.StatusTooManyRequests, reason)
 					return
 				}
 			}

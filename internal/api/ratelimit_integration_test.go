@@ -146,3 +146,75 @@ func TestSignup_TrustedProxy_LimitsTheForwardedClient(t *testing.T) {
 		t.Errorf("a direct client that changed its X-Forwarded-For: %d, want 429", code)
 	}
 }
+
+const tooManyLogins = "Too many log-in attempts. Try again later."
+
+func (e *env) withLoginLimits(address, email *ratelimit.Limiter) {
+	e.deps.LoginAddressLimit, e.deps.LoginEmailLimit = address, email
+	e.h = api.NewRouter(e.deps)
+}
+
+func (e *env) logInFrom(remote, email string) *httptest.ResponseRecorder {
+	return e.postFrom(remote, "/v1/sessions", "", jsonBody(email, fakePassword))
+}
+
+// assertLoginRefused checks the one 429 every log-in refusal answers, whichever limit refused it.
+func assertLoginRefused(t *testing.T, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != "1800" {
+		t.Fatalf("refused log-in: %d, Retry-After %q; want 429 and 1800", rec.Code, rec.Header().Get("Retry-After"))
+	}
+	var body api.Error
+	decode(t, rec, &body)
+	if body.Reason != "too_many_logins" || body.Message != tooManyLogins {
+		t.Errorf("refusal body %+v", body)
+	}
+}
+
+func TestLogin_OverAddressLimit_Refused(t *testing.T) {
+	e := newEnv(t)
+	e.signUpToken("a@example.com")
+	e.withLoginLimits(ratelimit.New(rate.Every(time.Hour/2), 2, e.clk), nil)
+	for _, email := range []string{"a@example.com", "nobody@example.com"} {
+		if rec := e.logInFrom("203.0.113.7:4000", email); rec.Code != http.StatusOK && rec.Code != http.StatusUnauthorized {
+			t.Fatalf("log-in %s inside the limit: %d %s", email, rec.Code, rec.Body)
+		}
+	}
+	acquired := e.pool.Stat().AcquireCount()
+	assertLoginRefused(t, e.logInFrom("203.0.113.7:4001", "a@example.com"))
+	if n := e.pool.Stat().AcquireCount(); n != acquired {
+		t.Errorf("the refused log-in took %d pool connections, want none", n-acquired)
+	}
+	if rec := e.logInFrom("198.51.100.9:4000", "a@example.com"); rec.Code != http.StatusOK {
+		t.Errorf("another address was refused: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// The email limit answers alike for a registered and an unknown email, before any database read, so a 429 never
+// tells whether an email exists.
+func TestLogin_OverEmailLimit_Refused(t *testing.T) {
+	e := newEnv(t)
+	e.signUpToken("a@example.com")
+	e.withLoginLimits(nil, ratelimit.New(rate.Every(time.Hour/2), 2, e.clk))
+	var refused [2]string
+	for i, email := range []string{"a@example.com", "never@example.com"} {
+		for j, remote := range []string{"203.0.113.1:4000", "203.0.113.2:4000"} {
+			if rec := e.logInFrom(remote, email); rec.Code != http.StatusOK && rec.Code != http.StatusUnauthorized {
+				t.Fatalf("log-in %d for %s inside the limit: %d %s", j, email, rec.Code, rec.Body)
+			}
+		}
+		acquired := e.pool.Stat().AcquireCount()
+		rec := e.logInFrom("203.0.113.3:4000", strings.ToUpper(email[:1])+email[1:])
+		assertLoginRefused(t, rec)
+		if n := e.pool.Stat().AcquireCount(); n != acquired {
+			t.Errorf("the refused log-in for %s took %d pool connections, want none", email, n-acquired)
+		}
+		refused[i] = rec.Body.String()
+	}
+	if refused[0] != refused[1] {
+		t.Errorf("a known and an unknown email are refused differently:\n%s\n%s", refused[0], refused[1])
+	}
+	if rec := e.logInFrom("203.0.113.3:4000", "b@example.com"); rec.Code != http.StatusUnauthorized {
+		t.Errorf("another email was refused: %d %s", rec.Code, rec.Body)
+	}
+}

@@ -51,9 +51,13 @@ type Deps struct {
 	Withdrawals *purchases.Service
 	// SignupLimit limits sign-ups per client address, the address read through TrustedProxies. AgentLimit limits each
 	// agent on the runner routes; the gateway gives /mcp the same one. Nil means no limit (ADR 0056).
-	SignupLimit    *ratelimit.Limiter
-	AgentLimit     *ratelimit.Limiter
-	TrustedProxies []netip.Prefix
+	SignupLimit *ratelimit.Limiter
+	AgentLimit  *ratelimit.Limiter
+	// LoginAddressLimit limits log-ins per client address and LoginEmailLimit per normalized email, each in its own
+	// map so one cannot crowd out the other. Nil means no limit (ADR 0063).
+	LoginAddressLimit *ratelimit.Limiter
+	LoginEmailLimit   *ratelimit.Limiter
+	TrustedProxies    []netip.Prefix
 	// Faucet grants each new agent testnet USDC (ADR 0055). Nil means the faucet is off.
 	Faucet *Faucet
 }
@@ -78,7 +82,8 @@ func NewRouter(d Deps) http.Handler {
 		d.ActivityPoll = time.Second
 	}
 	srv := &server{pool: d.Pool, tokens: d.Tokens, wallets: d.Wallets, clock: d.Clock, issuers: d.Issuers, issuerSecrets: d.IssuerSecrets, links: d.Links,
-		tasks: d.Tasks, balances: d.Balances, activityPoll: d.ActivityPoll, done: d.Done, withdrawals: d.Withdrawals, faucet: d.Faucet}
+		tasks: d.Tasks, balances: d.Balances, activityPoll: d.ActivityPoll, done: d.Done, withdrawals: d.Withdrawals, faucet: d.Faucet,
+		loginEmailLimit: d.LoginEmailLimit}
 	// The runner routes take an agent key, not an owner token, so they sit outside /v1 and its guard, as /mcp does.
 	if d.Tasks != nil {
 		r.Group(func(runner chi.Router) {
@@ -90,7 +95,10 @@ func NewRouter(d Deps) http.Handler {
 	// A group, not ChiServerOptions.Middlewares: the generated wrapper binds parameters before those run,
 	// so a missing header would answer 400 where an unauthenticated caller must get 401.
 	r.Group(func(v1 chi.Router) {
-		v1.Use(noStore, limitBody, limitSignup(d.SignupLimit, d.TrustedProxies), guard(d.Tokens), scope(d.Pool), idempotency(d.Pool, d.FingerprintKey, d.Replies))
+		v1.Use(noStore, limitBody,
+			limitAddress(http.MethodPost+" /v1/owners", reasonTooManySignups, d.SignupLimit, d.TrustedProxies),
+			limitAddress(http.MethodPost+" /v1/sessions", reasonTooManyLogins, d.LoginAddressLimit, d.TrustedProxies),
+			guard(d.Tokens), scope(d.Pool), idempotency(d.Pool, d.FingerprintKey, d.Replies))
 		HandlerWithOptions(srv, ChiServerOptions{
 			BaseRouter: v1,
 			ErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, _ error) {

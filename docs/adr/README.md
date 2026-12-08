@@ -80,6 +80,10 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 - 0057 Card last four from the agent's own issuer link
 - 0058 Batched balances on the agents list, and today's split from reservations
 
+## Sprint 5 decisions
+
+- 0063 Log-in limits: per client address and per email, the same refusal for known and unknown emails (supersedes 0056 in part)
+
 ## Adding one
 
 Take the next free number, copy the shape of the nearest existing ADR (context, options considered, decision, consequences), and add a line to the matching group above in the same change.
