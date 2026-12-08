@@ -195,7 +195,9 @@ images-arm64-check:
 # context is checked before anything is written or applied, which is why the file is not a prerequisite. The file is
 # never overwritten: a new master key orphans every sealed key and a new Postgres password no longer matches the
 # volume, so to start again delete the file and run make k3d-down. The faucet and relayer keys come from the
-# environment when set there; set both or neither. No value is printed.
+# environment when the file is first written; set both or neither. To add them later, append both lines to the file
+# by hand, run this again, then restart the gateway (rollout restart deployment/gateway), which reads its Secret only
+# at start. No value is printed.
 hosted-secrets:
 	@ctx="$(HOSTED_CONTEXT)"; [ -n "$$ctx" ] || ctx=$$($(KUBECTL) config current-context 2>/dev/null || true); \
 	case "$$ctx" in k3d-*) ;; *) echo "hosted-secrets: refusing context $$ctx; only a k3d-* context is allowed"; exit 1 ;; esac; \
