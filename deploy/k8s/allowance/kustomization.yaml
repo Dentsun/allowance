@@ -1,0 +1,17 @@
+# The hosted Allowance base (ADR 0059). Drizzle's deploy script applies it after make hosted-secrets, and replaces the
+# placeholder host allowance.localhost and the Drizzle URL in its own overlay.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: allowance
+# The Secret allowance-secrets is not listed: make hosted-secrets owns it, and a Secret here would blank its values.
+resources:
+  - namespace.yaml
+  - configmap.yaml
+  - postgres.yaml
+  - gateway.yaml
+  - ingress.yaml
+  - reset-cronjob.yaml
+  - demo-cronjob.yaml
+images:
+  - name: allowance-gateway
+    newTag: latest

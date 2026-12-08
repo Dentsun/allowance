@@ -67,6 +67,11 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(`{}`))
 	case "POST /v1/sessions":
+		if in["email"] == "loginlimited@example.com" {
+			w.Header().Set("Retry-After", "900")
+			fail(http.StatusTooManyRequests, "too_many_logins")
+			return
+		}
 		if in["password"] != password {
 			fail(http.StatusUnauthorized, "invalid_credentials")
 			return
@@ -580,5 +585,48 @@ func TestSignup_TheAPISeesTheForwardedFor(t *testing.T) {
 	g.h.ServeHTTP(httptest.NewRecorder(), req)
 	if !slices.Equal(g.api.forwarded, []string{"6.6.6.6", "198.51.100.1"}) {
 		t.Errorf("the API saw X-Forwarded-For %q", g.api.forwarded)
+	}
+}
+
+// Every page form is parsed under the agent forms' cap, far below the API's 1 MiB, so an oversized one is a 413 that
+// never reaches the API.
+func TestPageForms_OversizedBodyRefused(t *testing.T) {
+	g := newRig(t)
+	cookie := g.login(t)
+	sent := len(g.api.keys)
+	big := url.Values{"email": {strings.Repeat("a", 1<<20+1)}, "idem": {"k"}}
+	for _, path := range []string{"/signup", "/login", "/logout", "/agents", "/connections", "/connections/delete"} {
+		if rec := g.do(http.MethodPost, path, big, cookie); rec.Code != http.StatusRequestEntityTooLarge {
+			t.Errorf("POST %s over 1 MiB = %d, want 413", path, rec.Code)
+		}
+	}
+	if len(g.api.keys) != sent {
+		t.Errorf("an oversized form reached the API: %q", g.api.keys[sent:])
+	}
+}
+
+func TestLogin_TooManyAttempts_Shows429(t *testing.T) {
+	g := newRig(t)
+	rec := g.do(http.MethodPost, "/login", url.Values{"email": {"loginlimited@example.com"}, "password": {password}}, nil)
+	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != "900" {
+		t.Fatalf("login = %d, Retry-After %q; want 429 and the API's 900", rec.Code, rec.Header().Get("Retry-After"))
+	}
+	if body := rec.Body.String(); !strings.Contains(body, "Too many log-in attempts. Try again later.") || strings.Contains(body, "wrong") {
+		t.Errorf("the page does not show the limit sentence alone: %s", body)
+	}
+	if sessionCookie(t, rec) != nil {
+		t.Error("a refused log-in set a session cookie")
+	}
+}
+
+// The sign-up's own log-in can be refused too; the owner exists by then, so the page still sends them to log in.
+func TestSignup_FollowUpLoginLimited_StillRedirectsToLogin(t *testing.T) {
+	g := newRig(t)
+	rec := g.do(http.MethodPost, "/signup", url.Values{"email": {"loginlimited@example.com"}, "password": {password}}, nil)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/login" {
+		t.Errorf("signup = %d %q, want a redirect to /login", rec.Code, rec.Header().Get("Location"))
+	}
+	if sessionCookie(t, rec) != nil || rec.Header().Get("Retry-After") != "" {
+		t.Errorf("cookie %v, Retry-After %q; want neither", sessionCookie(t, rec), rec.Header().Get("Retry-After"))
 	}
 }

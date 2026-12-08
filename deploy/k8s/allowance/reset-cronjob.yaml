@@ -1,0 +1,50 @@
+# The nightly demo reset (ADR 0060): resetdemo sweeps every agent wallet's USDC to the faucet pool, then drops and
+# recreates the schema and migrates it. It never deletes rows, so the activity log's trigger (ADR 0041) holds.
+#
+# Required order. resetdemo refuses while the gateway answers /readyz, and nothing in the cluster stops the gateway yet
+# (who scales it is a pending decision in ADR 0060), so until that lands the operator runs:
+#   1. kubectl -n allowance scale deployment/gateway --replicas=0, then wait until its pod is gone;
+#   2. kubectl -n allowance create job --from=cronjob/allowance-reset allowance-reset-now, and wait for it to complete;
+#   3. kubectl -n allowance scale deployment/gateway --replicas=1.
+# Left to the schedule alone, the Job finds the gateway up and exits 1 without touching anything.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: allowance-reset
+spec:
+  schedule: "0 3 * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  # A run missed by more than 30 seconds is skipped. With the 540 s active deadline below, the latest a reset can end
+  # is 570 s after 03:00, still before the 03:10 demo.
+  startingDeadlineSeconds: 30
+  jobTemplate:
+    spec:
+      # One try a night: the sweep waits up to five minutes and the migration up to 30 seconds, and the Job is stopped
+      # at nine minutes, before the demo starts.
+      backoffLimit: 0
+      activeDeadlineSeconds: 540
+      template:
+        spec:
+          restartPolicy: Never
+          enableServiceLinks: false
+          containers:
+            - name: resetdemo
+              image: allowance-gateway
+              imagePullPolicy: IfNotPresent
+              command: ["resetdemo"]
+              # ALLOWANCE_RESET_CONFIRM comes from the ConfigMap, the database URL and the keys from the Secret.
+              envFrom:
+                - configMapRef:
+                    name: allowance-config
+                - secretRef:
+                    name: allowance-secrets
+              env:
+                # The Service, never the public host: Traefik answers there even when the gateway is down.
+                - name: ALLOWANCE_GATEWAY_URL
+                  value: http://gateway:8081
+              resources:
+                requests:
+                  memory: 64Mi
+                limits:
+                  memory: 128Mi

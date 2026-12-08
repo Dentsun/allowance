@@ -4,6 +4,8 @@ status: accepted
 
 # Rate limits
 
+Superseded in part by [ADR 0063](0063-log-in-limits.md) (log-in).
+
 Picked by Claude, approved by Denton, 2026-12-07. Builds on [ADR 0019](0019-mcp-server.md), [ADR 0024](0024-idempotency-keys.md) and [ADR 0053](0053-hosted-mode.md).
 
 ## Context

@@ -78,6 +78,17 @@ paths:
                 $ref: '#/components/schemas/Error'
         '413':
           $ref: '#/components/responses/RequestTooLarge'
+        '429':
+          description: Too many log-ins from this client address or for this email (reason too_many_logins). The answer is the same whether the email is registered or not.
+          headers:
+            Retry-After:
+              description: Seconds until a log-in may be tried again.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /v1/owners/me:
     get:
       operationId: getOwner

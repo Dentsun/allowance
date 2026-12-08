@@ -20,7 +20,7 @@ import (
 	"github.com/Dentsun/allowance/internal/purchases"
 )
 
-// maxFormBytes caps a form on the agent page's routes. The largest field is a 4000-character task prompt, which is at
+// maxFormBytes caps every page form. The largest field is a 4000-character task prompt, which is at
 // most about 48 KB once percent-encoded; Go's default is 10 MB before the API's own 1 MiB limit.
 const maxFormBytes = 64 << 10
 

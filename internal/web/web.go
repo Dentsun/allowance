@@ -53,12 +53,12 @@ func New(d Deps) http.Handler {
 	page := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, guard.Handler(secure(h))) }
 	page("GET /{$}", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/agents", http.StatusSeeOther) })
 	page("GET /signup", s.signupForm)
-	page("POST /signup", s.signup)
+	page("POST /signup", capForm(s.signup))
 	page("GET /login", s.loginForm)
-	page("POST /login", s.login)
-	page("POST /logout", s.logout)
+	page("POST /login", capForm(s.login))
+	page("POST /logout", capForm(s.logout))
 	page("GET /agents", s.agents)
-	page("POST /agents", s.createAgent)
+	page("POST /agents", capForm(s.createAgent))
 	page("GET /agents/{id}", s.agentDetail)
 	page("GET /agents/{id}/activity/stream", s.activityStream)
 	page("POST /agents/{id}/freeze", capForm(s.freeze))
@@ -70,8 +70,8 @@ func New(d Deps) http.Handler {
 	page("POST /agents/{id}/card/allocate", capForm(s.allocateCard))
 	page("POST /agents/{id}/card/return", capForm(s.returnCard))
 	page("GET /connections", s.connections)
-	page("POST /connections", s.link)
-	page("POST /connections/delete", s.unlink)
+	page("POST /connections", capForm(s.link))
+	page("POST /connections/delete", capForm(s.unlink))
 	assets, _ := fs.Sub(static, "static")
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(assets)))
 	return mux
@@ -200,29 +200,40 @@ func (s *server) signup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The owner exists now, so if the log-in that follows fails the log-in form is the place to retry.
-	s.startSession(w, r, creds, func(string) { http.Redirect(w, r, "/login", http.StatusSeeOther) })
+	s.startSession(w, r, creds, func(string, int, string) { http.Redirect(w, r, "/login", http.StatusSeeOther) })
 }
 
 func (s *server) login(w http.ResponseWriter, r *http.Request) {
 	email := strings.TrimSpace(r.PostFormValue("email"))
 	creds := api.Credentials{Email: email, Password: r.PostFormValue("password")}
-	s.startSession(w, r, creds, func(msg string) { render(w, r, loginPage(formPage{Email: email, Error: msg})) })
+	s.startSession(w, r, creds, func(msg string, status int, retry string) {
+		if status == http.StatusTooManyRequests {
+			w.Header().Set("Retry-After", retry)
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(status)
+		}
+		render(w, r, loginPage(formPage{Email: email, Error: msg}))
+	})
 }
 
 const serverTrouble = "Something went wrong on our side. Try again in a moment."
 
-// startSession logs in with creds, sets the cookie and goes to the agents page; otherwise it calls fail with a message.
-func (s *server) startSession(w http.ResponseWriter, r *http.Request, creds api.Credentials, fail func(msg string)) {
-	status, body := s.call(r, http.MethodPost, "/v1/sessions", "", "", creds)
+// startSession logs in with creds, sets the cookie and goes to the agents page; otherwise it calls fail with a message,
+// the API's status and its Retry-After. It writes no status itself, because the sign-up's fail answers with a redirect.
+func (s *server) startSession(w http.ResponseWriter, r *http.Request, creds api.Credentials, fail func(msg string, status int, retry string)) {
+	rec := s.send(r, http.MethodPost, "/v1/sessions", "", "", creds)
+	status, retry := rec.Code, rec.Header().Get("Retry-After")
 	var session api.Session
 	switch {
-	case status == http.StatusOK && json.Unmarshal(body, &session) == nil:
+	case status == http.StatusOK && json.Unmarshal(rec.Body.Bytes(), &session) == nil:
 		s.setSession(w, r, session.Token)
 		http.Redirect(w, r, "/agents", http.StatusSeeOther)
+	case status == http.StatusTooManyRequests:
+		fail("Too many log-in attempts. Try again later.", status, retry)
 	case status >= 500:
-		fail(serverTrouble)
+		fail(serverTrouble, status, retry)
 	default:
-		fail("The email or password is wrong.")
+		fail("The email or password is wrong.", status, retry)
 	}
 }
 

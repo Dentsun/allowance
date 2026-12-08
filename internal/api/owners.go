@@ -17,6 +17,7 @@ import (
 	"github.com/Dentsun/allowance/internal/links"
 	"github.com/Dentsun/allowance/internal/owners"
 	"github.com/Dentsun/allowance/internal/purchases"
+	"github.com/Dentsun/allowance/internal/ratelimit"
 	"github.com/Dentsun/allowance/internal/tasks"
 	"github.com/Dentsun/allowance/internal/wallet"
 )
@@ -41,6 +42,8 @@ type server struct {
 	done         <-chan struct{}
 	withdrawals  *purchases.Service
 	faucet       *Faucet
+	// loginEmailLimit limits log-ins per normalized email; nil means no limit.
+	loginEmailLimit *ratelimit.Limiter
 }
 
 func (s *server) q(r *http.Request) *db.Queries {
@@ -122,6 +125,12 @@ func (s *server) CreateSession(w http.ResponseWriter, r *http.Request, _ CreateS
 	email, emailErr := owners.NormalizeEmail(in.Email)
 	if emailErr != nil || owners.ValidatePassword(in.Password) != nil {
 		writeError(w, http.StatusUnauthorized, reasonInvalidCredentials)
+		return
+	}
+	// Before the owner read and any hash, so a refusal reads alike for a known and an unknown email (ADR 0063).
+	if ok, retry := s.loginEmailLimit.Allow(email); !ok {
+		ratelimit.SetRetryAfter(w.Header(), retry)
+		writeError(w, http.StatusTooManyRequests, reasonTooManyLogins)
 		return
 	}
 	row, err := s.q(r).GetOwnerByEmail(r.Context(), email)

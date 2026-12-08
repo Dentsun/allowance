@@ -1,0 +1,17 @@
+# The nightly demo on the hosted cluster (ADR 0064): a new agent on the public gateway gets its faucet grant and shows it
+# in its budget, with no model, no operator money and no seller. scenarios/demo.yaml goes on to pay the sample seller,
+# which exists only on the Compose stack: it is plain http, and a production gateway refuses plain-http sellers. Add
+# the payment here when the hosted Shop3 sells over x402 (see docs/demo.md). No agent has a fund: line, because the
+# runner refuses to mint when ALLOWANCE_HOSTED is set.
+name: Demo (hosted)
+description: A new hosted agent waits for its faucet grant and reads its funded budget
+agents:
+  - id: visitor
+    rules: {per_purchase: "1.50", daily: "5.00", any_seller: true}
+steps:
+  # The scenario format has no polling step, so this is a fixed wait: the faucet's pass runs every 30 seconds and the
+  # grant lands in one block, so 90 seconds leaves three passes.
+  - wait: 90s
+  - tool: get_budget
+    expect:
+      wallet: {available: "2.00", reserved: "0.00"}

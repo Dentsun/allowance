@@ -32,10 +32,23 @@ SMOKE_EXTRA := deploy/compose/compose.shop3.yml deploy/compose/compose.smoke.yml
 DRIZZLECTL = $(BIN)/drizzlectl$(shell go env GOEXE)
 SMOKE_ENV = ALLOWANCE_DRIZZLE_URL=http://127.0.0.1:8090 DRIZZLECTL="$(DRIZZLECTL)"
 
-.PHONY: help tools gen check-gen lint test test-contracts test-int test-e2e test-e2e-shop3 test-e2e-hosted test-ui test-ui-headed up down demo smoke smoke-down smoke-testnet
+# The hosted deploy (ADRs 0059 and 0061). One gateway image, tagged IMAGE_TAG, built for one platform per call: a
+# two-platform --load needs Docker's containerd image store, and the VM builds natively.
+IMAGE_TAG ?= latest
+IMAGE_PLATFORM ?= linux/$(shell go env GOARCH)
+GATEWAY_BUILD = docker buildx build --load --build-arg VERSION=$(IMAGE_TAG) -f deploy/compose/gateway.Dockerfile
+K3D ?= k3d
+KUBECTL ?= kubectl
+K3D_CLUSTER := allowance
+K3D_KUBECTL = $(KUBECTL) --context k3d-$(K3D_CLUSTER) -n allowance
+# The Secret's values, which git ignores (.env.*). HOSTED_CONTEXT, when set, is used instead of the current context.
+HOSTED_SECRETS_FILE ?= deploy/k8s/allowance/.env.hosted
+HOSTED_CONTEXT ?=
+
+.PHONY: help tools gen check-gen lint test test-contracts test-int test-e2e test-e2e-shop3 test-e2e-hosted test-ui test-ui-headed up down demo smoke smoke-down smoke-testnet images images-arm64-check hosted-secrets k3d-check k3d-demo k3d-down
 
 help:
-	@echo "targets: tools gen check-gen lint test test-contracts test-int test-e2e test-e2e-shop3 test-e2e-hosted test-ui test-ui-headed up down demo smoke smoke-down smoke-testnet"
+	@echo "targets: tools gen check-gen lint test test-contracts test-int test-e2e test-e2e-shop3 test-e2e-hosted test-ui test-ui-headed up down demo smoke smoke-down smoke-testnet images images-arm64-check hosted-secrets k3d-check k3d-demo k3d-down"
 
 # sqlc and goose need Go 1.26 or newer, so go install must be allowed to download it.
 tools:
@@ -169,3 +182,67 @@ smoke-testnet:
 	@if [ "$$ALLOWANCE_CHAIN_ID" = 31337 ]; then echo "smoke-testnet: ALLOWANCE_CHAIN_ID is the local Anvil's; set the testnet's"; exit 1; fi
 	$(MAKE) up COMPOSE_EXTRA=deploy/compose/compose.testnet.yml
 	go test -tags "e2e testnet" -count=1 -v -run TestTestnet_ ./test/e2e/
+
+images:
+	$(GATEWAY_BUILD) --platform $(IMAGE_PLATFORM) -t allowance-gateway:$(IMAGE_TAG) .
+
+# The VM is arm64: the image is built for it under emulation and its binary must start and report linux/arm64.
+images-arm64-check:
+	$(GATEWAY_BUILD) --platform linux/arm64 -t allowance-gateway:$(IMAGE_TAG)-arm64 .
+	ALLOWANCE_ARM64_IMAGE=allowance-gateway:$(IMAGE_TAG)-arm64 go test -tags images -count=1 -run TestImages_ArmBinaryStarts ./test/images/
+
+# Writes the Secret's values once and applies them as allowance-secrets, only to a k3d-* context (ADR 0061). The
+# context is checked before anything is written or applied, which is why the file is not a prerequisite. The file is
+# never overwritten: a new master key orphans every sealed key and a new Postgres password no longer matches the
+# volume, so to start again delete the file and run make k3d-down. The faucet and relayer keys come from the
+# environment when the file is first written; set both or neither. To add them later, append both lines to the file
+# by hand, run this again, then restart the gateway (rollout restart deployment/gateway), which reads its Secret only
+# at start. No value is printed.
+hosted-secrets:
+	@ctx="$(HOSTED_CONTEXT)"; [ -n "$$ctx" ] || ctx=$$($(KUBECTL) config current-context 2>/dev/null || true); \
+	case "$$ctx" in k3d-*) ;; *) echo "hosted-secrets: refusing context $$ctx; only a k3d-* context is allowed"; exit 1 ;; esac; \
+	if [ ! -e "$(HOSTED_SECRETS_FILE)" ]; then \
+		umask 077; jwt=$$(openssl rand -hex 32); master=$$(openssl rand -hex 32); pg=$$(openssl rand -hex 32); \
+		{ printf 'ALLOWANCE_JWT_KEY=%s\nALLOWANCE_MASTER_KEY=%s\nALLOWANCE_PG_PASSWORD=%s\n' "$$jwt" "$$master" "$$pg"; \
+		  printf 'ALLOWANCE_DATABASE_URL=postgres://allowance:%s@postgres:5432/allowance_demo?sslmode=disable\n' "$$pg"; \
+		  for k in ALLOWANCE_FAUCET_KEY ALLOWANCE_RELAYER_KEY; do [ -z "$${!k:-}" ] || printf '%s=%s\n' "$$k" "$${!k}"; done; \
+		} > "$(HOSTED_SECRETS_FILE).tmp"; \
+		mv "$(HOSTED_SECRETS_FILE).tmp" "$(HOSTED_SECRETS_FILE)"; \
+		echo "hosted-secrets: wrote $(HOSTED_SECRETS_FILE)"; \
+	fi; \
+	$(KUBECTL) --context "$$ctx" create namespace allowance --dry-run=client -o yaml | $(KUBECTL) --context "$$ctx" apply -f -; \
+	$(KUBECTL) --context "$$ctx" -n allowance create secret generic allowance-secrets --from-env-file="$(HOSTED_SECRETS_FILE)" --dry-run=client -o yaml | \
+		$(KUBECTL) --context "$$ctx" apply -f -
+
+# Applies the base on a local k3d cluster `allowance` and reaches /readyz through a port-forward (ADR 0061). It leaves
+# a k3d-drizzle cluster alone, and names its own context on every call. The base names the image's latest tag, so
+# that is the tag built and imported here. make k3d-down removes the cluster and its volume.
+k3d-check:
+	@command -v $(K3D) >/dev/null || { echo "k3d-check: $(K3D) is not on PATH; install k3d or set K3D"; exit 1; }
+	@command -v $(KUBECTL) >/dev/null || { echo "k3d-check: $(KUBECTL) is not on PATH; install kubectl or set KUBECTL"; exit 1; }
+	$(MAKE) images IMAGE_TAG=latest
+	$(K3D) cluster get $(K3D_CLUSTER) >/dev/null 2>&1 || $(K3D) cluster create $(K3D_CLUSTER) --wait
+	$(K3D) image import -c $(K3D_CLUSTER) allowance-gateway:latest
+	$(MAKE) hosted-secrets HOSTED_CONTEXT=k3d-$(K3D_CLUSTER)
+	$(KUBECTL) --context k3d-$(K3D_CLUSTER) apply -k deploy/k8s/allowance
+	$(K3D_KUBECTL) rollout status statefulset/postgres --timeout=300s
+	$(K3D_KUBECTL) rollout status deployment/gateway --timeout=300s || { $(K3D_KUBECTL) logs deploy/gateway --tail 50; exit 1; }
+	@$(K3D_KUBECTL) port-forward svc/gateway 18081:8081 >/dev/null & pid=$$!; trap 'kill $$pid' EXIT; \
+	for i in $$(seq 30); do \
+		if curl -fsS http://127.0.0.1:18081/readyz; then echo; echo "k3d-check: /readyz answered"; exit 0; fi; sleep 1; \
+	done; \
+	echo "k3d-check: /readyz did not answer"; $(K3D_KUBECTL) logs deploy/gateway --tail 50; exit 1
+
+# Runs the hosted demo scenario by hand against the gateway on a k3d cluster, through a port-forward (ADR 0064): the
+# same run the CronJob allowance-demo makes at night, from this machine, and only against a k3d-* context. Needs make
+# k3d-check first, and the faucet and relayer keys in the Secret (the grant never arrives without them). Takes about
+# two minutes. `make demo` is the local stack's.
+k3d-demo:
+	@ctx="$(HOSTED_CONTEXT)"; [ -n "$$ctx" ] || ctx=$$($(KUBECTL) config current-context 2>/dev/null || true); \
+	case "$$ctx" in k3d-*) ;; *) echo "k3d-demo: refusing context $$ctx; only a k3d-* context is allowed"; exit 1 ;; esac; \
+	$(KUBECTL) --context "$$ctx" -n allowance port-forward svc/gateway 18081:8081 >/dev/null & pid=$$!; trap 'kill $$pid' EXIT; \
+	for i in $$(seq 30); do curl -fsS http://127.0.0.1:18081/readyz >/dev/null && break; [ $$i -lt 30 ] || { echo "k3d-demo: /readyz did not answer"; exit 1; }; sleep 1; done; \
+	ALLOWANCE_HOSTED=true ALLOWANCE_GATEWAY_URL=http://127.0.0.1:18081 go run ./cmd/runner --brain=script --scenario=scenarios/demo-hosted.yaml
+
+k3d-down:
+	$(K3D) cluster delete $(K3D_CLUSTER)

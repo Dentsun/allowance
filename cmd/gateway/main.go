@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime"
 	"strconv"
 	"sync"
 	"syscall"
@@ -44,7 +45,15 @@ import (
 // linkSyncInterval is how often the links of agents whose issuer lags behind are brought up to date.
 const linkSyncInterval = 30 * time.Second
 
+// version is set at build time (-ldflags "-X main.version=...").
+var version = "dev"
+
 func main() {
+	// Before any configuration, so an image answers it with no environment (the arm64 image check runs it).
+	if len(os.Args) == 2 && os.Args[1] == "--version" {
+		fmt.Println("gateway", version, runtime.GOOS+"/"+runtime.GOARCH)
+		return
+	}
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
 	if err := run(); err != nil {
 		slog.Error("gateway stopped", "error", err)
@@ -162,9 +171,13 @@ func run() error {
 	// One agent limiter serves /mcp and the runner routes, so an agent has one allowance across both.
 	agentLimit := ratelimit.New(rate.Limit(cfg.AgentRPS), cfg.AgentBurst, clock.System{})
 	signupLimit := ratelimit.New(rate.Every(time.Hour/time.Duration(cfg.SignupPerHour)), cfg.SignupPerHour, clock.System{})
+	loginEvery := rate.Every(time.Hour / time.Duration(cfg.LoginPerHour))
+	loginAddressLimit := ratelimit.New(loginEvery, cfg.LoginPerHour, clock.System{})
+	loginEmailLimit := ratelimit.New(loginEvery, cfg.LoginPerHour, clock.System{})
 	router := api.NewRouter(api.Deps{Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: api.DeriveFingerprintKey(cfg.JWTKey), Replies: replies, Wallets: wallets,
 		Issuers: issuers, IssuerSecrets: issuerSecrets, Links: agentLinks, Tasks: taskSvc, Balances: balances, Done: ctx.Done(), Withdrawals: pay, Faucet: faucet,
 		SignupLimit: signupLimit, AgentLimit: agentLimit, TrustedProxies: cfg.TrustedProxies,
+		LoginAddressLimit: loginAddressLimit, LoginEmailLimit: loginEmailLimit,
 		MCP: mcp.NewHandler(mcp.Deps{Pool: pool, Pay: pay, Reader: balances, Tasks: taskSvc, Limit: agentLimit})})
 	srv := &http.Server{
 		Addr:              net.JoinHostPort(cfg.HTTPHost, strconv.Itoa(cfg.HTTPPort)),
