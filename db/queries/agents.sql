@@ -24,6 +24,10 @@ select * from agents where id = $1 and owner_id = $2;
 -- name: LockAgentForOwner :one
 select * from agents where id = $1 and owner_id = $2 for update;
 
+-- name: LockAgentForRecovery :one
+-- No row means a request or another pass holds the agent: it is left to them.
+select * from agents where id = $1 for update skip locked;
+
 -- name: ListAgentsForOwner :many
 select * from agents where owner_id = $1 order by id;
 

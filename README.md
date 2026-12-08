@@ -68,7 +68,7 @@ Ports and the other settings can be overridden through [`env.example`](env.examp
 
 ## Checks
 
-Run these locally before a pull request. CI runs only on pull requests into `main` (ADR 0006).
+Run these locally before a pull request. CI runs the fast job on pull requests into `dev` and `main` and the Docker jobs on `main` or by hand (ADR 0066).
 
 - `make lint` and `make test`: the unit tests, with no Docker.
 - `make test-contracts`: the Solidity tests for the mock token, in a Docker image.
@@ -158,11 +158,12 @@ sequenceDiagram
     G->>D: store the sealed payment, purchase paying
     G->>X: request the URL again with the payment
     X-->>G: 200 with the seller's reply
+    G->>D: store the seller's reply on the paying purchase
     G->>D: settle approved, activity row
     G-->>A: approved, seller_response
 ```
 
-If the seller never answers the second request, the reconciler reads the token's `authorizationState` after the payment's window and settles the purchase by what the chain says. It never resends a payment.
+If the seller never answers the second request, the reconciler reads the token's `authorizationState` after the payment's window and settles the purchase by what the chain says. It never resends a payment. The seller's reply is stored before settlement, so a purchase the reconciler settles keeps it, and an expired purchase's message names a seller refusal (ADR 0068).
 
 ## The gateway's settings
 
@@ -199,10 +200,10 @@ The REST contract is [`internal/api/openapi.yaml`](internal/api/openapi.yaml); `
 | --- | --- |
 | `POST /v1/owners` | Sign up with an email and a password. Public, and limited per client address (`429 too_many_signups`) |
 | `POST /v1/sessions` | Log in and get a token that works for 15 minutes. Public, and limited per client address and per email (`429 too_many_logins`) |
-| `GET /v1/owners/me`, `PATCH /v1/owners/me` | Read the signed-in owner; set or clear the delivery address |
+| `GET /v1/owners/me`, `PATCH /v1/owners/me` | Read the signed-in owner; set or clear the delivery address (a mixed-case address must carry a valid EIP-55 checksum; lowercase is accepted and stored checksummed) |
 | `POST /v1/agents` | Create an agent with a name, rules (`per_purchase`, `daily`, `any_seller`, `blocked_categories`, `allowed_sellers`) and an optional expiry. The reply holds its wallet address and its `alw_` key, shown once |
-| `GET /v1/agents`, `GET /v1/agents/{id}` | Read agents with their rules and status (the key prefix, never the key). `?include=balances` adds each agent's balances, read in batches under one 5-second bound (ADR 0058) |
-| `PATCH /v1/agents/{id}` | Merge rule changes, replace the allowed sellers, freeze or unfreeze |
+| `GET /v1/agents`, `GET /v1/agents/{id}` | Read agents with their rules and status (the key prefix, never the key). `?include=balances` adds each agent's balances, read in batches under one 5-second bound (ADR 0058). `GET /v1/agents/{id}` sends an `ETag` over the allowed-seller list (ADR 0071) |
+| `PATCH /v1/agents/{id}` | Merge rule changes, replace the allowed sellers, freeze or unfreeze. An optional `If-Match` with that `ETag` applies the change only while the seller list is unchanged; otherwise `412 precondition_failed` and nothing is written (ADR 0071) |
 | `POST /v1/agents/{id}/key` | Rotate the key: the old one stops working at once, and the new one is shown once |
 | `DELETE /v1/agents/{id}` | Close the agent: its key stops working, and its rows and wallet key stay |
 | `POST /v1/agents/{id}/issuer`, `DELETE /v1/agents/{id}/issuer` | Connect the agent to the owner's issuer card with an `opening_allocation`, or disconnect it. The reply holds the card's last four digits and expiry, never the number |
@@ -230,7 +231,7 @@ Agents connect to `/mcp` over Streamable HTTP with their own key as the bearer t
 | Tool | Input | Returns |
 | --- | --- | --- |
 | `get_budget` | none | Both balances and the rules. `wallet`: the address, the available and reserved USDC. `card`: `{"connected": false}` until an issuer is linked; then `connected`, `status` (the link's status, `broken` when the owner's key pair was rejected, or `unavailable` when the issuer did not answer in 5 seconds), `available` and `held` in USD. `rules`: the cap, the daily limit, what was spent today, the allowed sellers, blocked categories, expiry and frozen |
-| `pay_x402` | `url`, `request_id`, optional `method` and `body` | `approved`, `declined` with a reason and a retry flag, `paid_no_delivery`, `expired`, `pending` or `free`. The seller's reply is in `seller_response`, cut at 32 KB. There is no amount, payee or address input |
+| `pay_x402` | `url`, `request_id`, optional `method` and `body` | `approved`, `declined` with a reason and a retry flag, `paid_no_delivery`, `expired`, `pending` or `free`. The seller's reply is in `seller_response`, cut at 32 KB. There is no amount, payee or address input. A `request_id` reused for a different url, method or body is a tool error (ADR 0067) |
 | `pay_checkout` | `shop_url`, `checkout_session_id` | The same statuses, plus `refunded` on a replay of a session the shop refunded, with the shop's `order_id` and `payment_ref`. There is no amount, merchant, card or provider input |
 | `list_purchases` | optional `limit` (1 to 50, default 20) | The agent's own purchases, newest first |
 | `start_task` | `goal` (1 to 4000 characters) | The owner's queued task if there is one, else a new task with the goal. Calling again returns the same task. Not a step |
@@ -250,7 +251,7 @@ A task groups an agent's tool calls under one goal and one set of limits (ADRs 0
 - **The gate.** One SDK middleware sits in front of every tool call, so a call the SDK refuses also counts. Each call but `start_task` is one step, taken by one conditional update, so twenty calls at the limit cannot pass it. A spent task ends `limit_reached`. After `stopped`, `failed` or `limit_reached`, only `start_task` can run again, and only for a task the owner queued, so the model cannot undo a stop.
 - **Limits.** Steps count tool calls. Time runs from the first call, and a sweep ends overdue tasks. Cost comes only from the runner's reports.
 - **The activity log.** One row per tool call and one per change to a task. Every row passes one redaction function, which replaces keys, JWTs, bearer tokens, Luhn-valid card numbers and the values of fields such as `client_secret` with `[redacted]`. A trigger refuses `UPDATE`, `DELETE` and `TRUNCATE` on the table, also for its owner (ADR 0041).
-- **The live stream.** `GET /v1/agents/{id}/activity/stream` is server-sent events, read by polling once a second, and it resumes with `Last-Event-ID`.
+- **The live stream.** `GET /v1/agents/{id}/activity/stream` is server-sent events, read by polling once a second, and it resumes with `Last-Event-ID`. Each poll re-reads the two seconds before the newest row it sent and skips rows already sent, so a row that commits after a newer one still arrives, once (ADR 0069).
 
 The runner routes take the agent key as the bearer token and sit outside `/v1`, as `/mcp` does:
 
@@ -262,7 +263,7 @@ The runner routes take the agent key as the bearer token and sit outside `/v1`, 
 ## Runner, CLI and pages
 
 - **Pages** (ADR 0020, ADR 0051, ADR 0052). `/signup`, `/login`, `/agents` and `/connections` work without JavaScript; htmx (vendored, no CDN) only makes navigation smoother. The session token is kept in an HTTP-only, `SameSite=Strict` cookie. The agents page creates agents, and the agent key and wallet address appear once. Each agent's page (`/agents/{id}`) shows the wallet and card balances, a Today band with what is left of the daily limit, the rules, the tasks, the purchases with the reason for each decline, and the live activity log. The owner can edit the rules, freeze, rotate the key, give a task, stop a task, move money onto the card or back, and close the agent. The pages call the REST API in process, so they can do nothing the API refuses. The only script is a small static file for the live log, and it works under a strict content security policy.
-- **`allowancectl`** (`go run ./cmd/allowancectl`) manages agents from a terminal, with `ALLOWANCE_OWNER_EMAIL`, `ALLOWANCE_OWNER_PASSWORD` and `ALLOWANCE_GATEWAY_URL` (default `http://127.0.0.1:8081`): `signup`, `agent create --name N --per-purchase 1.50 --daily 10.00 [--seller host] [--any-seller] [--expires-in 24h]`, `agent list`, `agent freeze|unfreeze <id>`, `agent allow-seller <id> <host>`, `agent withdraw <id> <to-address> <amount> [--key K]`, `agent withdrawals <id>`, and `fund <wallet> <amount>`, which mints mock USDC on the local chain and is for the demo only.
+- **`allowancectl`** (`go run ./cmd/allowancectl`) manages agents from a terminal, with `ALLOWANCE_OWNER_EMAIL`, `ALLOWANCE_OWNER_PASSWORD` and `ALLOWANCE_GATEWAY_URL` (default `http://127.0.0.1:8081`): `signup`, `agent create --name N --per-purchase 1.50 --daily 10.00 [--seller host] [--any-seller] [--expires-in 24h]`, `agent list`, `agent freeze|unfreeze <id>`, `agent allow-seller <id> <host>` (conditional on the list it read, re-read and retried once if another edit landed first), `agent withdraw <id> <to-address> <amount> [--key K]`, `agent withdrawals <id>`, and `fund <wallet> <amount>`, which mints mock USDC on the local chain and is for the demo only.
 - **Scripted runner** (`go run ./cmd/runner --brain=script --scenario=scenarios/b4.yaml`, ADR 0025). A scenario file lists agents (rules, funds, frozen, expiry) and steps: MCP tool calls with the results they must produce, `fault` steps that pause a Compose service, and `wait` steps. The runner creates and funds the agents, calls the tools with each agent's own key, and fails at the first step whose result differs.
 - **LLM runner** (`ALLOWANCE_ENV=local ALLOWANCE_AGENT_KEY=alw_... ALLOWANCE_MODEL_API_KEY=... go run ./cmd/runner --brain=llm`, ADR 0042). It claims the agent's queued task, opens the gateway's `/mcp` and any `--seller-mcp name=url` servers, and lets a model pick the tool calls. Text from a seller is marked as data. The model never supplies a payee, amount or address. Each turn's cost is reported to the gateway, and the runner stops before a turn whose worst case could pass the task's cost cap. The first provider is Anthropic's Messages API (`claude-sonnet-5-5`, set with `--model` or `ALLOWANCE_MODEL_NAME`). The runner refuses when `ALLOWANCE_HOSTED` is set, when `CI` is set and when `ALLOWANCE_ENV` is not `local`. Tests use a scripted fake model, never a key.
 - **Scenario files** ([`scenarios/`](scenarios)). [`b4.yaml`](scenarios/b4.yaml) (a $5 wallet, a $1.50 seller), [`b5.yaml`](scenarios/b5.yaml) (the rules), [`b6.yaml`](scenarios/b6.yaml) (one request ID pays once), [`b7.yaml`](scenarios/b7.yaml) (a hostile seller), [`b8.yaml`](scenarios/b8.yaml) (one task, three brains, the same purchases), [`b9.yaml`](scenarios/b9.yaml) (a seller down, the chain down, a payment that expires), [`b10`](scenarios/b10.yaml) to [`b21`](scenarios/b21.yaml) (the card scenarios, with `issuer`, `owner`, `check` and `session` steps), [`nft.yaml`](scenarios/nft.yaml) (two NFTs from Shop3), and [`demo.yaml`](scenarios/demo.yaml) and [`demo-hosted.yaml`](scenarios/demo-hosted.yaml) (the demo agents; the hosted one has no `fund:` line and waits for the faucet grant).
@@ -274,7 +275,7 @@ The runner routes take the agent key as the bearer token and sit outside `/v1`, 
 
 - `internal/issuer/drizzle` is the Drizzle adapter (ADRs 0037 and 0047). Each agent is a sub-account at Drizzle, whose `reference` is the gateway's agent ID, and the API client needs the `sub-accounts` scope. It caches a client-credentials token and drops it on any `401`. Its errors are fixed sentences, never a reply body.
 - `internal/issuer/fake` is an in-memory issuer in Drizzle's shape, with test hooks. `cmd/fakeissuer` runs it as a container for the end-to-end tests. `internal/issuer/issuertest` is the suite every implementation must pass.
-- `internal/links` connects an agent to its owner's issuer card (ADR 0035). The gateway commits a freeze, a rule change, a close or a disconnect first, and the issuer is told after the commit. A 30-second loop retries anything that did not land, and a card payment waits until the issuer is in step.
+- `internal/links` connects an agent to its owner's issuer card (ADR 0035). The gateway commits a freeze, a rule change, a close or a disconnect first, and the issuer is told after the commit. A 30-second loop retries anything that did not land, and a card payment waits until the issuer is in step. Connecting commits a `pending` link before the issuer is called, and nothing reads a pending link as a link; a job every minute finishes pending links older than 30 seconds with the same body, and after 10 failed attempts logs the agent ID and leaves the owner's repeat to finish it (ADR 0070).
 - `internal/connections` runs the background check, which marks a connection `broken` on a `401` or a missing scope and leaves it alone on an outage (ADR 0034).
 
 ## Kubernetes (hosted)

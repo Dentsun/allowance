@@ -482,7 +482,7 @@ type Credentials struct {
 type Error struct {
 	Message string `json:"message"`
 
-	// Reason One of invalid_request, unauthorized, invalid_credentials, not_found, method_not_allowed, email_taken, agent_closed, idempotency_conflict, request_too_large, connection_rejected, missing_scope, account_not_single, connection_in_use, issuer_unavailable, no_connection, already_connected, not_connected, issuer_conflict, insufficient_funds, task_open, task_not_open, balance_unavailable, insufficient_wallet_funds, withdrawals_off, chain_unavailable, internal_error.
+	// Reason One of invalid_request, unauthorized, invalid_credentials, not_found, method_not_allowed, email_taken, agent_closed, idempotency_conflict, precondition_failed, request_too_large, connection_rejected, missing_scope, account_not_single, connection_in_use, issuer_unavailable, no_connection, already_connected, not_connected, issuer_conflict, insufficient_funds, task_open, task_not_open, balance_unavailable, insufficient_wallet_funds, withdrawals_off, chain_unavailable, internal_error.
 	Reason string `json:"reason"`
 }
 
@@ -528,7 +528,7 @@ type IssuerConnectionPut struct {
 type Owner struct {
 	CreatedAt time.Time `json:"created_at"`
 
-	// DeliveryAddress Empty, or 0x plus 40 hex digits. Empty means NFTs go to the agent's own wallet.
+	// DeliveryAddress Empty, or 0x plus 40 hex digits in EIP-55 form. Empty means NFTs go to the agent's own wallet.
 	DeliveryAddress string             `json:"delivery_address"`
 	Email           string             `json:"email"`
 	Id              openapi_types.UUID `json:"id"`
@@ -536,6 +536,7 @@ type Owner struct {
 
 // OwnerUpdate defines model for OwnerUpdate.
 type OwnerUpdate struct {
+	// DeliveryAddress Empty, or 0x plus 40 hex digits. All lowercase or all uppercase is accepted and stored checksummed (EIP-55); mixed case must already match the checksum, or the request is a 400.
 	DeliveryAddress string `json:"delivery_address"`
 }
 
@@ -791,6 +792,9 @@ type CloseAgentParams struct {
 type UpdateAgentParams struct {
 	// IdempotencyKey 1 to 255 visible ASCII characters (0x21 to 0x7E, no spaces). Sign-up keys share one namespace, so send a random key such as a UUID. The same key with the same request replays the first reply.
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+
+	// IfMatch The ETag from GET /v1/agents/{id}, or a comma-separated list of them, or *.
+	IfMatch *string `json:"If-Match,omitempty"`
 }
 
 // ListActivityParams defines parameters for ListActivity.
@@ -1422,6 +1426,25 @@ func (siw *ServerInterfaceWrapper) UpdateAgent(w http.ResponseWriter, r *http.Re
 		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
 		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
 		return
+	}
+
+	// ------------- Optional header parameter "If-Match" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("If-Match")]; found {
+		var IfMatch string
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "If-Match", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "If-Match", valueList[0], &IfMatch, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "If-Match", Err: err})
+			return
+		}
+
+		params.IfMatch = &IfMatch
+
 	}
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

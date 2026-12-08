@@ -7,6 +7,8 @@ package purchases
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -35,6 +37,10 @@ import (
 
 // ErrInvalidInput means the request was refused before anything was sent or written.
 var ErrInvalidInput = errors.New("purchases: invalid input")
+
+// ErrRequestIDReused means the request ID was already used for another method, URL or body (ADR 0067). Nothing was
+// paid and no purchase was written or changed.
+var ErrRequestIDReused = errors.New("purchases: request ID reused for a different request")
 
 const (
 	maxURLBytes      = 2048
@@ -94,6 +100,7 @@ type Service struct {
 	faucet     *wallet.Chain
 	faucetPool common.Address
 	client     *http.Client
+	fpKey      []byte
 
 	// PollEvery is how often a waiting call looks again: for the chain to answer, or for another call's purchase.
 	PollEvery time.Duration
@@ -101,10 +108,11 @@ type Service struct {
 	AwaitFor time.Duration
 }
 
-// NewService returns a Service. sealer seals each signed payment before it is stored.
-func NewService(pool *pgxpool.Pool, clk clock.Clock, b *budget.Service, chain Chain, sealer wallet.Keystore, cfg Settings) *Service {
+// NewService returns a Service. sealer seals each signed payment before it is stored. fpKey keys the fingerprint
+// of each pay request, which tells a replay from a request ID reused for another request (ADR 0067).
+func NewService(pool *pgxpool.Pool, clk clock.Clock, b *budget.Service, chain Chain, sealer wallet.Keystore, fpKey []byte, cfg Settings) *Service {
 	return &Service{
-		pool: pool, clock: clk, budget: b, chain: chain, sealer: sealer,
+		pool: pool, clock: clk, budget: b, chain: chain, sealer: sealer, fpKey: fpKey,
 		network: x402.Network(cfg.ChainID), asset: cfg.Token.Hex(), httpHosts: cfg.HTTPHosts, client: newSellerClient(),
 		providers: cfg.PaymentProviders, cards: cfg.Cards, relayer: cfg.Relayer, faucet: cfg.Faucet, faucetPool: cfg.FaucetPool,
 		PollEvery: defaultPollEvery, AwaitFor: defaultAwaitFor,
@@ -178,15 +186,33 @@ func validRequestID(id string) bool {
 	return true
 }
 
-// Pay runs the x402 flow for an authenticated agent. It returns an error only for ErrInvalidInput and for
-// internal faults; a decline, a seller that did not ask for payment and a payment still settling are Results.
-// A call that arrives while another with the same request ID is in flight waits for it and returns its result.
+// fingerprint is the HMAC of the request as the agent sent it: the method, the URL and the body before any delivery
+// rewrite, without the task ID (ADR 0067). The separators cannot be forged: url.Parse rejects control characters.
+func (s *Service) fingerprint(r request) []byte {
+	mac := hmac.New(sha256.New, s.fpKey)
+	mac.Write([]byte(r.method + "\n" + r.url + "\n"))
+	mac.Write([]byte(r.body))
+	return mac.Sum(nil)
+}
+
+// sameRequest reports whether a stored fingerprint matches fp. A row with none (from before ADR 0067, or a checkout) matches any.
+func sameRequest(stored, fp []byte) bool {
+	return len(stored) == 0 || hmac.Equal(stored, fp)
+}
+
+// Pay runs the x402 flow for an authenticated agent. It returns an error only for ErrInvalidInput, for
+// ErrRequestIDReused and for internal faults; a decline, a seller that did not ask for payment and a payment still
+// settling are Results. A call that arrives while another with the same request is in flight waits for it and
+// returns its result.
 func (s *Service) Pay(ctx context.Context, agent db.Agent, in Input) (Result, error) {
 	r, err := s.validate(in)
 	if err != nil {
 		return Result{}, err
 	}
+	fp := s.fingerprint(r)
 	switch p, err := db.New(s.pool).GetPurchaseByRequest(ctx, db.GetPurchaseByRequestParams{AgentID: agent.ID, DedupeKey: r.id}); {
+	case err == nil && !sameRequest(p.RequestHash, fp):
+		return Result{}, ErrRequestIDReused
 	case err == nil:
 		return s.await(ctx, p.ID)
 	case !errors.Is(err, pgx.ErrNoRows):
@@ -240,13 +266,15 @@ func (s *Service) Pay(ctx context.Context, agent db.Agent, in Input) (Result, er
 
 	out, err := s.budget.Reserve(ctx, budget.Request{
 		AgentID: agent.ID, DedupeKey: r.id, Rail: "x402", Source: "wallet", SellerHost: r.host, Category: desc.Category, Currency: "USDC", AmountMicro: amount,
-		TaskID: in.TaskID,
+		TaskID: in.TaskID, RequestHash: fp,
 	})
 	switch {
 	case errors.Is(err, budget.ErrBalanceUnavailable):
 		return s.chainDown(ctx, "balance", err)
 	case err != nil:
 		return Result{}, err
+	case out.Replayed && !sameRequest(out.Purchase.RequestHash, fp):
+		return Result{}, ErrRequestIDReused
 	case out.Decline != nil || out.Replayed:
 		return s.await(ctx, out.Purchase.ID)
 	}
@@ -287,7 +315,11 @@ func (s *Service) Pay(ctx context.Context, agent db.Agent, in Input) (Result, er
 	if ctx.Err() != nil {
 		return s.result(ctx, id) // the caller left: the reconciler settles it
 	}
-	return s.settle(ctx, id, *paying, newPaidReply(paid, callErr), true)
+	rep := newPaidReply(paid, callErr)
+	if err := s.storeReply(ctx, id, rep); err != nil {
+		slog.ErrorContext(ctx, "pay: could not store the seller's reply; settling with it in memory", "purchase_id", id, "error", err)
+	}
+	return s.settle(ctx, id, *paying, rep, true)
 }
 
 // chainDown answers a read of the chain that failed before anything was stored. A caller that left is not the

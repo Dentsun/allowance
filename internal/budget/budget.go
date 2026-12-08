@@ -83,6 +83,7 @@ type Request struct {
 	Category    string // empty when the seller gave none
 	AmountMicro int64
 	TaskID      *uuid.UUID // the agent's open task, nil when it has none
+	RequestHash []byte     // the pay request's fingerprint (ADR 0067); nil for checkout
 }
 
 // Decline says which rule refused a payment and with what numbers. It holds no floats so it stores as stable JSON.
@@ -294,7 +295,8 @@ func record(ctx context.Context, q *db.Queries, req Request, now, day time.Time,
 	p := db.InsertPurchaseParams{
 		AgentID: req.AgentID, SellerHost: req.SellerHost, Rail: req.Rail, Source: req.Source, DedupeKey: req.DedupeKey,
 		AmountMicro: req.AmountMicro, Currency: req.Currency, Status: "reserved", Raw: []byte("{}"), TaskID: req.TaskID,
-		CreatedAt: now, // the clock's, so the Today read counts a decline on the day the clock says
+		RequestHash: req.RequestHash,
+		CreatedAt:   now, // the clock's, so the Today read counts a decline on the day the clock says
 	}
 	if d != nil {
 		raw, err := json.Marshal(map[string]*Decline{"decline": d})

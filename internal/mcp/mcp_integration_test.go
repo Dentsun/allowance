@@ -109,7 +109,7 @@ func newRigLimited(t *testing.T, limit *ratelimit.Limiter) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pay := purchases.NewService(pool, clk, b, fakeChain{t}, sealer, purchases.Settings{ChainID: 31337, Token: token, HTTPHosts: []string{"localhost"}})
+	pay := purchases.NewService(pool, clk, b, fakeChain{t}, sealer, bytes.Repeat([]byte("f"), 32), purchases.Settings{ChainID: 31337, Token: token, HTTPHosts: []string{"localhost"}})
 	cards := &fakeCards{}
 	reader := budget.NewReader(pool, balance, cards)
 	ts := tasks.New(clk, tasks.Limits{Steps: 30, Duration: 300 * time.Second, CostMicro: 500_000})

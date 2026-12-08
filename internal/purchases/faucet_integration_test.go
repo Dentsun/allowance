@@ -44,7 +44,7 @@ func (r *rig) withFaucet(p faucetPool, relayer wallet.Relayer) *purchases.Reconc
 		settings.Faucet = wallet.NewChain(r.anvil.Client, chaintest.ChainID, chaintest.Token, r.clk, wallet.NewKeySigner(p.key))
 		settings.FaucetPool = crypto.PubkeyToAddress(p.key.PublicKey)
 	}
-	return purchases.NewReconciler(purchases.NewService(r.pool, r.clk, r.budget, r.chain, r.sealer, settings))
+	return purchases.NewReconciler(purchases.NewService(r.pool, r.clk, r.budget, r.chain, r.sealer, testKey, settings))
 }
 
 // grant writes a pending grant for a new agent with an empty wallet, as POST /v1/agents does on a hosted gateway.

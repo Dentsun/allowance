@@ -294,15 +294,16 @@ func TestGetOwner_ReturnsTheCaller(t *testing.T) {
 	}
 }
 
-const addr = "0xAbCdEf0123456789aBcDeF0123456789abcdef01"
+// addr is an EIP-55 test vector: the owner types it in lowercase and reads it back checksummed.
+const addr = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"
 
 func TestUpdateOwner_SetsAndClearsDeliveryAddress(t *testing.T) {
 	e := newEnv(t)
 	_, token := e.signUp("mia@example.com")
-	rec := e.call(http.MethodPatch, "/v1/owners/me", token, "k1", `{"delivery_address":"`+addr+`"}`)
+	rec := e.call(http.MethodPatch, "/v1/owners/me", token, "k1", `{"delivery_address":"`+strings.ToLower(addr)+`"}`)
 	var o api.Owner
 	decode(t, rec, &o)
-	if rec.Code != 200 || o.DeliveryAddress != strings.ToLower(addr) {
+	if rec.Code != 200 || o.DeliveryAddress != addr {
 		t.Fatalf("set: %d %s", rec.Code, rec.Body)
 	}
 	rec = e.call(http.MethodPatch, "/v1/owners/me", token, "k2", `{"delivery_address":""}`)
@@ -323,6 +324,7 @@ func TestUpdateOwner_RejectsBadAddress(t *testing.T) {
 		"39 digits":     `{"delivery_address":"0xabcdef0123456789abcdef0123456789abcdef0"}`,
 		"non hex":       `{"delivery_address":"0xzzcdef0123456789abcdef0123456789abcdef01"}`,
 		"zero address":  `{"delivery_address":"0x0000000000000000000000000000000000000000"}`,
+		"bad checksum":  `{"delivery_address":"0x5aaeb6053F3E94C9b9A09f33669435E7Ef1BeAed"}`,
 		"unknown field": `{"delivery_address":"","x":1}`,
 	} {
 		if rec := e.call(http.MethodPatch, "/v1/owners/me", token, uuid.NewString(), body); rec.Code != 400 {

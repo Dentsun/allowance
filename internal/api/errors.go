@@ -15,6 +15,7 @@ const (
 	reasonEmailTaken          = "email_taken"
 	reasonAgentClosed         = "agent_closed"
 	reasonIdempotencyConflict = "idempotency_conflict"
+	reasonPreconditionFailed  = "precondition_failed"
 	reasonRequestTooLarge     = "request_too_large"
 	reasonConnectionRejected  = "connection_rejected"
 	reasonMissingScope        = "missing_scope"
@@ -47,6 +48,7 @@ var messages = map[string]string{ //nolint:gosec // fixed sentences, not credent
 	reasonEmailTaken:          "An owner with this email already exists.",
 	reasonAgentClosed:         "This agent is closed.",
 	reasonIdempotencyConflict: "This Idempotency-Key was already used for a different request.",
+	reasonPreconditionFailed:  "The allowed-seller list changed since it was read. Read the agent again and retry.",
 	reasonRequestTooLarge:     "The request body is too large.",
 	reasonConnectionRejected:  "The issuer did not accept this client ID and secret.",
 	reasonMissingScope:        "The issuer's client does not have the sub-accounts scope.",

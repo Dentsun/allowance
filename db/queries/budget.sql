@@ -29,8 +29,8 @@ select ((select coalesce(sum(amount_micro), 0) from reservations
          where agent_id = sqlc.arg(agent_id)::uuid and status in ('pending', 'submitted')))::bigint;
 
 -- name: InsertPurchase :one
-insert into purchases (agent_id, seller_host, rail, source, dedupe_key, amount_micro, currency, status, reason, raw, task_id, created_at)
-values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) returning *;
+insert into purchases (agent_id, seller_host, rail, source, dedupe_key, amount_micro, currency, status, reason, raw, task_id, created_at, request_hash)
+values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) returning *;
 
 -- name: InsertReservation :one
 insert into reservations (agent_id, purchase_id, source, amount_micro, usage_date)

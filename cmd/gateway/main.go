@@ -138,7 +138,19 @@ func run() error {
 		verifiers[issuer.Drizzle] = client
 		cardIssuers[issuer.Drizzle] = client
 	}
-	agentLinks := links.New(pool, clock.System{}, cardIssuers, issuerSecrets, issuerCards)
+	// A link intent commits on a pool of its own while its request holds a connection of the main pool, so a burst of
+	// connects cannot starve it (ADR 0070).
+	intentsCfg, err := pgxpool.ParseConfig(cfg.DatabaseURL)
+	if err != nil {
+		return fmt.Errorf("parse the database URL: %w", err)
+	}
+	intentsCfg.MaxConns = 2
+	intents, err := pgxpool.NewWithConfig(context.Background(), intentsCfg)
+	if err != nil {
+		return fmt.Errorf("open the link intents pool: %w", err)
+	}
+	defer intents.Close()
+	agentLinks := links.New(pool, intents, clock.System{}, cardIssuers, issuerSecrets, issuerCards)
 	// Never log the key or its address: the mode is enough to tell which relayer runs.
 	relayer := wallet.NewRelayer(eth, cfg.ChainID, cfg.TokenAddress, cfg.RelayerKey)
 	if relayer == nil {
@@ -160,7 +172,8 @@ func run() error {
 	} else {
 		slog.Info("faucet off")
 	}
-	pay := purchases.NewService(pool, clock.System{}, budget.NewService(pool, clock.System{}, chain), chain, signedPayments, settings)
+	fpKey := api.DeriveFingerprintKey(cfg.JWTKey)
+	pay := purchases.NewService(pool, clock.System{}, budget.NewService(pool, clock.System{}, chain), chain, signedPayments, fpKey, settings)
 
 	balances := budget.NewReader(pool, chain, agentLinks)
 	taskSvc := tasks.New(clock.System{}, tasks.Limits{Steps: cfg.TaskMaxSteps, Duration: cfg.TaskMaxDuration, CostMicro: cfg.TaskMaxCostMicro})
@@ -174,7 +187,7 @@ func run() error {
 	loginEvery := rate.Every(time.Hour / time.Duration(cfg.LoginPerHour))
 	loginAddressLimit := ratelimit.New(loginEvery, cfg.LoginPerHour, clock.System{})
 	loginEmailLimit := ratelimit.New(loginEvery, cfg.LoginPerHour, clock.System{})
-	router := api.NewRouter(api.Deps{Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: api.DeriveFingerprintKey(cfg.JWTKey), Replies: replies, Wallets: wallets,
+	router := api.NewRouter(api.Deps{Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: fpKey, Replies: replies, Wallets: wallets,
 		Issuers: issuers, IssuerSecrets: issuerSecrets, Links: agentLinks, Tasks: taskSvc, Balances: balances, Done: ctx.Done(), Withdrawals: pay, Faucet: faucet,
 		SignupLimit: signupLimit, AgentLimit: agentLimit, TrustedProxies: cfg.TrustedProxies,
 		LoginAddressLimit: loginAddressLimit, LoginEmailLimit: loginEmailLimit,
@@ -196,6 +209,7 @@ func run() error {
 		connections.NewChecker(pool, issuerSecrets, verifiers, clock.System{}, cfg.IssuerCheckInterval).Run(jobsCtx)
 	})
 	jobs.Go(func() { agentLinks.Run(jobsCtx, linkSyncInterval) })
+	jobs.Go(func() { agentLinks.RunRecovery(jobsCtx, time.Minute) })
 	defer func() {
 		stopJobs()
 		jobs.Wait()

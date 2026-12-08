@@ -5,7 +5,7 @@ These rules apply to every change, by a person or an agent.
 1. The design spec is kept outside this repository (ADR 0002). The rules below, the ADRs and the component READMEs are its public record: if the code must differ from them, update them in the same pull request and say why.
 2. Regression rule: when you hit a bug, first write a test that fails because of it, then fix it, then keep the test. The pull request names that test.
 3. Never weaken, skip or delete a safety test (spending limits, one payment per request, secrets never reaching the model, tool-injection tests) to make a change pass.
-4. One build task per pull request. A task is done when `make lint`, `make test`, `make test-int` and `make test-e2e` pass locally and the component README is current. CI runs only on release pull requests into `main` (ADR 0006), so the local run is the check.
+4. One build task per pull request. A task is done when `make lint`, `make test`, `make test-int` and `make test-e2e` pass locally and the component README is current. CI runs the fast job (`check-gen`, `lint`, `test`) on pull requests into `dev` and `main`, and the Docker jobs only on release pull requests into `main` or by hand (ADR 0066), so the local run is the check.
 5. Every new mutating endpoint and every pay tool ships with a duplicate-request test and a concurrent-request test.
 6. No new dependency or container without an ADR in `docs/adr/`.
 7. Before writing a helper, test harness or fake, search the repo for one. A second copy goes into a shared package with the differences as parameters; never copy another package's helper.

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -22,7 +23,7 @@ import (
 )
 
 func newTestService(httpHosts ...string) *Service {
-	return NewService(nil, clock.System{}, nil, nil, nil, Settings{ChainID: 31337, Token: common.HexToAddress("0x5FbDB2315678afecb367f032d93F642f64180aa3"), HTTPHosts: httpHosts})
+	return NewService(nil, clock.System{}, nil, nil, nil, nil, Settings{ChainID: 31337, Token: common.HexToAddress("0x5FbDB2315678afecb367f032d93F642f64180aa3"), HTTPHosts: httpHosts})
 }
 
 // B5: a request the gateway refuses before it sends or writes anything.
@@ -269,6 +270,9 @@ func TestResultFor_Table(t *testing.T) {
 		{"paid, not delivered", row("paid_no_delivery", "seller_error", "", `{"seller_response":{"status":500,"content_type":"","body":"oops"}}`), "paid_no_delivery", reasons.SellerError, false, "will not be paid again", "", true},
 		{"expired", row("expired", "payment_expired", "", `{}`), "expired", reasons.PaymentExpired, true, "new request ID", "", false},
 		{"expired, but the seller delivered", row("expired", "payment_expired", "", `{"seller_response":{"status":200,"content_type":"text/plain","body":"nft"}}`), "expired", reasons.PaymentExpired, true, "new request ID", "", true},
+		{"expired, refused by the seller", row("expired", "payment_expired", "", `{"settlement":{"resolved_by":"caller","reply_status":500,"reply_reason":"seller_error"},"seller_response":{"status":500,"content_type":"","body":"oops"}}`), "expired", reasons.PaymentExpired, true, "refused the payment (HTTP 500, seller_error)", "", true},
+		{"expired, timed out", row("expired", "payment_expired", "", `{"settlement":{"reply_reason":"processor_unavailable"}}`), "expired", reasons.PaymentExpired, true, "new request ID", "", false},
+		{"checkout expired, 409 reply", checkout(row("expired", "payment_expired", "", `{"settlement":{"resolved_by":"reconciler","reply_status":409}}`)), "expired", reasons.PaymentExpired, true, checkoutAdvice, "", false},
 		{"declined by a rule", row("declined", "limit_exceeded", "", `{"decline":{"reason":"limit_exceeded","rule":"per_purchase_cap","values":{"amount_micro":1500000,"cap_micro":1000000}}}`), "declined", reasons.LimitExceeded, false, "per-purchase cap of 1.00 USDC", "", false},
 		{"declined, retryable", row("declined", "seller_error", "", `{"decline":{"reason":"seller_error","rule":"","values":{}}}`), "declined", reasons.SellerError, true, "new request ID", "", false},
 		{"declined, raw lost", row("declined", "agent_frozen", "", `not json`), "declined", reasons.AgentFrozen, false, "frozen", "", false},
@@ -295,6 +299,16 @@ func TestResultFor_Table(t *testing.T) {
 		if got.OrderID != "" && tc.status != "approved" {
 			t.Errorf("%s: order ID %q on a purchase that is not approved", tc.name, got.OrderID)
 		}
+		if strings.Contains(got.Message, "refused") != strings.Contains(tc.message, "refused") {
+			t.Errorf("%s: message %q names a refusal it should not, or misses one", tc.name, got.Message)
+		}
+		if strings.Contains(got.Message, "oops") {
+			t.Errorf("%s: message %q carries seller text", tc.name, got.Message)
+		}
+	}
+	if got := resultFor(row("expired", "payment_expired", "", `{"settlement":{"reply_status":500,"reply_reason":"seller_error"}}`)).Message; got !=
+		"The seller refused the payment (HTTP 500, seller_error). The signed payment was not used in time and has been cancelled. Send it again with a new request ID." {
+		t.Errorf("refusal message = %q", got)
 	}
 	approved := checkout(row("approved", "", "202612050000042", `{}`))
 	approved.OrderID = "ord_1"
@@ -344,5 +358,41 @@ func TestNewPaidReply_ConfirmsOnlyASuccessWithATransaction(t *testing.T) {
 		if got.confirmed() != tc.confirmed || got.ok() != tc.ok || got.reason != tc.reason {
 			t.Errorf("%s: confirmed %v ok %v reason %q", tc.name, got.confirmed(), got.ok(), got.reason)
 		}
+	}
+}
+
+// ADR 0068: the reply stored before settlement is the one the reconciler settles with.
+func TestStoredReply_RebuildsWhatDetailWrote(t *testing.T) {
+	resp := &SellerResponse{Status: 500, ContentType: "text/plain", Body: "oops"}
+	table := []struct {
+		name string
+		rep  *paidReply
+		ok   bool
+	}{
+		{"a 500 with a response", &paidReply{status: 500, reason: reasons.SellerError, response: resp}, false},
+		{"a transport failure", &paidReply{reason: reasons.ProcessorUnavailable}, false},
+		{"a 200", &paidReply{status: 200, transaction: "0x" + strings.Repeat("ab", 32), response: &SellerResponse{Status: 200, Body: "nft"}}, true},
+	}
+	for _, tc := range table {
+		raw, err := tc.rep.detail("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := storedReply(parseRaw(raw))
+		want := *tc.rep
+		want.transaction = ""
+		if got == nil || !reflect.DeepEqual(*got, want) {
+			t.Errorf("%s: rebuilt %+v, want %+v", tc.name, got, want)
+			continue
+		}
+		if got.ok() != tc.ok || got.confirmed() {
+			t.Errorf("%s: ok %v confirmed %v; a rebuilt reply never skips the token", tc.name, got.ok(), got.confirmed())
+		}
+		if strings.Contains(string(raw), "resolved_by") {
+			t.Errorf("%s: the reply write names a resolver: %s", tc.name, raw)
+		}
+	}
+	if got := storedReply(stored{}); got != nil {
+		t.Errorf("storedReply of an empty row = %+v, want nil", got)
 	}
 }

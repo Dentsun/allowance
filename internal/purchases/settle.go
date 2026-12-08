@@ -56,6 +56,40 @@ func (p *paidReply) detail(by string) ([]byte, error) {
 	return json.Marshal(d)
 }
 
+// storeReply writes the seller's reply onto a purchase still paying, before settlement, so a fault in the settle write
+// cannot lose it (ADR 0068). It makes up to three attempts, each bounded by dbTimeout. Like transition, it ignores the
+// caller's cancellation: the reply arrived for a signed payment and must be kept whether or not anyone still waits. A
+// purchase no longer paying matches nothing, because another settler finished it; that is not an error.
+func (s *Service) storeReply(ctx context.Context, id uuid.UUID, rep *paidReply) error {
+	raw, err := rep.detail("")
+	if err != nil {
+		return err
+	}
+	for attempt := 1; ; attempt++ {
+		err = s.storeReplyOnce(ctx, id, raw)
+		if err == nil || attempt == 3 {
+			return err
+		}
+		time.Sleep(s.PollEvery)
+	}
+}
+
+func (s *Service) storeReplyOnce(ctx context.Context, id uuid.UUID, raw []byte) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dbTimeout)
+	defer cancel()
+	_, err := db.New(s.pool).StorePurchaseReply(ctx, db.StorePurchaseReplyParams{ID: id, Raw: raw})
+	return err
+}
+
+// storedReply rebuilds the reply that storeReply wrote, or nil when there is none. It carries no transaction, so a
+// settler that uses it still reads the token (ADR 0018).
+func storedReply(st stored) *paidReply {
+	if st.Settlement == nil || (st.Settlement.ReplyStatus == 0 && st.Settlement.ReplyReason == "") {
+		return nil
+	}
+	return &paidReply{status: st.Settlement.ReplyStatus, reason: st.Settlement.ReplyReason, response: st.SellerResponse}
+}
+
 // transition is one compare-and-set status change, with the reservation settled in the same transaction.
 type transition struct {
 	from, to, reason, ref string

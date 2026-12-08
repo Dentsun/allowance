@@ -76,7 +76,7 @@ func newRig(t *testing.T, maxConns int) *rig {
 		t.Fatal(err)
 	}
 	f := fake.New(clock.System{})
-	l := links.New(pool, clock.System{}, map[string]issuer.Issuer{issuer.Drizzle: f}, issuerSecrets, cardKeys)
+	l := links.New(pool, pool, clock.System{}, map[string]issuer.Issuer{issuer.Drizzle: f}, issuerSecrets, cardKeys)
 	balances := budget.NewReader(pool, fixedBalance(12_500_000), l)
 	taskSvc := tasks.New(clock.System{}, tasks.Limits{Steps: 30, Duration: 300 * time.Second, CostMicro: 500_000})
 	router := api.NewRouter(api.Deps{

@@ -12,7 +12,8 @@ Some ADRs name working files that are not in this repository: the design spec, `
 - 0004 Public repository, governance files first
 - 0005 Acceptance scenario and safety property IDs are public (amended by 0065)
 - 0065 Acceptance scenario IDs are local to the repository
-- 0006 CI runs only on release pull requests
+- 0006 CI runs only on release pull requests (superseded in part by 0066)
+- 0066 CI: the fast job runs on pull requests into dev, the Docker jobs on main and by hand
 - 0027 Search before writing a helper, and mark generated code
 - 0039 Agent loop speed: Docker once per stream, no minor-only fix cycles, opt-in task briefs (drizzle ADR 0068)
 
@@ -38,7 +39,7 @@ Some ADRs name working files that are not in this repository: the design spec, `
 - 0015 Rules live in the gateway; an issuer's limits are a second layer
 - 0016 The x402 v2 exact-scheme client is written here
 - 0017 One small set of decline reasons, and what each result tells the agent to do
-- 0018 Amounts, payees and the token come from the seller's offer and the owner's record, never the tool input
+- 0018 Amounts, payees and the token come from the seller's offer and the owner's record, never the tool input (amended by 0067 and 0068)
 - 0019 The agent tools are served by the official MCP Go SDK over stateless Streamable HTTP, one agent key per request
 - 0020 Allowance ships an API, a CLI and plain pages (templ, htmx); the combined dashboard lives in Drizzle and Pour
 - 0021 REST API skeleton and the generator runtime pin
@@ -47,21 +48,25 @@ Some ADRs name working files that are not in this repository: the design spec, `
 - 0024 Idempotency keys
 - 0025 Scenarios are YAML files run by a scripted MCP client that provisions its own agents and injects faults
 - 0026 Stored idempotency replies are kept 24 hours, then swept
+- 0067 Pay requests are fingerprinted: a reused request ID with a different request is refused
+- 0068 Settlement keeps its safety wait, stores the seller's reply first and reports a refusal
+- 0071 Rule edits carry an optional precondition (ETag and If-Match) on the allowed-seller list
 
 ## Card checkout and the issuer
 
 - 0028 The issuer interface reads the main balance and agent status, and syncs only four rules
 - 0029 A retryable card decline does not hold the checkout session
 - 0030 Checkout follows ACP 2026-04-17, as Shop3 built it
-- 0035 Onboarding sends a body that cannot change, the real rules follow, and the gateway acts before the issuer
+- 0035 Onboarding sends a body that cannot change, the real rules follow, and the gateway acts before the issuer (link row amended by 0070)
 - 0036 Card checkout: one open purchase per session, tied to it by the purchase key (amends 0029 for an unclear complete)
 - 0037 The Drizzle adapter, a Drizzle-shaped fake server for the gateway check, and three issuer-suite adjustments
 - 0038 make smoke runs Drizzle and Pour as its own Compose project, joined by one network (amends 0031)
+- 0070 An issuer link is written as an intent first, and a recovery job finishes it (amends 0035)
 
 ## Tasks, the log, refunds and withdrawals
 
 - 0040 Tasks without MCP sessions: one open task per agent, opened by the owner or by `start_task`
-- 0041 The activity log: insert-only by a trigger, redacted before insert, live by a polled event stream
+- 0041 The activity log: insert-only by a trigger, redacted before insert, live by a polled event stream (live stream amended by 0069)
 - 0042 The LLM runner: a `Model` interface, Anthropic as the first provider, a fake for tests, a $0.50 cap per task
 - 0043 Trace context on every outbound client, export off by default, and B14 built before Drizzle's settlement
 - 0044 The combined smoke runs two local chains (amends 0031 and 0038)
@@ -73,6 +78,7 @@ Some ADRs name working files that are not in this repository: the design spec, `
 - 0050 A hostile seller as paths on the sample seller, and a secret scan over tool results, activity rows and logs
 - 0051 The agent page: a balances route, a cookie-carried live stream and a form-size cap on its own routes
 - 0052 The design system: shared tokens and bundled fonts, a new stylesheet, server-rendered fragments for the interactions (amends 0020 and 0051)
+- 0069 The activity stream re-reads a trailing two-second window (amends 0041)
 
 ## Hosted mode, the faucet and the page tests
 
