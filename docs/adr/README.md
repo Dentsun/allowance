@@ -39,7 +39,7 @@ Some ADRs name working files that are not in this repository: the design spec, `
 - 0015 Rules live in the gateway; an issuer's limits are a second layer
 - 0016 The x402 v2 exact-scheme client is written here
 - 0017 One small set of decline reasons, and what each result tells the agent to do
-- 0018 Amounts, payees and the token come from the seller's offer and the owner's record, never the tool input (amended by 0067)
+- 0018 Amounts, payees and the token come from the seller's offer and the owner's record, never the tool input (amended by 0067 and 0068)
 - 0019 The agent tools are served by the official MCP Go SDK over stateless Streamable HTTP, one agent key per request
 - 0020 Allowance ships an API, a CLI and plain pages (templ, htmx); the combined dashboard lives in Drizzle and Pour
 - 0021 REST API skeleton and the generator runtime pin
