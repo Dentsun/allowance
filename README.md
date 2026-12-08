@@ -275,7 +275,7 @@ The runner routes take the agent key as the bearer token and sit outside `/v1`, 
 
 - `internal/issuer/drizzle` is the Drizzle adapter (ADRs 0037 and 0047). Each agent is a sub-account at Drizzle, whose `reference` is the gateway's agent ID, and the API client needs the `sub-accounts` scope. It caches a client-credentials token and drops it on any `401`. Its errors are fixed sentences, never a reply body.
 - `internal/issuer/fake` is an in-memory issuer in Drizzle's shape, with test hooks. `cmd/fakeissuer` runs it as a container for the end-to-end tests. `internal/issuer/issuertest` is the suite every implementation must pass.
-- `internal/links` connects an agent to its owner's issuer card (ADR 0035). The gateway commits a freeze, a rule change, a close or a disconnect first, and the issuer is told after the commit. A 30-second loop retries anything that did not land, and a card payment waits until the issuer is in step.
+- `internal/links` connects an agent to its owner's issuer card (ADR 0035). The gateway commits a freeze, a rule change, a close or a disconnect first, and the issuer is told after the commit. A 30-second loop retries anything that did not land, and a card payment waits until the issuer is in step. Connecting commits a `pending` link before the issuer is called, and nothing reads a pending link as a link; a job every minute finishes pending links older than 30 seconds with the same body, and after 10 failed attempts logs the agent ID and leaves the owner's repeat to finish it (ADR 0070).
 - `internal/connections` runs the background check, which marks a connection `broken` on a `401` or a missing scope and leaves it alone on an outage (ADR 0034).
 
 ## Kubernetes (hosted)
