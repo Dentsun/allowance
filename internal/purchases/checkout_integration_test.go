@@ -74,7 +74,7 @@ func newCheckoutRigOn(t *testing.T, pool *pgxpool.Pool) *checkoutRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ls := links.New(pool, r.clk, map[string]issuer.Issuer{issuer.Drizzle: f}, secrets, cardKS)
+	ls := links.New(pool, pool, r.clk, map[string]issuer.Issuer{issuer.Drizzle: f}, secrets, cardKS)
 	conn := f.Connect(1000 * unit)
 	sealed, err := secrets.Seal([]byte(conn.Secret), connections.SecretAAD(r.owner, issuer.Drizzle))
 	if err != nil {
@@ -107,6 +107,9 @@ func (c *checkoutRig) cardAgent(o agentOpts) db.Agent {
 func (c *checkoutRig) onboard(a db.Agent) {
 	c.t.Helper()
 	ctx := context.Background()
+	if err := c.links.Intend(ctx, c.owner, a.ID, 0); err != nil {
+		c.t.Fatal(err)
+	}
 	tx, err := c.pool.Begin(ctx)
 	if err != nil {
 		c.t.Fatal(err)

@@ -152,6 +152,11 @@ func (s *server) ConnectAgentIssuer(w http.ResponseWriter, r *http.Request, id I
 		return
 	}
 	owner, _ := ownerFrom(r.Context())
+	// The intent commits before this request locks the agent and before the issuer is called (ADR 0070).
+	if err := s.links.Intend(r.Context(), owner, id, opening); err != nil {
+		writeInternal(w, r, "connect agent issuer: write the intent", err)
+		return
+	}
 	q := s.q(r)
 	agent, ok := s.lockOpenAgent(w, r, q, id)
 	if !ok {

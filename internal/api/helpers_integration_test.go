@@ -250,7 +250,13 @@ func newEnvWith(t *testing.T, pool *pgxpool.Pool, agentIssuer bool, clk *clock.F
 	if agentIssuer {
 		offered[issuer.Drizzle] = spy
 	}
-	l := links.New(pool, clk, offered, issuerSecrets, cards)
+	// The intents pool copies the request pool's settings, so a limited env stays limited on both.
+	intents, err := pgxpool.New(context.Background(), pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(intents.Close)
+	l := links.New(pool, intents, clk, offered, issuerSecrets, cards)
 	ts := tasks.New(clk, tasks.Limits{Steps: 30, Duration: 300 * time.Second, CostMicro: 500_000})
 	chain := &fakeWallet{micros: 12_500_000}
 	reader := budget.NewReader(pool, chain, l)

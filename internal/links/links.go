@@ -25,11 +25,19 @@ import (
 // callTimeout bounds one issuer call made on behalf of one agent.
 const callTimeout = 10 * time.Second
 
-// Link statuses.
+// Link statuses. A pending link is an intent written before the issuer call (ADR 0070); no reader treats it as a link.
 const (
+	StatusPending = "pending"
 	StatusActive  = "active"
 	StatusClosing = "closing"
 	StatusClosed  = "closed"
+)
+
+// The recovery job finishes a pending link once no request can still be finishing it, and gives up after
+// maxOnboardAttempts failed tries (ADR 0070).
+const (
+	intentMinAge       = 30 * time.Second
+	maxOnboardAttempts = 10
 )
 
 // ErrAlreadyLinked is an agent that has a link already. An agent is connected once, so a closed link stays closed:
@@ -47,15 +55,17 @@ const openingLimitMicros = 10_000
 // Service connects agents to issuers. Issuers maps an issuer name to its client.
 type Service struct {
 	pool    *pgxpool.Pool
+	intents *pgxpool.Pool // only for Intend, so an intent never waits for a connection a request holds
 	clock   clock.Clock
 	issuers map[string]issuer.Issuer
 	secrets wallet.Keystore // the keystore the connections package opens client secrets with
 	cards   wallet.Keystore
 }
 
-// New returns a Service. secrets opens the sealed client secrets, and cards seals the card numbers.
-func New(pool *pgxpool.Pool, clk clock.Clock, issuers map[string]issuer.Issuer, secrets, cards wallet.Keystore) *Service {
-	return &Service{pool: pool, clock: clk, issuers: issuers, secrets: secrets, cards: cards}
+// New returns a Service. intents is a small pool of its own that Intend writes through, secrets opens the sealed client
+// secrets, and cards seals the card numbers.
+func New(pool, intents *pgxpool.Pool, clk clock.Clock, issuers map[string]issuer.Issuer, secrets, cards wallet.Keystore) *Service {
+	return &Service{pool: pool, intents: intents, clock: clk, issuers: issuers, secrets: secrets, cards: cards}
 }
 
 // Offers reports whether the issuer called name can be used to connect agents.
@@ -92,26 +102,64 @@ func (s *Service) Dial(row db.IssuerConnection) (Session, error) {
 	return Session{Issuer: iss, Conn: conn}, nil
 }
 
-// Onboard connects the agent: the link row first, then the issuer's agent, its card and the rules. It runs in the
-// caller's transaction, which must hold the agent's row lock and the connection row for share. The body sent to the
-// issuer depends only on what cannot change (agent ID, name, expiry and the opening allocation of this request), so a
-// repeat after a lost reply meets the agent it made and gets its card from ReplaceCard. If this fails after the issuer
-// has made the agent, the caller rolls back and the repeat repairs it.
-//
-// shortcut: a gateway that dies after the issuer made the agent and before this transaction commits leaves an issuer
-// agent with its opening allocation and no link until the owner repeats the request. A committed intent row and a
-// recovery pass would close it; do that when owners connect without watching the reply.
+// Intend commits the agent's pending link before any issuer call (ADR 0070), so a crash after the issuer acted leaves
+// a record that the recovery job finishes. It runs in its own transaction on the intents pool, before the request
+// locks the agent: the request's transaction would otherwise block the insert's key check on its own agent row. It
+// writes nothing for an agent that is not the owner's, is closed, or has no active connection, and leaves the refusal
+// to the request; an agent that has a link keeps it.
+func (s *Service) Intend(ctx context.Context, owner, agentID uuid.UUID, openingMicros int64) error {
+	tx, err := s.intents.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	q := db.New(tx)
+	agent, err := q.LockAgentForOwner(ctx, db.LockAgentForOwnerParams{ID: agentID, OwnerID: owner})
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && agent.Status == agents.StatusClosed) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// For share, as onboarding always held it: removing the connection waits, then sees the intent (ADR 0034).
+	row, err := q.GetActiveIssuerConnectionForShare(ctx, db.GetActiveIssuerConnectionForShareParams{OwnerID: owner, Issuer: issuer.Drizzle})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	now := s.clock.Now()
+	_, err = q.InsertAgentIssuerLink(ctx, db.InsertAgentIssuerLinkParams{AgentID: agentID, ConnectionID: row.ID, OpeningMicros: openingMicros, RequestedAt: &now})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// Onboard finishes the agent's pending link: the issuer's agent, its card and the rules. It runs in the caller's
+// transaction, which must hold the agent's row lock and the connection row for share. The body sent to the issuer
+// depends only on what cannot change (agent ID, name, expiry and the opening allocation the intent stored), so a repeat
+// after a lost reply or a crash meets the agent it made and gets its card from ReplaceCard. A link that is no longer
+// pending is ErrAlreadyLinked, and an opening allocation other than the intent's is an issuer conflict: the issuer
+// would refuse the changed body for the same agent forever.
 func (s *Service) Onboard(ctx context.Context, q *db.Queries, agent db.Agent, rules db.Rule, row db.IssuerConnection, openingMicros int64) (db.AgentIssuerLink, issuer.AllocationStatus, error) {
 	sess, err := s.Dial(row)
 	if err != nil {
 		return db.AgentIssuerLink{}, "", err
 	}
-	_, err = q.InsertAgentIssuerLink(ctx, db.InsertAgentIssuerLinkParams{AgentID: agent.ID, ConnectionID: row.ID})
+	intent, err := q.LockAgentIssuerLinkForOnboarding(ctx, agent.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return db.AgentIssuerLink{}, "", ErrAlreadyLinked
+		return db.AgentIssuerLink{}, "", errors.New("links: no link intent to finish")
 	}
 	if err != nil {
 		return db.AgentIssuerLink{}, "", err
+	}
+	if intent.Status != StatusPending {
+		return db.AgentIssuerLink{}, "", ErrAlreadyLinked
+	}
+	if intent.OpeningMicros != openingMicros {
+		return db.AgentIssuerLink{}, "", fmt.Errorf("links: the intent holds another opening allocation: %w", issuer.ErrConflict)
 	}
 
 	callCtx, cancel := context.WithTimeout(ctx, callTimeout)
@@ -364,6 +412,94 @@ func (s *Service) Once(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// RecoverOnce finishes the pending links a crash or a lost reply left behind, through the same Onboard path and the
+// same body as the request (ADR 0070). It skips an agent a request or another pass holds. An attempt is counted even
+// when it fails; after maxOnboardAttempts failures the link stays pending and one error line names the agent.
+func (s *Service) RecoverOnce(ctx context.Context) error {
+	cutoff := s.clock.Now().Add(-intentMinAge)
+	ids, err := db.New(s.pool).ListDueLinkIntents(ctx, db.ListDueLinkIntentsParams{RequestedAt: &cutoff, OnboardAttempts: maxOnboardAttempts})
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		attempts, err := s.recoverIntent(ctx, id)
+		switch {
+		case err == nil || ctx.Err() != nil:
+		case attempts >= maxOnboardAttempts:
+			slog.ErrorContext(ctx, "links: gave up finishing a link intent; the owner's repeat of the connect finishes it", "agent", id, "error", err)
+		default:
+			slog.WarnContext(ctx, "links: finishing a link intent failed, it is tried again", "agent", id, "error", err)
+		}
+	}
+	return nil
+}
+
+// recoverIntent makes one attempt at the agent's pending link and returns the attempts counted so far. The count is
+// committed even when Onboard failed, as Reconcile keeps partial work.
+func (s *Service) recoverIntent(ctx context.Context, agentID uuid.UUID) (int32, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	q := db.New(tx)
+	agent, err := q.LockAgentForRecovery(ctx, agentID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	intent, err := q.CountLinkIntentAttempt(ctx, agentID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	row, err := q.GetIssuerConnectionByID(ctx, intent.ConnectionID)
+	if err != nil {
+		return intent.OnboardAttempts, err
+	}
+	if row.Status != "active" {
+		return intent.OnboardAttempts, nil
+	}
+	rules, err := q.GetRules(ctx, agentID)
+	if err != nil {
+		return intent.OnboardAttempts, err
+	}
+	_, _, workErr := s.Onboard(ctx, q, agent, rules, row, intent.OpeningMicros)
+	// A closed agent's card is closed once the gateway knows it: the reconcile loop then returns the money.
+	if workErr == nil && agent.Status == agents.StatusClosed {
+		if _, workErr = q.StartOffboarding(ctx, agentID); errors.Is(workErr, pgx.ErrNoRows) {
+			workErr = nil
+		}
+	}
+	if err := tx.Commit(context.WithoutCancel(ctx)); err != nil {
+		return intent.OnboardAttempts, errors.Join(workErr, err)
+	}
+	return intent.OnboardAttempts, workErr
+}
+
+// RunRecovery finishes pending links at start and then every interval until ctx ends.
+func (s *Service) RunRecovery(ctx context.Context, every time.Duration) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		if err := s.RecoverOnce(ctx); err != nil && ctx.Err() == nil {
+			slog.ErrorContext(ctx, "links: could not list the link intents to finish", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
 }
 
 // Run reconciles at start and then every interval until ctx ends.
