@@ -49,22 +49,27 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 	if method != http.MethodGet {
 		key = uuid.NewString()
 	}
-	return c.doKey(ctx, method, path, key, in, out)
+	_, err := c.send(ctx, method, path, key, "", in, out)
+	return err
 }
 
-// doKey sends one request with key as its Idempotency-Key; an empty key sends none.
-func (c *Client) doKey(ctx context.Context, method, path, key string, in, out any) error {
+// send sends one request with key as its Idempotency-Key and ifMatch as its If-Match, leaving off either when empty,
+// and returns the reply's ETag.
+func (c *Client) send(ctx context.Context, method, path, key, ifMatch string, in, out any) (string, error) {
 	var body io.Reader
 	if in != nil {
 		b, err := json.Marshal(in)
 		if err != nil {
-			return err
+			return "", err
 		}
 		body = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
 	if err != nil {
-		return err
+		return "", err
+	}
+	if ifMatch != "" {
+		req.Header.Set("If-Match", ifMatch)
 	}
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -77,22 +82,23 @@ func (c *Client) doKey(ctx context.Context, method, path, key string, in, out an
 	}
 	resp, err := c.http.Do(req) //nolint:gosec // the gateway URL is the operator's own setting
 	if err != nil {
-		return fmt.Errorf("reach the gateway: %w", err)
+		return "", fmt.Errorf("reach the gateway: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return err
+		return "", err
 	}
 	if resp.StatusCode >= 300 {
 		var e api.Error
 		_ = json.Unmarshal(raw, &e)
-		return &Error{Status: resp.StatusCode, Reason: e.Reason}
+		return "", &Error{Status: resp.StatusCode, Reason: e.Reason}
 	}
+	etag := resp.Header.Get("ETag")
 	if out == nil {
-		return nil
+		return etag, nil
 	}
-	return json.Unmarshal(raw, out)
+	return etag, json.Unmarshal(raw, out)
 }
 
 // SignUp creates the owner.
@@ -127,16 +133,24 @@ func (c *Client) ListAgents(ctx context.Context) ([]api.Agent, error) {
 	return out, c.do(ctx, http.MethodGet, "/v1/agents", nil, &out)
 }
 
-// GetAgent reads one agent.
-func (c *Client) GetAgent(ctx context.Context, id uuid.UUID) (api.Agent, error) {
+// GetAgent reads one agent and the ETag of its allowed-seller list.
+func (c *Client) GetAgent(ctx context.Context, id uuid.UUID) (api.Agent, string, error) {
 	var out api.Agent
-	return out, c.do(ctx, http.MethodGet, "/v1/agents/"+id.String(), nil, &out)
+	etag, err := c.send(ctx, http.MethodGet, "/v1/agents/"+id.String(), "", "", nil, &out)
+	return out, etag, err
 }
 
 // PatchAgent changes an agent's rules or freezes it.
 func (c *Client) PatchAgent(ctx context.Context, id uuid.UUID, in api.AgentUpdate) (api.Agent, error) {
+	return c.PatchAgentIfMatch(ctx, id, "", in)
+}
+
+// PatchAgentIfMatch is PatchAgent applied only while the allowed-seller list still has the ETag etag; otherwise the
+// gateway refuses with 412 and changes nothing. An empty etag makes it unconditional.
+func (c *Client) PatchAgentIfMatch(ctx context.Context, id uuid.UUID, etag string, in api.AgentUpdate) (api.Agent, error) {
 	var out api.Agent
-	return out, c.do(ctx, http.MethodPatch, "/v1/agents/"+id.String(), in, &out)
+	_, err := c.send(ctx, http.MethodPatch, "/v1/agents/"+id.String(), uuid.NewString(), etag, in, &out)
+	return out, err
 }
 
 // ListActivity returns the agent's newest activity rows, up to the API's limit of 200.
@@ -178,7 +192,8 @@ func (c *Client) ReplaceAgentIssuerCard(ctx context.Context, id uuid.UUID) (api.
 // Withdraw asks for a withdrawal from the agent's wallet under key, so repeating it with the same key withdraws once.
 func (c *Client) Withdraw(ctx context.Context, agentID uuid.UUID, key string, in api.WithdrawalCreate) (api.Withdrawal, error) {
 	var out api.Withdrawal
-	return out, c.doKey(ctx, http.MethodPost, "/v1/agents/"+agentID.String()+"/wallet/withdrawals", key, in, &out)
+	_, err := c.send(ctx, http.MethodPost, "/v1/agents/"+agentID.String()+"/wallet/withdrawals", key, "", in, &out)
+	return out, err
 }
 
 // ListWithdrawals returns the agent's withdrawals, newest first, with their current status.

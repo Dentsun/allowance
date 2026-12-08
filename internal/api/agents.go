@@ -1,10 +1,13 @@
 package api
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -230,11 +233,32 @@ func (s *server) GetAgent(w http.ResponseWriter, r *http.Request, id Id) {
 		writeInternal(w, r, "get agent", err)
 		return
 	}
+	w.Header().Set("ETag", sellersETag(body.Rules.AllowedSellers))
 	writeJSON(w, http.StatusOK, body)
 }
 
+// sellersETag is a strong entity tag over the sorted allowed-seller list, the only part of the rules that a whole-list
+// write can lose (ADR 0071).
+func sellersETag(sellers []string) string {
+	sum := sha256.Sum256([]byte(strings.Join(sellers, "\n")))
+	return `"` + hex.EncodeToString(sum[:]) + `"`
+}
+
+// ifMatches reports whether an If-Match header lets a change through to a list with this ETag. No header always does.
+func ifMatches(header *string, etag string) bool {
+	if header == nil {
+		return true
+	}
+	for tag := range strings.SplitSeq(*header, ",") {
+		if tag = strings.TrimSpace(tag); tag == "*" || tag == etag {
+			return true
+		}
+	}
+	return false
+}
+
 // UpdateAgent merges rule changes into the agent's rules and freezes or unfreezes it.
-func (s *server) UpdateAgent(w http.ResponseWriter, r *http.Request, id Id, _ UpdateAgentParams) {
+func (s *server) UpdateAgent(w http.ResponseWriter, r *http.Request, id Id, params UpdateAgentParams) {
 	var in AgentUpdate
 	if !decodeJSON(w, r, &in) {
 		return
@@ -261,6 +285,10 @@ func (s *server) UpdateAgent(w http.ResponseWriter, r *http.Request, id Id, _ Up
 	}
 	if err != nil {
 		writeInternal(w, r, "update agent: read rules", err)
+		return
+	}
+	if !ifMatches(params.IfMatch, sellersETag(sellers)) {
+		writeError(w, http.StatusPreconditionFailed, reasonPreconditionFailed)
 		return
 	}
 	current := ruleValuesOf(row, sellers)
