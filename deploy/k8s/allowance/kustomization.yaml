@@ -10,6 +10,7 @@ resources:
   - postgres.yaml
   - gateway.yaml
   - ingress.yaml
+  - reset-cronjob.yaml
 images:
   - name: allowance-gateway
     newTag: latest

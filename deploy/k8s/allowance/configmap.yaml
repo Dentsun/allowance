@@ -21,3 +21,5 @@ data:
   # Matches k3s's default --cluster-cidr, the pod range Traefik runs in; Drizzle's install must not change it. Every pod
   # in it is believed about X-Forwarded-For, which is safe while only Traefik fronts the gateway (ADR 0056).
   ALLOWANCE_TRUSTED_PROXIES: 10.42.0.0/16
+  # The one database the nightly reset may rebuild (ADR 0060). The gateway ignores it.
+  ALLOWANCE_RESET_CONFIRM: allowance_demo

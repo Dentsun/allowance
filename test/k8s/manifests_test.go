@@ -191,17 +191,22 @@ func TestManifests_SecretHasNoValues(t *testing.T) {
 	}
 }
 
-// containers are every container and init container of the base's Deployments and StatefulSets, by
+// containers are every container and init container of the base's Deployments, StatefulSets and CronJobs, by
 // "<workload>/<container>".
 func containers(t *testing.T) map[string]doc {
 	t.Helper()
 	out := map[string]doc{}
 	for _, d := range resources(t) {
-		if d["kind"] != "Deployment" && d["kind"] != "StatefulSet" {
+		pod := []any{"spec", "template", "spec"}
+		switch d["kind"] {
+		case "Deployment", "StatefulSet":
+		case "CronJob":
+			pod = []any{"spec", "jobTemplate", "spec", "template", "spec"}
+		default:
 			continue
 		}
 		for _, field := range []string{"initContainers", "containers"} {
-			for _, c := range list(dig(d, "spec", "template", "spec", field)) {
+			for _, c := range list(dig(d, append(pod, field)...)) {
 				m, _ := c.(doc)
 				out[dig(d, "metadata", "name").(string)+"/"+dig(m, "name").(string)] = m
 			}
