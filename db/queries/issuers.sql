@@ -52,28 +52,46 @@ select * from issuer_connections where owner_id = $1 and issuer = $2 and status 
 select * from issuer_connections where id = $1;
 
 -- name: InsertAgentIssuerLink :one
--- No row means the agent already has a link, whatever its status: an agent is connected once.
-insert into agent_issuer_links (agent_id, connection_id) values ($1, $2) on conflict (agent_id) do nothing returning *;
+-- The intent, committed before the issuer is called (ADR 0070). No row means the agent already has a link, whatever
+-- its status: an agent is connected once.
+insert into agent_issuer_links (agent_id, connection_id, status, opening_micros, requested_at) values ($1, $2, 'pending', $3, $4)
+on conflict (agent_id) do nothing returning *;
 
 -- name: GetAgentIssuerLink :one
-select * from agent_issuer_links where agent_id = $1;
+-- A pending link is an intent, never a link (ADR 0070); so in every reader below.
+select * from agent_issuer_links where agent_id = $1 and status <> 'pending';
 
 -- name: GetAgentLinkCardView :one
 -- What a read of the card needs. card_last4 is the only card column: the sealed number never leaves its own queries.
-select connection_id, issuer_agent_id, status, onboarded_at, card_last4 from agent_issuer_links where agent_id = $1;
+select connection_id, issuer_agent_id, status, onboarded_at, card_last4 from agent_issuer_links where agent_id = $1 and status <> 'pending';
 
 -- name: LockAgentIssuerLink :one
 -- Waits for the lock: a request that calls the issuer for this agent holds the link, so a disconnect cannot start
 -- closing it meanwhile, and the sync pass skips it.
-select * from agent_issuer_links where agent_id = $1 for update;
+select * from agent_issuer_links where agent_id = $1 and status <> 'pending' for update;
 
 -- name: LockAgentIssuerLinkForSync :one
 -- No row means there is no link or another pass holds it: that pass does the work.
-select * from agent_issuer_links where agent_id = $1 for update skip locked;
+select * from agent_issuer_links where agent_id = $1 and status <> 'pending' for update skip locked;
+
+-- name: LockAgentIssuerLinkForOnboarding :one
+-- The one reader of a pending row besides the recovery list: onboarding finishes it, or finds the link done already.
+select * from agent_issuer_links where agent_id = $1 for update;
 
 -- name: FinishOnboarding :one
-update agent_issuer_links set issuer_agent_id = $2, card_enc = $3, card_last4 = $4, card_expiry = $5, onboarded_at = $6
-where agent_id = $1 returning *;
+update agent_issuer_links set issuer_agent_id = $2, card_enc = $3, card_last4 = $4, card_expiry = $5, onboarded_at = $6, status = 'active'
+where agent_id = $1 and status = 'pending' returning *;
+
+-- name: ListDueLinkIntents :many
+-- Pending links old enough that no request is still finishing them, through a connection that works.
+select l.agent_id from agent_issuer_links l
+join issuer_connections c on c.id = l.connection_id
+where l.status = 'pending' and l.requested_at < $1 and l.onboard_attempts < $2 and c.status = 'active'
+order by l.requested_at, l.agent_id limit 100;
+
+-- name: CountLinkIntentAttempt :one
+-- No row means the link is no longer pending: someone finished it.
+update agent_issuer_links set onboard_attempts = onboard_attempts + 1 where agent_id = $1 and status = 'pending' returning *;
 
 -- name: SetLinkCard :one
 update agent_issuer_links set card_enc = $2, card_last4 = $3, card_expiry = $4 where agent_id = $1 returning *;

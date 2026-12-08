@@ -12,9 +12,35 @@ import (
 	"github.com/google/uuid"
 )
 
+const countLinkIntentAttempt = `-- name: CountLinkIntentAttempt :one
+update agent_issuer_links set onboard_attempts = onboard_attempts + 1 where agent_id = $1 and status = 'pending' returning agent_id, connection_id, issuer_agent_id, card_enc, card_last4, card_expiry, rules_synced_version, onboarded_at, status, issuer_frozen, opening_micros, requested_at, onboard_attempts
+`
+
+// No row means the link is no longer pending: someone finished it.
+func (q *Queries) CountLinkIntentAttempt(ctx context.Context, agentID uuid.UUID) (AgentIssuerLink, error) {
+	row := q.db.QueryRow(ctx, countLinkIntentAttempt, agentID)
+	var i AgentIssuerLink
+	err := row.Scan(
+		&i.AgentID,
+		&i.ConnectionID,
+		&i.IssuerAgentID,
+		&i.CardEnc,
+		&i.CardLast4,
+		&i.CardExpiry,
+		&i.RulesSyncedVersion,
+		&i.OnboardedAt,
+		&i.Status,
+		&i.IssuerFrozen,
+		&i.OpeningMicros,
+		&i.RequestedAt,
+		&i.OnboardAttempts,
+	)
+	return i, err
+}
+
 const finishOnboarding = `-- name: FinishOnboarding :one
-update agent_issuer_links set issuer_agent_id = $2, card_enc = $3, card_last4 = $4, card_expiry = $5, onboarded_at = $6
-where agent_id = $1 returning agent_id, connection_id, issuer_agent_id, card_enc, card_last4, card_expiry, rules_synced_version, onboarded_at, status, issuer_frozen
+update agent_issuer_links set issuer_agent_id = $2, card_enc = $3, card_last4 = $4, card_expiry = $5, onboarded_at = $6, status = 'active'
+where agent_id = $1 and status = 'pending' returning agent_id, connection_id, issuer_agent_id, card_enc, card_last4, card_expiry, rules_synced_version, onboarded_at, status, issuer_frozen, opening_micros, requested_at, onboard_attempts
 `
 
 type FinishOnboardingParams struct {
@@ -47,6 +73,9 @@ func (q *Queries) FinishOnboarding(ctx context.Context, arg FinishOnboardingPara
 		&i.OnboardedAt,
 		&i.Status,
 		&i.IssuerFrozen,
+		&i.OpeningMicros,
+		&i.RequestedAt,
+		&i.OnboardAttempts,
 	)
 	return i, err
 }
@@ -79,9 +108,10 @@ func (q *Queries) GetActiveIssuerConnectionForShare(ctx context.Context, arg Get
 }
 
 const getAgentIssuerLink = `-- name: GetAgentIssuerLink :one
-select agent_id, connection_id, issuer_agent_id, card_enc, card_last4, card_expiry, rules_synced_version, onboarded_at, status, issuer_frozen from agent_issuer_links where agent_id = $1
+select agent_id, connection_id, issuer_agent_id, card_enc, card_last4, card_expiry, rules_synced_version, onboarded_at, status, issuer_frozen, opening_micros, requested_at, onboard_attempts from agent_issuer_links where agent_id = $1 and status <> 'pending'
 `
 
+// A pending link is an intent, never a link (ADR 0070); so in every reader below.
 func (q *Queries) GetAgentIssuerLink(ctx context.Context, agentID uuid.UUID) (AgentIssuerLink, error) {
 	row := q.db.QueryRow(ctx, getAgentIssuerLink, agentID)
 	var i AgentIssuerLink
@@ -96,12 +126,15 @@ func (q *Queries) GetAgentIssuerLink(ctx context.Context, agentID uuid.UUID) (Ag
 		&i.OnboardedAt,
 		&i.Status,
 		&i.IssuerFrozen,
+		&i.OpeningMicros,
+		&i.RequestedAt,
+		&i.OnboardAttempts,
 	)
 	return i, err
 }
 
 const getAgentLinkCardView = `-- name: GetAgentLinkCardView :one
-select connection_id, issuer_agent_id, status, onboarded_at, card_last4 from agent_issuer_links where agent_id = $1
+select connection_id, issuer_agent_id, status, onboarded_at, card_last4 from agent_issuer_links where agent_id = $1 and status <> 'pending'
 `
 
 type GetAgentLinkCardViewRow struct {
@@ -176,17 +209,26 @@ func (q *Queries) GetIssuerConnectionByID(ctx context.Context, id uuid.UUID) (Is
 }
 
 const insertAgentIssuerLink = `-- name: InsertAgentIssuerLink :one
-insert into agent_issuer_links (agent_id, connection_id) values ($1, $2) on conflict (agent_id) do nothing returning agent_id, connection_id, issuer_agent_id, card_enc, card_last4, card_expiry, rules_synced_version, onboarded_at, status, issuer_frozen
+insert into agent_issuer_links (agent_id, connection_id, status, opening_micros, requested_at) values ($1, $2, 'pending', $3, $4)
+on conflict (agent_id) do nothing returning agent_id, connection_id, issuer_agent_id, card_enc, card_last4, card_expiry, rules_synced_version, onboarded_at, status, issuer_frozen, opening_micros, requested_at, onboard_attempts
 `
 
 type InsertAgentIssuerLinkParams struct {
-	AgentID      uuid.UUID
-	ConnectionID uuid.UUID
+	AgentID       uuid.UUID
+	ConnectionID  uuid.UUID
+	OpeningMicros int64
+	RequestedAt   *time.Time
 }
 
-// No row means the agent already has a link, whatever its status: an agent is connected once.
+// The intent, committed before the issuer is called (ADR 0070). No row means the agent already has a link, whatever
+// its status: an agent is connected once.
 func (q *Queries) InsertAgentIssuerLink(ctx context.Context, arg InsertAgentIssuerLinkParams) (AgentIssuerLink, error) {
-	row := q.db.QueryRow(ctx, insertAgentIssuerLink, arg.AgentID, arg.ConnectionID)
+	row := q.db.QueryRow(ctx, insertAgentIssuerLink,
+		arg.AgentID,
+		arg.ConnectionID,
+		arg.OpeningMicros,
+		arg.RequestedAt,
+	)
 	var i AgentIssuerLink
 	err := row.Scan(
 		&i.AgentID,
@@ -199,6 +241,9 @@ func (q *Queries) InsertAgentIssuerLink(ctx context.Context, arg InsertAgentIssu
 		&i.OnboardedAt,
 		&i.Status,
 		&i.IssuerFrozen,
+		&i.OpeningMicros,
+		&i.RequestedAt,
+		&i.OnboardAttempts,
 	)
 	return i, err
 }
@@ -231,6 +276,39 @@ func (q *Queries) ListActiveIssuerConnections(ctx context.Context) ([]IssuerConn
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listDueLinkIntents = `-- name: ListDueLinkIntents :many
+select l.agent_id from agent_issuer_links l
+join issuer_connections c on c.id = l.connection_id
+where l.status = 'pending' and l.requested_at < $1 and l.onboard_attempts < $2 and c.status = 'active'
+order by l.requested_at, l.agent_id limit 100
+`
+
+type ListDueLinkIntentsParams struct {
+	RequestedAt     *time.Time
+	OnboardAttempts int32
+}
+
+// Pending links old enough that no request is still finishing them, through a connection that works.
+func (q *Queries) ListDueLinkIntents(ctx context.Context, arg ListDueLinkIntentsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listDueLinkIntents, arg.RequestedAt, arg.OnboardAttempts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var agent_id uuid.UUID
+		if err := rows.Scan(&agent_id); err != nil {
+			return nil, err
+		}
+		items = append(items, agent_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -310,7 +388,7 @@ func (q *Queries) ListLinksToReconcile(ctx context.Context) ([]uuid.UUID, error)
 }
 
 const lockAgentIssuerLink = `-- name: LockAgentIssuerLink :one
-select agent_id, connection_id, issuer_agent_id, card_enc, card_last4, card_expiry, rules_synced_version, onboarded_at, status, issuer_frozen from agent_issuer_links where agent_id = $1 for update
+select agent_id, connection_id, issuer_agent_id, card_enc, card_last4, card_expiry, rules_synced_version, onboarded_at, status, issuer_frozen, opening_micros, requested_at, onboard_attempts from agent_issuer_links where agent_id = $1 and status <> 'pending' for update
 `
 
 // Waits for the lock: a request that calls the issuer for this agent holds the link, so a disconnect cannot start
@@ -329,12 +407,41 @@ func (q *Queries) LockAgentIssuerLink(ctx context.Context, agentID uuid.UUID) (A
 		&i.OnboardedAt,
 		&i.Status,
 		&i.IssuerFrozen,
+		&i.OpeningMicros,
+		&i.RequestedAt,
+		&i.OnboardAttempts,
+	)
+	return i, err
+}
+
+const lockAgentIssuerLinkForOnboarding = `-- name: LockAgentIssuerLinkForOnboarding :one
+select agent_id, connection_id, issuer_agent_id, card_enc, card_last4, card_expiry, rules_synced_version, onboarded_at, status, issuer_frozen, opening_micros, requested_at, onboard_attempts from agent_issuer_links where agent_id = $1 for update
+`
+
+// The one reader of a pending row besides the recovery list: onboarding finishes it, or finds the link done already.
+func (q *Queries) LockAgentIssuerLinkForOnboarding(ctx context.Context, agentID uuid.UUID) (AgentIssuerLink, error) {
+	row := q.db.QueryRow(ctx, lockAgentIssuerLinkForOnboarding, agentID)
+	var i AgentIssuerLink
+	err := row.Scan(
+		&i.AgentID,
+		&i.ConnectionID,
+		&i.IssuerAgentID,
+		&i.CardEnc,
+		&i.CardLast4,
+		&i.CardExpiry,
+		&i.RulesSyncedVersion,
+		&i.OnboardedAt,
+		&i.Status,
+		&i.IssuerFrozen,
+		&i.OpeningMicros,
+		&i.RequestedAt,
+		&i.OnboardAttempts,
 	)
 	return i, err
 }
 
 const lockAgentIssuerLinkForSync = `-- name: LockAgentIssuerLinkForSync :one
-select agent_id, connection_id, issuer_agent_id, card_enc, card_last4, card_expiry, rules_synced_version, onboarded_at, status, issuer_frozen from agent_issuer_links where agent_id = $1 for update skip locked
+select agent_id, connection_id, issuer_agent_id, card_enc, card_last4, card_expiry, rules_synced_version, onboarded_at, status, issuer_frozen, opening_micros, requested_at, onboard_attempts from agent_issuer_links where agent_id = $1 and status <> 'pending' for update skip locked
 `
 
 // No row means there is no link or another pass holds it: that pass does the work.
@@ -352,6 +459,9 @@ func (q *Queries) LockAgentIssuerLinkForSync(ctx context.Context, agentID uuid.U
 		&i.OnboardedAt,
 		&i.Status,
 		&i.IssuerFrozen,
+		&i.OpeningMicros,
+		&i.RequestedAt,
+		&i.OnboardAttempts,
 	)
 	return i, err
 }
@@ -439,7 +549,7 @@ func (q *Queries) RemoveIssuerConnection(ctx context.Context, arg RemoveIssuerCo
 }
 
 const setLinkCard = `-- name: SetLinkCard :one
-update agent_issuer_links set card_enc = $2, card_last4 = $3, card_expiry = $4 where agent_id = $1 returning agent_id, connection_id, issuer_agent_id, card_enc, card_last4, card_expiry, rules_synced_version, onboarded_at, status, issuer_frozen
+update agent_issuer_links set card_enc = $2, card_last4 = $3, card_expiry = $4 where agent_id = $1 returning agent_id, connection_id, issuer_agent_id, card_enc, card_last4, card_expiry, rules_synced_version, onboarded_at, status, issuer_frozen, opening_micros, requested_at, onboard_attempts
 `
 
 type SetLinkCardParams struct {
@@ -468,6 +578,9 @@ func (q *Queries) SetLinkCard(ctx context.Context, arg SetLinkCardParams) (Agent
 		&i.OnboardedAt,
 		&i.Status,
 		&i.IssuerFrozen,
+		&i.OpeningMicros,
+		&i.RequestedAt,
+		&i.OnboardAttempts,
 	)
 	return i, err
 }
@@ -510,7 +623,7 @@ func (q *Queries) SetLinkRulesSynced(ctx context.Context, arg SetLinkRulesSynced
 }
 
 const startOffboarding = `-- name: StartOffboarding :one
-update agent_issuer_links set status = 'closing' where agent_id = $1 and status = 'active' returning agent_id, connection_id, issuer_agent_id, card_enc, card_last4, card_expiry, rules_synced_version, onboarded_at, status, issuer_frozen
+update agent_issuer_links set status = 'closing' where agent_id = $1 and status = 'active' returning agent_id, connection_id, issuer_agent_id, card_enc, card_last4, card_expiry, rules_synced_version, onboarded_at, status, issuer_frozen, opening_micros, requested_at, onboard_attempts
 `
 
 // No row means the link is already closing or closed.
@@ -528,6 +641,9 @@ func (q *Queries) StartOffboarding(ctx context.Context, agentID uuid.UUID) (Agen
 		&i.OnboardedAt,
 		&i.Status,
 		&i.IssuerFrozen,
+		&i.OpeningMicros,
+		&i.RequestedAt,
+		&i.OnboardAttempts,
 	)
 	return i, err
 }
