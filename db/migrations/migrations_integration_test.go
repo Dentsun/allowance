@@ -80,7 +80,7 @@ func TestUp_Integration_ConcurrentStartsApplyEachMigrationOnce(t *testing.T) {
 func TestSchema_Integration_HasEveryTable(t *testing.T) {
 	pool := dbtest.New(t)
 	want := []string{
-		"activity", "agent_issuer_links", "agents", "allowed_sellers", "idempotency", "issuer_connections",
+		"activity", "agent_issuer_links", "agents", "allowed_sellers", "faucet_days", "faucet_grants", "idempotency", "issuer_connections",
 		"limit_usage", "owners", "purchases", "reservations", "rules", "seller_descriptors", "tasks",
 		"wallet_keys", "withdrawals",
 	}
@@ -149,8 +149,29 @@ func TestSchema_Integration_SafetyConstraints(t *testing.T) {
 		{"negative usage", `insert into limit_usage (agent_id, usage_date, used_micro) values ($1, current_date, -1)`, []any{agentID}, "23514"},
 		{"duplicate owner email", `insert into owners (email, password_hash) values ('a@b.co', 'x')`, nil, "23505"},
 		{"uppercase owner email", `insert into owners (email, password_hash) values ('C@B.CO', 'x')`, nil, "23514"},
+		// ADR 0040: one open task per agent.
+		{"second open task for one agent", `insert into tasks (agent_id, prompt, brain) values ($1, 'p', 'llm')`, []any{agentID}, ""},
+		{"unknown brain", `insert into tasks (agent_id, prompt, brain, status) values ($1, 'p', 'gpt', 'done')`, []any{agentID}, "23514"},
+		{"withdrawal with an unknown status", `insert into withdrawals (agent_id, to_address, amount_micro, nonce, status, idempotency_key, valid_before)
+			values ($1, '0x02', 1, $2, 'lost', 'w0', now())`, []any{agentID, make([]byte, 32)}, "23514"},
+		{"withdrawal with a 31-byte nonce", `insert into withdrawals (agent_id, to_address, amount_micro, nonce, idempotency_key, valid_before)
+			values ($1, '0x02', 1, $2, 'w1', now())`, []any{agentID, make([]byte, 31)}, "23514"},
+		{"second withdrawal with one idempotency key", `insert into withdrawals (agent_id, to_address, amount_micro, nonce, idempotency_key, valid_before)
+			values ($1, '0x02', 1, $2, 'w2', now())`, []any{agentID, make([]byte, 32)}, ""},
+		{"negative faucet day count", `insert into faucet_days (usage_date, granted) values ('2026-01-01', -1)`, nil, "23514"},
+		{"faucet grant with an unknown status", `insert into faucet_grants (id, agent_id, amount_micro, nonce, usage_date, status)
+			values (gen_random_uuid(), $1, 1, $2, current_date, 'lost')`, []any{agentID, make([]byte, 32)}, "23514"},
+		{"faucet grant of zero", `insert into faucet_grants (id, agent_id, amount_micro, nonce, usage_date)
+			values (gen_random_uuid(), $1, 0, $2, current_date)`, []any{agentID, make([]byte, 32)}, "23514"},
+		{"faucet grant with a 31-byte nonce", `insert into faucet_grants (id, agent_id, amount_micro, nonce, usage_date)
+			values (gen_random_uuid(), $1, 1, $2, current_date)`, []any{agentID, make([]byte, 31)}, "23514"},
+		{"second faucet grant for one agent", `insert into faucet_grants (id, agent_id, amount_micro, nonce, usage_date)
+			values (gen_random_uuid(), $1, 1, $2, current_date)`, []any{agentID, make([]byte, 32)}, ""},
 	}
-	// The first reservation must succeed; the second is the 23505 case.
+	if _, err := pool.Exec(ctx, `insert into faucet_days (usage_date) values (current_date)`); err != nil {
+		t.Fatal(err)
+	}
+	// A case with no code must succeed once; its second insert is the 23505 case.
 	for _, c := range checks {
 		_, err := pool.Exec(ctx, c.sql, c.args...)
 		if c.code == "" {

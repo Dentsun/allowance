@@ -1,5 +1,5 @@
 // Package operator acts on a running Drizzle the way its operator and a customer would: sign up, make and revoke API
-// clients, read the account and agents, PATCH an agent, fund an account with drizzlectl, and read the ledger's
+// clients, read the account and its sub-accounts, PATCH a sub-account, fund an account with drizzlectl, and read the ledger's
 // invariant metrics. The smoke suite of the Drizzle adapter and the scenario runner share it. It is test tooling: the
 // gateway never imports it. Its errors name the route and the status, never a reply body, a password or a secret.
 package operator
@@ -55,10 +55,10 @@ type Account struct {
 	AvailableMinor int64 `json:"available_minor"`
 }
 
-// Agent is an agent as Drizzle reports it, its balance in cents.
-type Agent struct {
+// SubAccount is a sub-account as Drizzle reports it, its balance in cents. Its reference is the gateway's agent ID.
+type SubAccount struct {
 	ID               string     `json:"id"`
-	ExternalRef      string     `json:"external_ref"`
+	Reference        string     `json:"reference"`
 	Status           string     `json:"status"`
 	PerTxnLimitMinor int64      `json:"per_txn_limit_minor"`
 	DailyLimitMinor  int64      `json:"daily_limit_minor"`
@@ -79,14 +79,14 @@ func (o *Operator) SignUp(ctx context.Context, email, password string) (*Custome
 	return &Customer{op: o, email: email, password: password, ID: out.CustomerID, AccountID: out.AccountID}, nil
 }
 
-// NewAPIClient creates an API client with the agents scope and returns its ID and its secret, which Drizzle shows
+// NewAPIClient creates an API client with the sub-accounts scope and returns its ID and its secret, which Drizzle shows
 // only in this reply.
 func (c *Customer) NewAPIClient(ctx context.Context, name string) (id, secret string, err error) {
 	var out struct {
 		ID     string `json:"id"`
 		Secret string `json:"secret"`
 	}
-	in := map[string]any{"name": name, "scopes": []string{"agents"}}
+	in := map[string]any{"name": name, "scopes": []string{"sub-accounts"}}
 	if err := c.do(ctx, http.MethodPost, "/v1/api-clients", uuid.NewString(), in, &out, http.StatusCreated); err != nil {
 		return "", "", err
 	}
@@ -107,42 +107,42 @@ func (c *Customer) Account(ctx context.Context) (Account, error) {
 	return out, c.do(ctx, http.MethodGet, "/v1/accounts/"+url.PathEscape(c.AccountID), "", nil, &out, http.StatusOK)
 }
 
-// Agent reads one agent with its balance.
-func (c *Customer) Agent(ctx context.Context, id string) (Agent, error) {
-	var out Agent
-	return out, c.do(ctx, http.MethodGet, "/v1/agents/"+url.PathEscape(id), "", nil, &out, http.StatusOK)
+// SubAccount reads one sub-account with its balance.
+func (c *Customer) SubAccount(ctx context.Context, id string) (SubAccount, error) {
+	var out SubAccount
+	return out, c.do(ctx, http.MethodGet, "/v1/sub-accounts/"+url.PathEscape(id), "", nil, &out, http.StatusOK)
 }
 
-// AgentByRef finds the account's agent with that external reference (the gateway's agent ID) and reads it.
-func (c *Customer) AgentByRef(ctx context.Context, ref string) (Agent, error) {
+// SubAccountByRef finds the account's sub-account with that reference (the gateway's agent ID) and reads it.
+func (c *Customer) SubAccountByRef(ctx context.Context, ref string) (SubAccount, error) {
 	cursor := ""
 	for {
 		var page struct {
-			Agents     []Agent `json:"agents"`
-			NextCursor string  `json:"next_cursor"`
+			SubAccounts []SubAccount `json:"subaccounts"`
+			NextCursor  string       `json:"next_cursor"`
 		}
-		path := "/v1/accounts/" + url.PathEscape(c.AccountID) + "/agents?limit=100"
+		path := "/v1/accounts/" + url.PathEscape(c.AccountID) + "/sub-accounts?limit=100"
 		if cursor != "" {
 			path += "&cursor=" + url.QueryEscape(cursor)
 		}
 		if err := c.do(ctx, http.MethodGet, path, "", nil, &page, http.StatusOK); err != nil {
-			return Agent{}, err
+			return SubAccount{}, err
 		}
-		for _, a := range page.Agents {
-			if a.ExternalRef == ref {
-				return c.Agent(ctx, a.ID)
+		for _, a := range page.SubAccounts {
+			if a.Reference == ref {
+				return c.SubAccount(ctx, a.ID)
 			}
 		}
 		if page.NextCursor == "" {
-			return Agent{}, fmt.Errorf("drizzle: no agent with external_ref %s", ref)
+			return SubAccount{}, fmt.Errorf("drizzle: no sub-account with reference %s", ref)
 		}
 		cursor = page.NextCursor
 	}
 }
 
-// PatchAgent changes the agent's rules or status as the customer, out of the gateway's sight.
-func (c *Customer) PatchAgent(ctx context.Context, id string, body any) error {
-	return c.do(ctx, http.MethodPatch, "/v1/agents/"+url.PathEscape(id), "", body, nil, http.StatusOK)
+// PatchSubAccount changes the sub-account's rules or status as the customer, out of the gateway's sight.
+func (c *Customer) PatchSubAccount(ctx context.Context, id string, body any) error {
+	return c.do(ctx, http.MethodPatch, "/v1/sub-accounts/"+url.PathEscape(id), "", body, nil, http.StatusOK)
 }
 
 // Fund credits the account with an operator adjustment through drizzlectl, once per key.

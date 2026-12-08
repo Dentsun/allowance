@@ -5,15 +5,19 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/Dentsun/allowance/internal/budget"
 	"github.com/Dentsun/allowance/internal/clock"
 	"github.com/Dentsun/allowance/internal/db"
 	"github.com/Dentsun/allowance/internal/links"
 	"github.com/Dentsun/allowance/internal/owners"
+	"github.com/Dentsun/allowance/internal/purchases"
+	"github.com/Dentsun/allowance/internal/tasks"
 	"github.com/Dentsun/allowance/internal/wallet"
 )
 
@@ -30,6 +34,13 @@ type server struct {
 	issuers       map[string]IssuerTarget
 	issuerSecrets wallet.Keystore
 	links         *links.Service
+	tasks         *tasks.Service
+	balances      *budget.Reader
+	// activityPoll is how often an activity stream polls; done closes on shutdown.
+	activityPoll time.Duration
+	done         <-chan struct{}
+	withdrawals  *purchases.Service
+	faucet       *Faucet
 }
 
 func (s *server) q(r *http.Request) *db.Queries {
@@ -84,7 +95,7 @@ func (s *server) CreateOwner(w http.ResponseWriter, r *http.Request, _ CreateOwn
 		writeError(w, http.StatusBadRequest, reasonInvalidRequest)
 		return
 	}
-	// shortcut: runs inside the idempotency transaction, so a sign-up burst larger than the pool holds every connection until the hashes drain; upgrade with a fail-fast 503 or rate limit before a public launch.
+	// shortcut: runs inside the idempotency transaction; the per-address sign-up limit (ADR 0056) bounds one client, but a burst from many addresses larger than the pool still holds every connection until the hashes drain; upgrade with a fail-fast 503 if that is seen.
 	hash, err := owners.HashPassword(r.Context(), in.Password)
 	if err != nil {
 		writeInternal(w, r, "create owner: hash password", err)

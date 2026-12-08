@@ -2,9 +2,11 @@
 package config
 
 import (
+	"crypto/ecdsa"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
@@ -13,16 +15,25 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Dentsun/allowance/internal/agents"
+	"github.com/Dentsun/allowance/internal/money"
 )
 
 const (
 	minJWTKeyLen    = 32
 	minMasterKeyLen = 32
 
-	maxIssuerCheckSeconds = 24 * 60 * 60
+	maxCheckSeconds = 24 * 60 * 60
+	maxTaskSteps    = 1000
+	maxTaskSeconds  = 24 * 60 * 60
+	maxRate         = 1_000_000
+
+	minFaucetGrant  = 100_000    // 0.10
+	maxFaucetGrant  = 10_000_000 // 10.00
+	maxFaucetPerDay = 10000
 )
 
 // Config holds what the gateway needs to start. Defaults match deploy/compose/compose.yml.
@@ -49,10 +60,38 @@ type Config struct {
 	IssuerDrizzleURL string
 	// IssuerCheckInterval is how often every active issuer connection is checked with a fresh token.
 	IssuerCheckInterval time.Duration
+	// RefundCheckInterval is how often the shop's orders are read for refunds of card purchases (ADR 0046).
+	RefundCheckInterval time.Duration
 	// PaymentProviders maps a shop's payment provider name to the base URL a card is sent to, without a trailing slash.
 	// A card goes nowhere else (P5): a provider the shop names that is not here is refused.
 	PaymentProviders map[string]string
+	// TaskMaxSteps, TaskMaxDuration and TaskMaxCostMicro bound one task (ADR 0040). They are the limits a task gets when
+	// none are given, and the most an owner may set.
+	TaskMaxSteps     int32
+	TaskMaxDuration  time.Duration
+	TaskMaxCostMicro int64
+	// RelayerKey pays the gas of withdrawals: it is never printed, logged or put in an error. Nil means unset (ADR 0045).
+	RelayerKey *ecdsa.PrivateKey
+	// Hosted makes the gateway the public demo (ADR 0053): no model key, an https public URL, Secure session cookies.
+	Hosted bool
+	// PublicURL is the address visitors reach the gateway at, without a trailing slash. Required when Hosted.
+	PublicURL string
+	// TrustedProxies are the peers whose X-Forwarded-For names the client (ADR 0056). Empty means the peer is the client.
+	TrustedProxies []netip.Prefix
+	// SignupPerHour is how many sign-ups one client address may make an hour, all of them at once at most.
+	SignupPerHour int
+	// AgentRPS and AgentBurst limit each agent's calls on /mcp and the runner routes.
+	AgentRPS   int
+	AgentBurst int
+	// FaucetKey is the testnet faucet pool's key (ADR 0055): it is never printed, logged or put in an error. Nil means unset.
+	FaucetKey *ecdsa.PrivateKey
+	// FaucetGrantMicro is what each new agent is granted, and FaucetPerDay how many grants a UTC day may make.
+	FaucetGrantMicro int64
+	FaucetPerDay     int32
 }
+
+// FaucetOn says whether new agents get a faucet grant: only a hosted gateway with a pool key has a faucet.
+func (c Config) FaucetOn() bool { return c.Hosted && c.FaucetKey != nil }
 
 var providerName = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 
@@ -64,7 +103,19 @@ var providerName = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 // seller host names that may use plain http, and Load refuses to start with it set unless ALLOWANCE_ENV is "local".
 // ALLOWANCE_ISSUER_DRIZZLE_URL (default none) is Drizzle's base URL and ALLOWANCE_ISSUER_CHECK_SECONDS (default 300)
 // the pause between checks of the issuer connections. ALLOWANCE_PAYMENT_PROVIDERS (default none) is a comma list of
-// name=url pairs, each URL checked as the issuer URL is.
+// name=url pairs, each URL checked as the issuer URL is. ALLOWANCE_TASK_MAX_STEPS (default 30, 1-1000),
+// ALLOWANCE_TASK_MAX_SECONDS (default 300, 1-86400) and ALLOWANCE_TASK_MAX_COST (default 0.50, a decimal above zero)
+// bound one task. ALLOWANCE_RELAYER_KEY (default none) is the withdrawal relayer's
+// key, 64 hex characters with or without 0x; unset, withdrawals use Anvil's unlocked account on chain 31337 and are off
+// on any other chain. ALLOWANCE_REFUND_CHECK_SECONDS (default 3600) is the pause between reads of the
+// shop's orders for refunds. ALLOWANCE_HOSTED (default false) makes the gateway the hosted demo, and
+// ALLOWANCE_PUBLIC_URL (default none) is its public address, checked as the issuer URL is. When hosted, Load refuses
+// to start with ALLOWANCE_MODEL_API_KEY set (only its presence is checked) or with no public URL.
+// ALLOWANCE_TRUSTED_PROXIES (default none) is a comma list of CIDRs whose X-Forwarded-For is believed.
+// ALLOWANCE_SIGNUP_PER_HOUR (default 5), ALLOWANCE_AGENT_RPS (default 5) and ALLOWANCE_AGENT_BURST (default 20), each
+// 1 to 1,000,000, are the rate limits (ADR 0056).
+// ALLOWANCE_FAUCET_KEY (default none, parsed as the relayer key), ALLOWANCE_FAUCET_GRANT (default 2.00, 0.10-10.00) and
+// ALLOWANCE_FAUCET_PER_DAY (default 50, 1-10000) set the testnet faucet pool, which is on only when hosted.
 func Load() (Config, error) {
 	cfg := Config{
 		DatabaseURL: env("ALLOWANCE_DATABASE_URL", "postgres://allowance:allowance@localhost:5433/allowance?sslmode=disable"),
@@ -117,6 +168,19 @@ func Load() (Config, error) {
 	if len(cfg.SellerHTTPHosts) > 0 && cfg.Env != "local" {
 		return Config{}, errors.New("config: ALLOWANCE_SELLER_HTTP_HOSTS is honoured only when ALLOWANCE_ENV is local")
 	}
+	if cfg.Hosted, err = ParseHosted(os.Getenv("ALLOWANCE_HOSTED")); err != nil {
+		return Config{}, err
+	}
+	if cfg.PublicURL, err = baseURL("ALLOWANCE_PUBLIC_URL", os.Getenv("ALLOWANCE_PUBLIC_URL"), cfg.Env == "local"); err != nil {
+		return Config{}, err
+	}
+	// The model key's value is never read into a variable, only tested for presence.
+	if cfg.Hosted && os.Getenv("ALLOWANCE_MODEL_API_KEY") != "" {
+		return Config{}, errors.New("config: ALLOWANCE_MODEL_API_KEY must not be set when ALLOWANCE_HOSTED is true; a hosted gateway runs no model")
+	}
+	if cfg.Hosted && cfg.PublicURL == "" {
+		return Config{}, errors.New("config: ALLOWANCE_PUBLIC_URL is required when ALLOWANCE_HOSTED is true")
+	}
 	if cfg.IssuerDrizzleURL, err = baseURL("ALLOWANCE_ISSUER_DRIZZLE_URL", os.Getenv("ALLOWANCE_ISSUER_DRIZZLE_URL"), cfg.Env == "local"); err != nil {
 		return Config{}, err
 	}
@@ -124,10 +188,55 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	secs, err := strconv.Atoi(env("ALLOWANCE_ISSUER_CHECK_SECONDS", "300"))
-	if err != nil || secs < 1 || secs > maxIssuerCheckSeconds {
-		return Config{}, fmt.Errorf("config: ALLOWANCE_ISSUER_CHECK_SECONDS must be 1-%d", maxIssuerCheckSeconds)
+	if err != nil || secs < 1 || secs > maxCheckSeconds {
+		return Config{}, fmt.Errorf("config: ALLOWANCE_ISSUER_CHECK_SECONDS must be 1-%d", maxCheckSeconds)
 	}
 	cfg.IssuerCheckInterval = time.Duration(secs) * time.Second
+	steps, err := strconv.Atoi(env("ALLOWANCE_TASK_MAX_STEPS", "30"))
+	if err != nil || steps < 1 || steps > maxTaskSteps {
+		return Config{}, fmt.Errorf("config: ALLOWANCE_TASK_MAX_STEPS must be 1-%d", maxTaskSteps)
+	}
+	cfg.TaskMaxSteps = int32(steps) //nolint:gosec // checked to be 1 to 1000
+	taskSecs, err := strconv.Atoi(env("ALLOWANCE_TASK_MAX_SECONDS", "300"))
+	if err != nil || taskSecs < 1 || taskSecs > maxTaskSeconds {
+		return Config{}, fmt.Errorf("config: ALLOWANCE_TASK_MAX_SECONDS must be 1-%d", maxTaskSeconds)
+	}
+	cfg.TaskMaxDuration = time.Duration(taskSecs) * time.Second
+	if cfg.TaskMaxCostMicro, err = money.Parse(env("ALLOWANCE_TASK_MAX_COST", "0.50")); err != nil || cfg.TaskMaxCostMicro <= 0 {
+		return Config{}, errors.New("config: ALLOWANCE_TASK_MAX_COST must be a decimal amount above zero, such as 0.50")
+	}
+	if cfg.RelayerKey, err = hexKey("ALLOWANCE_RELAYER_KEY", os.Getenv("ALLOWANCE_RELAYER_KEY")); err != nil {
+		return Config{}, err
+	}
+	if cfg.FaucetKey, err = hexKey("ALLOWANCE_FAUCET_KEY", os.Getenv("ALLOWANCE_FAUCET_KEY")); err != nil {
+		return Config{}, err
+	}
+	cfg.FaucetGrantMicro, err = money.Parse(env("ALLOWANCE_FAUCET_GRANT", "2.00"))
+	if err != nil || cfg.FaucetGrantMicro < minFaucetGrant || cfg.FaucetGrantMicro > maxFaucetGrant {
+		return Config{}, errors.New("config: ALLOWANCE_FAUCET_GRANT must be a decimal amount from 0.10 to 10.00")
+	}
+	perDay, err := strconv.Atoi(env("ALLOWANCE_FAUCET_PER_DAY", "50"))
+	if err != nil || perDay < 1 || perDay > maxFaucetPerDay {
+		return Config{}, fmt.Errorf("config: ALLOWANCE_FAUCET_PER_DAY must be 1-%d", maxFaucetPerDay)
+	}
+	cfg.FaucetPerDay = int32(perDay) //nolint:gosec // checked to be 1 to 10000
+	secs, err = strconv.Atoi(env("ALLOWANCE_REFUND_CHECK_SECONDS", "3600"))
+	if err != nil || secs < 1 || secs > maxCheckSeconds {
+		return Config{}, fmt.Errorf("config: ALLOWANCE_REFUND_CHECK_SECONDS must be 1-%d", maxCheckSeconds)
+	}
+	cfg.RefundCheckInterval = time.Duration(secs) * time.Second
+	if cfg.TrustedProxies, err = trustedProxies(os.Getenv("ALLOWANCE_TRUSTED_PROXIES")); err != nil {
+		return Config{}, err
+	}
+	if cfg.SignupPerHour, err = rateValue("ALLOWANCE_SIGNUP_PER_HOUR", "5"); err != nil {
+		return Config{}, err
+	}
+	if cfg.AgentRPS, err = rateValue("ALLOWANCE_AGENT_RPS", "5"); err != nil {
+		return Config{}, err
+	}
+	if cfg.AgentBurst, err = rateValue("ALLOWANCE_AGENT_BURST", "20"); err != nil {
+		return Config{}, err
+	}
 	return cfg, nil
 }
 
@@ -173,9 +282,65 @@ func paymentProviders(raw string, local bool) (map[string]string, error) {
 	return out, nil
 }
 
+// hexKey parses the secp256k1 key in the variable name. The error is fixed: the parser's own names the bad character.
+func hexKey(name, raw string) (*ecdsa.PrivateKey, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	bad := fmt.Errorf("config: %s must be 32 bytes of hex", name)
+	raw = strings.TrimPrefix(raw, "0x")
+	if len(raw) != 64 {
+		return nil, bad
+	}
+	key, err := crypto.HexToECDSA(raw)
+	if err != nil {
+		return nil, bad
+	}
+	return key, nil
+}
+
+// trustedProxies parses ALLOWANCE_TRUSTED_PROXIES. Every entry must be a CIDR; a bare address or an empty entry is
+// refused rather than guessed at, since a guess could trust a peer the operator did not name.
+func trustedProxies(raw string) ([]netip.Prefix, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	var out []netip.Prefix
+	for item := range strings.SplitSeq(raw, ",") {
+		p, err := netip.ParsePrefix(strings.TrimSpace(item))
+		if err != nil {
+			return nil, errors.New("config: ALLOWANCE_TRUSTED_PROXIES must be a comma list of CIDRs, such as 10.0.0.0/8")
+		}
+		out = append(out, p.Masked())
+	}
+	return out, nil
+}
+
+func rateValue(name, def string) (int, error) {
+	n, err := strconv.Atoi(env(name, def))
+	if err != nil || n < 1 || n > maxRate {
+		return 0, fmt.Errorf("config: %s must be 1-%d", name, maxRate)
+	}
+	return n, nil
+}
+
+// ParseHosted parses ALLOWANCE_HOSTED: empty means false. The gateway and the runner share it so they never disagree.
+func ParseHosted(raw string) (bool, error) {
+	if raw == "" {
+		return false, nil
+	}
+	hosted, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, errHosted
+	}
+	return hosted, nil
+}
+
+var errHosted = errors.New("config: ALLOWANCE_HOSTED must be true or false")
+
 // String redacts the database URL so formatting a Config never leaks the password.
 func (c Config) String() string {
-	return fmt.Sprintf("config.Config{database_url=<redacted> jwt_key=<redacted> master_key=<redacted> http_port=%d chain_rpc_url=<redacted> chain_id=%d token_address=%s}", c.HTTPPort, c.ChainID, c.TokenAddress)
+	return fmt.Sprintf("config.Config{database_url=<redacted> jwt_key=<redacted> master_key=<redacted> relayer_key=<redacted> faucet_key=<redacted> http_port=%d chain_rpc_url=<redacted> chain_id=%d token_address=%s}", c.HTTPPort, c.ChainID, c.TokenAddress)
 }
 
 // GoString makes %#v redact too.
@@ -183,7 +348,7 @@ func (c Config) GoString() string { return c.String() }
 
 // LogValue makes slog redact the URL instead of encoding the struct.
 func (c Config) LogValue() slog.Value {
-	return slog.GroupValue(slog.String("database_url", "<redacted>"), slog.String("jwt_key", "<redacted>"), slog.String("master_key", "<redacted>"), slog.Int("http_port", c.HTTPPort),
+	return slog.GroupValue(slog.String("database_url", "<redacted>"), slog.String("jwt_key", "<redacted>"), slog.String("master_key", "<redacted>"), slog.String("relayer_key", "<redacted>"), slog.String("faucet_key", "<redacted>"), slog.Int("http_port", c.HTTPPort),
 		slog.String("chain_rpc_url", "<redacted>"), slog.Int64("chain_id", c.ChainID), slog.String("token_address", c.TokenAddress.Hex()))
 }
 

@@ -29,16 +29,22 @@ var static embed.FS
 type Deps struct {
 	API    http.Handler
 	Tokens *owners.Tokens
+	// Hosted marks the public demo (ADR 0053): Secure cookies, the demo sentences and the MCP client snippet.
+	Hosted bool
+	// PublicURL is the gateway's public address, without a trailing slash; the snippet's MCP URL is built on it.
+	PublicURL string
 }
 
 type server struct {
-	api    http.Handler
-	tokens *owners.Tokens
+	api       http.Handler
+	tokens    *owners.Tokens
+	hosted    bool
+	publicURL string
 }
 
 // New returns the page routes in front of d.API: what the pages do not serve goes to it unchanged.
 func New(d Deps) http.Handler {
-	s := &server{api: d.API, tokens: d.Tokens}
+	s := &server{api: d.API, tokens: d.Tokens, hosted: d.Hosted, publicURL: d.PublicURL}
 	mux := http.NewServeMux()
 	mux.Handle("/", d.API)
 	// Every page route goes through the browser cross-origin check; it exempts GET and answers 403 to a POST
@@ -53,6 +59,16 @@ func New(d Deps) http.Handler {
 	page("POST /logout", s.logout)
 	page("GET /agents", s.agents)
 	page("POST /agents", s.createAgent)
+	page("GET /agents/{id}", s.agentDetail)
+	page("GET /agents/{id}/activity/stream", s.activityStream)
+	page("POST /agents/{id}/freeze", capForm(s.freeze))
+	page("POST /agents/{id}/rotate", capForm(s.rotate))
+	page("POST /agents/{id}/rules", capForm(s.rules))
+	page("POST /agents/{id}/tasks", capForm(s.giveTask))
+	page("POST /agents/{id}/close", capForm(s.closeAgent))
+	page("POST /agents/{id}/tasks/{task}/stop", capForm(s.stopTask))
+	page("POST /agents/{id}/card/allocate", capForm(s.allocateCard))
+	page("POST /agents/{id}/card/return", capForm(s.returnCard))
 	page("GET /connections", s.connections)
 	page("POST /connections", s.link)
 	page("POST /connections/delete", s.unlink)
@@ -66,7 +82,7 @@ func secure(next http.Handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Cache-Control", "no-store")
-		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
 		next.ServeHTTP(w, r)
@@ -79,18 +95,29 @@ func render(w http.ResponseWriter, r *http.Request, c templ.Component) {
 }
 
 // call runs one request through the API in process and returns its status and body (500 if the request cannot be
-// built). The Authorization header is the session token as a bearer, exactly as an API client would send it. The
-// caller's address and host carry over so the API sees where the page request really came from.
+// built). The Authorization header is the session token as a bearer, exactly as an API client would send it.
 func (s *server) call(r *http.Request, method, path, token, idemKey string, body any) (int, []byte) {
+	rec := s.send(r, method, path, token, idemKey, body)
+	return rec.Code, rec.Body.Bytes()
+}
+
+// send is call with the whole reply. The caller's address, host and X-Forwarded-For carry over so the API sees where
+// the page request really came from; the API believes that header only from a trusted proxy.
+func (s *server) send(r *http.Request, method, path, token, idemKey string, body any) *httptest.ResponseRecorder {
 	var b strings.Builder
 	if body != nil {
 		_ = json.NewEncoder(&b).Encode(body) // the bodies here are plain structs and maps
 	}
-	req, err := http.NewRequestWithContext(r.Context(), method, path, strings.NewReader(b.String()))
+	req, err := http.NewRequestWithContext(r.Context(), method, path, strings.NewReader(b.String())) //nolint:gosec // G704: served by the in-process API handler, never sent over the network; agent IDs are parsed as UUIDs first
 	if err != nil {
-		return http.StatusInternalServerError, nil
+		rec := httptest.NewRecorder()
+		rec.WriteHeader(http.StatusInternalServerError)
+		return rec
 	}
 	req.RemoteAddr, req.Host = r.RemoteAddr, r.Host
+	if fwd := r.Header.Values("X-Forwarded-For"); len(fwd) > 0 {
+		req.Header["X-Forwarded-For"] = fwd
+	}
 	req.Header.Set("Content-Type", "application/json")
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -100,7 +127,7 @@ func (s *server) call(r *http.Request, method, path, token, idemKey string, body
 	}
 	rec := httptest.NewRecorder()
 	s.api.ServeHTTP(rec, req)
-	return rec.Code, rec.Body.Bytes()
+	return rec
 }
 
 func newKey() string { return uuid.NewString() }
@@ -114,18 +141,18 @@ func formKey(r *http.Request) string {
 }
 
 func (s *server) setSession(w http.ResponseWriter, r *http.Request, token string) {
-	writeSessionCookie(w, r, token, int(owners.TokenLifetime.Seconds()))
+	s.writeSessionCookie(w, r, token, int(owners.TokenLifetime.Seconds()))
 }
 
 func (s *server) clearSession(w http.ResponseWriter, r *http.Request) {
-	writeSessionCookie(w, r, "", -1)
+	s.writeSessionCookie(w, r, "", -1)
 }
 
-// writeSessionCookie sets the session cookie. Secure follows the request because the local stack is plain http; behind
-// TLS the cookie is Secure.
-func writeSessionCookie(w http.ResponseWriter, r *http.Request, value string, maxAge int) {
-	http.SetCookie(w, &http.Cookie{ //nolint:gosec // G124 wants Secure always, which would keep the cookie off the plain-http local stack
-		Name: cookieName, Value: value, Path: "/", MaxAge: maxAge, HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil,
+// writeSessionCookie sets the session cookie. A hosted gateway always marks it Secure, because a TLS-terminating proxy
+// hides r.TLS; otherwise Secure follows the request, because the local stack is plain http.
+func (s *server) writeSessionCookie(w http.ResponseWriter, r *http.Request, value string, maxAge int) {
+	http.SetCookie(w, &http.Cookie{ //nolint:gosec // G124 wants Secure always, which would keep the cookie off the plain-http local stack; hosted is always Secure
+		Name: cookieName, Value: value, Path: "/", MaxAge: maxAge, HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: s.hosted || r.TLS != nil,
 	})
 }
 
@@ -145,7 +172,7 @@ func (s *server) session(w http.ResponseWriter, r *http.Request) (string, bool) 
 }
 
 func (s *server) signupForm(w http.ResponseWriter, r *http.Request) {
-	render(w, r, signupPage(formPage{Idem: newKey()}))
+	render(w, r, signupPage(formPage{Idem: newKey(), Hosted: s.hosted}))
 }
 
 func (s *server) loginForm(w http.ResponseWriter, r *http.Request) {
@@ -155,16 +182,21 @@ func (s *server) loginForm(w http.ResponseWriter, r *http.Request) {
 func (s *server) signup(w http.ResponseWriter, r *http.Request) {
 	email, password := strings.TrimSpace(r.PostFormValue("email")), r.PostFormValue("password")
 	creds := api.Credentials{Email: email, Password: password}
-	status, body := s.call(r, http.MethodPost, "/v1/owners", "", formKey(r), creds)
-	if status != http.StatusCreated {
+	rec := s.send(r, http.MethodPost, "/v1/owners", "", formKey(r), creds)
+	if status, body := rec.Code, rec.Body.Bytes(); status != http.StatusCreated {
 		msg := "The account was not created. Use an email address and a password of at least 8 characters."
 		switch {
 		case status == http.StatusConflict && reasonOf(body) == "email_taken":
 			msg = "That email is already registered. Log in instead."
+		case status == http.StatusTooManyRequests:
+			msg = "Too many sign-ups from this address. Try again later."
+			w.Header().Set("Retry-After", rec.Header().Get("Retry-After"))
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(status)
 		case status >= 500:
 			msg = serverTrouble
 		}
-		render(w, r, signupPage(formPage{Idem: newKey(), Email: email, Error: msg}))
+		render(w, r, signupPage(formPage{Idem: newKey(), Email: email, Error: msg, Hosted: s.hosted}))
 		return
 	}
 	// The owner exists now, so if the log-in that follows fails the log-in form is the place to retry.
@@ -201,9 +233,10 @@ func (s *server) logout(w http.ResponseWriter, r *http.Request) {
 
 var errSession = errors.New("web: the session is no longer valid")
 
-// list reads the owner's agents. A 401 means the token stopped working between the cookie check and the call.
+// list reads the owner's agents with their balances, which the API reads in one batch under its own bound (ADR 0058).
+// A 401 means the token stopped working between the cookie check and the call.
 func (s *server) list(r *http.Request, token string) ([]api.Agent, error) {
-	status, body := s.call(r, http.MethodGet, "/v1/agents", token, "", nil)
+	status, body := s.call(r, http.MethodGet, "/v1/agents?include=balances", token, "", nil)
 	var agents []api.Agent
 	switch {
 	case status == http.StatusUnauthorized:
@@ -223,7 +256,7 @@ func (s *server) agents(w http.ResponseWriter, r *http.Request) {
 	s.showAgents(w, r, token, agentsPage{})
 }
 
-// showAgents renders the page with p's message, form and created agent over a fresh read of the list.
+// showAgents renders the page with p's message and form over a fresh read of the list.
 func (s *server) showAgents(w http.ResponseWriter, r *http.Request, token string, p agentsPage) {
 	agents, err := s.list(r, token)
 	if errors.Is(err, errSession) {
@@ -259,7 +292,7 @@ func (s *server) createAgent(w http.ResponseWriter, r *http.Request) {
 	var created api.AgentWithKey
 	switch {
 	case status == http.StatusCreated && json.Unmarshal(body, &created) == nil:
-		s.showAgents(w, r, token, agentsPage{Created: &created})
+		render(w, r, keyView(keyPage{Title: "Agent created", Intro: created.Name + " now has a wallet and a key. Save the key before you leave this page.", Agent: created}))
 	case status == http.StatusUnauthorized:
 		s.clearSession(w, r)
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
@@ -304,7 +337,7 @@ func (s *server) showConnections(w http.ResponseWriter, r *http.Request, token s
 	if err != nil {
 		p.Error = serverTrouble
 	}
-	p.Connections, p.Idem = list, newKey()
+	p.Connections, p.Idem, p.Hosted = list, newKey(), s.hosted
 	render(w, r, connectionsView(p))
 }
 
@@ -333,7 +366,7 @@ func linkError(status int, reason string) string {
 	case "connection_rejected":
 		return "Drizzle did not accept this client ID and secret. Check both and paste them again."
 	case "missing_scope":
-		return "That API client does not have the agents scope. Create one with that scope in Drizzle."
+		return "That API client does not have the sub-accounts scope. Create one with that scope in Drizzle."
 	case "account_not_single":
 		return "The API client's customer must have exactly one account at Drizzle."
 	case "connection_in_use":
@@ -380,8 +413,12 @@ func splitHosts(s string) []string {
 	return strings.FieldsFunc(s, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
 }
 
-func reasonOf(body []byte) string {
+func reasonOf(body []byte) string { return errorOf(body).Reason }
+
+func messageOf(body []byte) string { return errorOf(body).Message }
+
+func errorOf(body []byte) api.Error {
 	var e api.Error
 	_ = json.Unmarshal(body, &e)
-	return e.Reason
+	return e
 }

@@ -54,6 +54,25 @@ type AllowedSeller struct {
 	PayeeAddress string
 }
 
+type FaucetDay struct {
+	UsageDate time.Time
+	Granted   int32
+}
+
+type FaucetGrant struct {
+	ID          uuid.UUID
+	AgentID     uuid.UUID
+	AmountMicro int64
+	Status      string
+	Reason      string
+	Nonce       []byte
+	TxHash      string
+	UsageDate   time.Time
+	ValidBefore *time.Time
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
 type Idempotency struct {
 	OwnerID     uuid.UUID
 	Key         string
@@ -143,16 +162,20 @@ type SellerDescriptor struct {
 }
 
 type Task struct {
-	ID        uuid.UUID
-	AgentID   uuid.UUID
-	Prompt    string
-	Brain     string
-	Status    string
-	Steps     int32
-	CostMicro int64
-	CreatedAt time.Time
-	StartedAt *time.Time
-	EndedAt   *time.Time
+	ID           uuid.UUID
+	AgentID      uuid.UUID
+	Prompt       string
+	Brain        string
+	Status       string
+	Steps        int32
+	CostMicro    int64
+	CreatedAt    time.Time
+	StartedAt    *time.Time
+	EndedAt      *time.Time
+	MaxSteps     int32
+	MaxSeconds   int32
+	MaxCostMicro int64
+	Summary      string
 }
 
 type WalletKey struct {
@@ -163,12 +186,15 @@ type WalletKey struct {
 }
 
 type Withdrawal struct {
-	ID          uuid.UUID
-	AgentID     uuid.UUID
-	ToAddress   string
-	AmountMicro int64
-	Nonce       []byte
-	TxHash      string
-	Status      string
-	CreatedAt   time.Time
+	ID             uuid.UUID
+	AgentID        uuid.UUID
+	ToAddress      string
+	AmountMicro    int64
+	Nonce          []byte
+	TxHash         string
+	Status         string
+	CreatedAt      time.Time
+	IdempotencyKey string
+	ValidBefore    time.Time
+	UpdatedAt      time.Time
 }

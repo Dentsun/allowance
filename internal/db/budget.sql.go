@@ -110,8 +110,8 @@ func (q *Queries) GetUsage(ctx context.Context, arg GetUsageParams) (int64, erro
 }
 
 const insertPurchase = `-- name: InsertPurchase :one
-insert into purchases (agent_id, seller_host, rail, source, dedupe_key, amount_micro, currency, status, reason, raw)
-values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) returning id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, signed_payment, raw, created_at, updated_at
+insert into purchases (agent_id, seller_host, rail, source, dedupe_key, amount_micro, currency, status, reason, raw, task_id, created_at)
+values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) returning id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, signed_payment, raw, created_at, updated_at
 `
 
 type InsertPurchaseParams struct {
@@ -125,6 +125,8 @@ type InsertPurchaseParams struct {
 	Status      string
 	Reason      string
 	Raw         []byte
+	TaskID      *uuid.UUID
+	CreatedAt   time.Time
 }
 
 func (q *Queries) InsertPurchase(ctx context.Context, arg InsertPurchaseParams) (Purchase, error) {
@@ -139,6 +141,8 @@ func (q *Queries) InsertPurchase(ctx context.Context, arg InsertPurchaseParams) 
 		arg.Status,
 		arg.Reason,
 		arg.Raw,
+		arg.TaskID,
+		arg.CreatedAt,
 	)
 	var i Purchase
 	err := row.Scan(
@@ -199,6 +203,69 @@ func (q *Queries) InsertReservation(ctx context.Context, arg InsertReservationPa
 	return i, err
 }
 
+const listTodayForOwner = `-- name: ListTodayForOwner :many
+select a.id as agent_id,
+  coalesce((select sum(r.amount_micro) from reservations r
+            where r.agent_id = a.id and r.usage_date = $1::date and r.status <> 'released' and r.source = 'card'), 0)::bigint as card_micro,
+  coalesce((select sum(r.amount_micro) from reservations r
+            where r.agent_id = a.id and r.usage_date = $1::date and r.status <> 'released' and r.source = 'wallet'), 0)::bigint as wallet_micro,
+  coalesce((select l.used_micro from limit_usage l where l.agent_id = a.id and l.usage_date = $1::date), 0)::bigint as used_micro,
+  (select count(*) from purchases p
+   where p.agent_id = a.id and p.status = 'declined'
+     and p.created_at >= $1::date::timestamp at time zone 'UTC'
+     and p.created_at < ($1::date + 1)::timestamp at time zone 'UTC'
+     and not exists (select 1 from reservations r where r.purchase_id = p.id))::bigint as declined
+from agents a
+where a.owner_id = $2 and ($3::uuid is null or a.id = $3)
+order by a.id
+`
+
+type ListTodayForOwnerParams struct {
+	Day     time.Time
+	OwnerID uuid.UUID
+	AgentID *uuid.UUID
+}
+
+type ListTodayForOwnerRow struct {
+	AgentID     uuid.UUID
+	CardMicro   int64
+	WalletMicro int64
+	UsedMicro   int64
+	Declined    int64
+}
+
+// What each of the owner's agents (or the one in agent_id) spent on a UTC day by rail, and how many payments its own
+// rules declined that day (ADR 0058). One statement, so the figures come from one snapshot. The split is derived from
+// the reservations the daily counter is raised by, never stored. A rule decline is the only purchase that is declined
+// with no reservation: later declines by the issuer or seller had one, which was then released. The reason cannot tell
+// them apart, as card response codes map onto the same reasons the rules give. day comes from the clock, not the
+// database, and a purchase's created_at is the clock's too.
+func (q *Queries) ListTodayForOwner(ctx context.Context, arg ListTodayForOwnerParams) ([]ListTodayForOwnerRow, error) {
+	rows, err := q.db.Query(ctx, listTodayForOwner, arg.Day, arg.OwnerID, arg.AgentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListTodayForOwnerRow
+	for rows.Next() {
+		var i ListTodayForOwnerRow
+		if err := rows.Scan(
+			&i.AgentID,
+			&i.CardMicro,
+			&i.WalletMicro,
+			&i.UsedMicro,
+			&i.Declined,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockAgent = `-- name: LockAgent :one
 select id, owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, status, expires_at, created_at from agents where id = $1 for update
 `
@@ -234,6 +301,27 @@ type LowerUsageParams struct {
 func (q *Queries) LowerUsage(ctx context.Context, arg LowerUsageParams) error {
 	_, err := q.db.Exec(ctx, lowerUsage, arg.AgentID, arg.UsageDate, arg.AmountMicro)
 	return err
+}
+
+const releaseCommittedReservation = `-- name: ReleaseCommittedReservation :one
+update reservations set status = 'released' where purchase_id = $1 and status = 'committed' returning id, agent_id, purchase_id, source, amount_micro, usage_date, status, created_at
+`
+
+// A refunded purchase's money came back through the issuer, so its committed reservation is let go.
+func (q *Queries) ReleaseCommittedReservation(ctx context.Context, purchaseID uuid.UUID) (Reservation, error) {
+	row := q.db.QueryRow(ctx, releaseCommittedReservation, purchaseID)
+	var i Reservation
+	err := row.Scan(
+		&i.ID,
+		&i.AgentID,
+		&i.PurchaseID,
+		&i.Source,
+		&i.AmountMicro,
+		&i.UsageDate,
+		&i.Status,
+		&i.CreatedAt,
+	)
+	return i, err
 }
 
 const releaseReservation = `-- name: ReleaseReservation :one
@@ -299,10 +387,13 @@ func (q *Queries) SellerAllowed(ctx context.Context, arg SellerAllowedParams) (b
 }
 
 const walletReservedTotal = `-- name: WalletReservedTotal :one
-select coalesce(sum(amount_micro), 0)::bigint from reservations
-where agent_id = $1 and source = 'wallet' and status = 'reserved'
+select ((select coalesce(sum(amount_micro), 0) from reservations
+         where agent_id = $1::uuid and source = 'wallet' and status = 'reserved')
+      + (select coalesce(sum(amount_micro), 0) from withdrawals
+         where agent_id = $1::uuid and status in ('pending', 'submitted')))::bigint
 `
 
+// Pending and submitted withdrawals hold wallet money as open reservations do (ADR 0045).
 func (q *Queries) WalletReservedTotal(ctx context.Context, agentID uuid.UUID) (int64, error) {
 	row := q.db.QueryRow(ctx, walletReservedTotal, agentID)
 	var column_1 int64

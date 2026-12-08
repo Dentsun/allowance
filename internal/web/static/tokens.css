@@ -1,0 +1,123 @@
+/* Drizzle, Allowance and Shop3 design tokens. Generated from tokens.json.
+ Set <html data-theme="drizzle|allowance|shop">. Drizzle is the default.
+ Put this file and the fonts/ folder next to each other in the app static/ folder. */
+
+@font-face { font-family: "Inter"; src: url("fonts/InterVariable.woff2") format("woff2"); font-weight: 100 900; font-style: normal; font-display: swap; }
+@font-face { font-family: "JetBrains Mono"; src: url("fonts/JetBrainsMonoVariable.woff2") format("woff2"); font-weight: 100 800; font-style: normal; font-display: swap; }
+
+:root {
+  --field-base: #f1ecf8;
+  --field-pink: #f7cbe2;
+  --field-lilac: #d6cdf7;
+  --brand-drizzle-pink: #b8105c;
+  --brand-drizzle-purple: #5b3fd9;
+  --brand-allowance-navy: #14213d;
+  --brand-allowance-blue: #7aa2ff;
+  --brand-shop-ink: #0b0b0b;
+  --brand-shop-stone: #d9d8d3;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+  --space-8: 64px;
+  --space-9: 96px;
+  --radius-none: 0px;
+  --radius-sm: 8px;
+  --radius-md: 14px;
+  --radius-lg: 22px;
+  --radius-full: 9999px;
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+:root, :root[data-theme="drizzle"] {
+  --bg: #f6f4fa;
+  --surface: #ffffff;
+  --surface-raised: #ffffff;
+  --line: #e4dfee;
+  --ink: #1a1033;
+  --ink-muted: #5c5670;
+  --accent: #b8105c;
+  --accent-ink: #ffffff;
+  --accent-soft: #fbe6f0;
+  --highlight: #5b3fd9;
+  --positive: #0b7a4b;
+  --negative: #b42318;
+  --warning: #965800;
+  --focus: #5b3fd9;
+  --veil: rgba(26,16,51,0.03);
+  --veil-band: rgba(26,16,51,0.04);
+  --veil-edge: rgba(26,16,51,0.08);
+  --well: rgba(26,16,51,0.05);
+  --glass: rgba(255,255,255,0.6);
+  --glass-edge: rgba(255,255,255,0.8);
+  --shadow-card: 0 1px 2px rgba(26,16,51,0.06), 0 12px 32px rgba(26,16,51,0.07);
+  --shadow-pop: 0 8px 24px rgba(26,16,51,0.14);
+}
+
+:root[data-theme="allowance"] {
+  --bg: #0a0b0f;
+  --surface: #12141a;
+  --surface-raised: #1a1d26;
+  --line: #262a35;
+  --ink: #f4f5f7;
+  --ink-muted: #9aa1b2;
+  --accent: #f4f5f7;
+  --accent-ink: #0a0b0f;
+  --accent-soft: #151b31;
+  --highlight: #7aa2ff;
+  --positive: #4ade9a;
+  --negative: #ff6b72;
+  --warning: #f5b94c;
+  --focus: #7aa2ff;
+  --veil: rgba(255,255,255,0.035);
+  --veil-band: rgba(255,255,255,0.03);
+  --veil-edge: rgba(255,255,255,0.08);
+  --well: rgba(0,0,0,0.28);
+  --glass: rgba(255,255,255,0.06);
+  --glass-edge: rgba(255,255,255,0.12);
+  --shadow-card: 0 0 0 1px #262a35;
+  --shadow-pop: 0 12px 32px rgba(0,0,0,0.6);
+}
+
+:root[data-theme="shop"] {
+  --bg: #ffffff;
+  --surface: #f0efec;
+  --surface-raised: #ffffff;
+  --line: #dad9d4;
+  --ink: #0b0b0b;
+  --ink-muted: #5f5f5b;
+  --accent: #0b0b0b;
+  --accent-ink: #ffffff;
+  --accent-soft: #edece8;
+  --highlight: #c2261b;
+  --positive: #0b7a4b;
+  --negative: #c0262d;
+  --warning: #965800;
+  --focus: #0b0b0b;
+  --veil: rgba(11,11,11,0.03);
+  --veil-band: rgba(11,11,11,0.04);
+  --veil-edge: rgba(11,11,11,0.10);
+  --well: rgba(11,11,11,0.05);
+  --glass: rgba(255,255,255,0.6);
+  --glass-edge: rgba(255,255,255,0.8);
+  --shadow-card: none;
+  --shadow-pop: 0 8px 24px rgba(0,0,0,0.12);
+}
+
+/* Type styles. Use as classes, or copy the values. */
+.t-figure-xl { font-family: var(--font-sans); font-size: 56px; line-height: 60px; font-weight: 600; letter-spacing: -0.035em; }
+.t-figure-lg { font-family: var(--font-sans); font-size: 32px; line-height: 36px; font-weight: 600; letter-spacing: -0.025em; }
+.t-display { font-family: var(--font-sans); font-size: 44px; line-height: 48px; font-weight: 600; letter-spacing: -0.03em; }
+.t-title { font-family: var(--font-sans); font-size: 28px; line-height: 34px; font-weight: 600; letter-spacing: -0.02em; }
+.t-headline { font-family: var(--font-sans); font-size: 20px; line-height: 28px; font-weight: 600; letter-spacing: -0.01em; }
+.t-body { font-family: var(--font-sans); font-size: 15px; line-height: 24px; font-weight: 400; }
+.t-body-strong { font-family: var(--font-sans); font-size: 15px; line-height: 24px; font-weight: 600; }
+.t-label { font-family: var(--font-sans); font-size: 13px; line-height: 20px; font-weight: 500; }
+.t-caption { font-family: var(--font-sans); font-size: 12px; line-height: 16px; font-weight: 400; }
+.t-eyebrow { font-family: var(--font-sans); font-size: 11px; line-height: 16px; font-weight: 600; letter-spacing: 0.1em; }
+.t-code { font-family: var(--font-mono); font-size: 13px; line-height: 20px; font-weight: 500; }
+.t-figure-xl, .t-figure-lg { font-variant-numeric: tabular-nums; }

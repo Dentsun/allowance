@@ -2,13 +2,19 @@ package api
 
 import (
 	"net/http"
+	"net/netip"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/Dentsun/allowance/internal/budget"
 	"github.com/Dentsun/allowance/internal/clock"
 	"github.com/Dentsun/allowance/internal/links"
 	"github.com/Dentsun/allowance/internal/owners"
+	"github.com/Dentsun/allowance/internal/purchases"
+	"github.com/Dentsun/allowance/internal/ratelimit"
+	"github.com/Dentsun/allowance/internal/tasks"
 	"github.com/Dentsun/allowance/internal/wallet"
 )
 
@@ -33,6 +39,23 @@ type Deps struct {
 	Links *links.Service
 	// MCP serves the agent tools at /mcp with its own agent-key auth, outside the owner API. Nil leaves the path unrouted.
 	MCP http.Handler
+	// Tasks runs the task routes and mounts the runner routes. Nil leaves /runner unrouted.
+	Tasks *tasks.Service
+	// Balances is the shared wallet and card read behind GET /v1/agents/{id}/balances. Nil leaves the route answering 404.
+	Balances *budget.Reader
+	// ActivityPoll is how often an activity stream reads new rows; 0 means once a second (ADR 0041).
+	ActivityPoll time.Duration
+	// Done ends every open activity stream when it closes, so a shutdown does not wait on them. Nil means never.
+	Done <-chan struct{}
+	// Withdrawals runs owner withdrawals from agent wallets. Nil makes a withdrawal answer 503 withdrawals_off.
+	Withdrawals *purchases.Service
+	// SignupLimit limits sign-ups per client address, the address read through TrustedProxies. AgentLimit limits each
+	// agent on the runner routes; the gateway gives /mcp the same one. Nil means no limit (ADR 0056).
+	SignupLimit    *ratelimit.Limiter
+	AgentLimit     *ratelimit.Limiter
+	TrustedProxies []netip.Prefix
+	// Faucet grants each new agent testnet USDC (ADR 0055). Nil means the faucet is off.
+	Faucet *Faucet
 }
 
 // NewRouter returns the gateway's routes: /healthz and /readyz, /mcp when given, and the /v1 API behind its middlewares.
@@ -51,11 +74,23 @@ func NewRouter(d Deps) http.Handler {
 	if d.MCP != nil {
 		r.With(noStore, limitBody).Handle("/mcp", d.MCP)
 	}
-	srv := &server{pool: d.Pool, tokens: d.Tokens, wallets: d.Wallets, clock: d.Clock, issuers: d.Issuers, issuerSecrets: d.IssuerSecrets, links: d.Links}
+	if d.ActivityPoll == 0 {
+		d.ActivityPoll = time.Second
+	}
+	srv := &server{pool: d.Pool, tokens: d.Tokens, wallets: d.Wallets, clock: d.Clock, issuers: d.Issuers, issuerSecrets: d.IssuerSecrets, links: d.Links,
+		tasks: d.Tasks, balances: d.Balances, activityPoll: d.ActivityPoll, done: d.Done, withdrawals: d.Withdrawals, faucet: d.Faucet}
+	// The runner routes take an agent key, not an owner token, so they sit outside /v1 and its guard, as /mcp does.
+	if d.Tasks != nil {
+		r.Group(func(runner chi.Router) {
+			runner.Use(noStore, limitBody, runnerAuth(d.Pool), limitAgent(d.AgentLimit), idempotency(d.Pool, d.FingerprintKey, d.Replies))
+			runner.Post("/runner/tasks/claim", srv.claimTask)
+			runner.Post("/runner/tasks/{task}/steps", srv.reportStep)
+		})
+	}
 	// A group, not ChiServerOptions.Middlewares: the generated wrapper binds parameters before those run,
 	// so a missing header would answer 400 where an unauthenticated caller must get 401.
 	r.Group(func(v1 chi.Router) {
-		v1.Use(noStore, limitBody, guard(d.Tokens), scope(d.Pool), idempotency(d.Pool, d.FingerprintKey, d.Replies))
+		v1.Use(noStore, limitBody, limitSignup(d.SignupLimit, d.TrustedProxies), guard(d.Tokens), scope(d.Pool), idempotency(d.Pool, d.FingerprintKey, d.Replies))
 		HandlerWithOptions(srv, ChiServerOptions{
 			BaseRouter: v1,
 			ErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, _ error) {

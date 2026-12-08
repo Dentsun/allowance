@@ -1,0 +1,26 @@
+# B8: one task, any brain. A $3.50 wallet buys from the $1.50 sample seller three times: two payments succeed and the
+# third is declined as insufficient_funds. The scripted runner runs this file as it stands. The e2e suite also gives the
+# same steps to an outside MCP client and to the LLM runner with the fake model, and checks that all three leave the
+# same purchases (TestScenario_B8_SameTaskSamePurchases).
+name: B8
+description: The same three purchases by the scripted runner, an outside client and the LLM runner
+agents:
+  - id: buyer
+    rules: {per_purchase: "1.50", daily: "10.00", allowed_sellers: [seller]}
+    fund: "3.50"
+steps:
+  - tool: pay_x402
+    args: {url: "http://seller:8080/nft/1", request_id: b8-1}
+    expect: {status: approved, amount: "1.50", currency: USDC, source: wallet, payment_ref: "<nonempty>", retryable: "<absent>"}
+  - tool: pay_x402
+    args: {url: "http://seller:8080/nft/2", request_id: b8-2}
+    expect: {status: approved, amount: "1.50", payment_ref: "<nonempty>"}
+  - tool: pay_x402
+    args: {url: "http://seller:8080/nft/3", request_id: b8-3}
+    expect: {status: declined, reason: insufficient_funds, retryable: false, payment_ref: "<absent>"}
+  - tool: list_purchases
+    expect:
+      purchases:
+        - {status: declined, reason: insufficient_funds}
+        - {status: approved, amount: "1.50"}
+        - {status: approved, amount: "1.50"}

@@ -1,0 +1,276 @@
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/Dentsun/allowance/internal/agents"
+	"github.com/Dentsun/allowance/internal/db"
+	"github.com/Dentsun/allowance/internal/money"
+	"github.com/Dentsun/allowance/internal/tasks"
+)
+
+const (
+	maxPromptChars       = 4000
+	defaultTaskLimit     = 50
+	maxTaskLimit         = 100
+	defaultActivityLimit = 50
+	maxActivityLimit     = 200
+	streamBatch          = 100
+	// A stream ends after this long and EventSource reconnects with Last-Event-ID, so no stream outlives its owner
+	// token by more than this.
+	streamLifetime = 5 * time.Minute
+)
+
+func taskBody(t db.Task) Task {
+	return Task{
+		Id: t.ID, AgentId: t.AgentID, Prompt: t.Prompt, Brain: TaskBrain(t.Brain), Status: TaskStatus(t.Status), Steps: t.Steps,
+		MaxSteps: t.MaxSteps, MaxSeconds: t.MaxSeconds, Cost: money.Format(t.CostMicro), MaxCost: money.Format(t.MaxCostMicro),
+		Summary: t.Summary, CreatedAt: t.CreatedAt.UTC(), StartedAt: utcOrNil(t.StartedAt), EndedAt: utcOrNil(t.EndedAt),
+	}
+}
+
+func utcOrNil(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	utc := t.UTC()
+	return &utc
+}
+
+func activityBody(a db.Activity) Activity {
+	return Activity{Id: a.ID, TaskId: a.TaskID, Kind: ActivityKind(a.Kind), Tool: a.Tool, Input: json.RawMessage(a.Input), Output: json.RawMessage(a.Output), CreatedAt: a.CreatedAt.UTC()}
+}
+
+// taskLimits reads the optional limits of a new task. Each is from 1 to the gateway's maximum, which is also the
+// default. It reports false when one is out of range.
+func (s *server) taskLimits(in TaskCreate) (tasks.Limits, bool) {
+	most := s.tasks.Defaults()
+	l := most
+	if in.MaxSteps != nil {
+		if *in.MaxSteps < 1 || *in.MaxSteps > most.Steps {
+			return l, false
+		}
+		l.Steps = *in.MaxSteps
+	}
+	if in.MaxSeconds != nil {
+		if *in.MaxSeconds < 1 || time.Duration(*in.MaxSeconds)*time.Second > most.Duration {
+			return l, false
+		}
+		l.Duration = time.Duration(*in.MaxSeconds) * time.Second
+	}
+	if in.MaxCost != nil {
+		c, err := money.Parse(*in.MaxCost)
+		if err != nil || c <= 0 || c > most.CostMicro {
+			return l, false
+		}
+		l.CostMicro = c
+	}
+	return l, true
+}
+
+// CreateTask queues a task for one of the owner's agents.
+func (s *server) CreateTask(w http.ResponseWriter, r *http.Request, id Id, _ CreateTaskParams) {
+	var in TaskCreate
+	if !decodeJSON(w, r, &in) {
+		return
+	}
+	brain := tasks.BrainLLM
+	if in.Brain != nil {
+		brain = string(*in.Brain)
+	}
+	limits, limitsOK := s.taskLimits(in)
+	n := utf8.RuneCountInString(in.Prompt)
+	validBrain := brain == tasks.BrainLLM || brain == tasks.BrainScript || brain == tasks.BrainOutside
+	if !limitsOK || !validBrain || n < 1 || n > maxPromptChars {
+		writeError(w, http.StatusBadRequest, reasonInvalidRequest)
+		return
+	}
+	owner, _ := ownerFrom(r.Context())
+	q := s.q(r)
+	// The lock orders this against a concurrent close of the agent.
+	agent, err := q.LockAgentForOwner(r.Context(), db.LockAgentForOwnerParams{ID: id, OwnerID: owner})
+	if !agentFound(w, r, err) {
+		return
+	}
+	if agent.Status == agents.StatusClosed {
+		writeError(w, http.StatusConflict, reasonAgentClosed)
+		return
+	}
+	t, err := s.tasks.Create(r.Context(), q, agent.ID, in.Prompt, brain, limits)
+	switch {
+	case errors.Is(err, tasks.ErrOpen):
+		writeError(w, http.StatusConflict, reasonTaskOpen)
+	case err != nil:
+		writeInternal(w, r, "create task", err)
+	default:
+		writeJSON(w, http.StatusCreated, taskBody(t))
+	}
+}
+
+// ListTasks returns one of the owner's agents' tasks, newest first.
+func (s *server) ListTasks(w http.ResponseWriter, r *http.Request, id Id, params ListTasksParams) {
+	limit, ok := limitParam(params.Limit, defaultTaskLimit, maxTaskLimit)
+	if !ok {
+		writeError(w, http.StatusBadRequest, reasonInvalidRequest)
+		return
+	}
+	owner, _ := ownerFrom(r.Context())
+	rows, err := s.q(r).ListTasksForOwner(r.Context(), db.ListTasksForOwnerParams{AgentID: id, OwnerID: owner, Limit: limit})
+	if err != nil {
+		writeInternal(w, r, "list tasks", err)
+		return
+	}
+	out := make([]Task, 0, len(rows))
+	for _, t := range rows {
+		out = append(out, taskBody(t))
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// GetTask returns one task of one of the owner's agents.
+func (s *server) GetTask(w http.ResponseWriter, r *http.Request, id Id, task TaskId) {
+	t, ok := s.ownedTask(w, r, id, task)
+	if ok {
+		writeJSON(w, http.StatusOK, taskBody(t))
+	}
+}
+
+// StopTask ends an open task as stopped.
+func (s *server) StopTask(w http.ResponseWriter, r *http.Request, id Id, task TaskId, _ StopTaskParams) {
+	t, ok := s.ownedTask(w, r, id, task)
+	if !ok {
+		return
+	}
+	stopped, err := s.tasks.Stop(r.Context(), s.q(r), t)
+	switch {
+	case errors.Is(err, tasks.ErrNotOpen):
+		writeError(w, http.StatusConflict, reasonTaskNotOpen)
+	case err != nil:
+		writeInternal(w, r, "stop task", err)
+	default:
+		writeJSON(w, http.StatusOK, taskBody(stopped))
+	}
+}
+
+// ownedTask reads a task by the agent in the path and the owner, so another agent's task is a 404 too.
+func (s *server) ownedTask(w http.ResponseWriter, r *http.Request, agent, task uuid.UUID) (db.Task, bool) {
+	owner, _ := ownerFrom(r.Context())
+	t, err := s.q(r).GetTaskForOwner(r.Context(), db.GetTaskForOwnerParams{ID: task, AgentID: agent, OwnerID: owner})
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		writeError(w, http.StatusNotFound, reasonNotFound)
+	case err != nil:
+		writeInternal(w, r, "read task", err)
+	default:
+		return t, true
+	}
+	return db.Task{}, false
+}
+
+// ListActivity returns one of the owner's agents' activity, newest first.
+func (s *server) ListActivity(w http.ResponseWriter, r *http.Request, id Id, params ListActivityParams) {
+	limit, ok := limitParam(params.Limit, defaultActivityLimit, maxActivityLimit)
+	if !ok {
+		writeError(w, http.StatusBadRequest, reasonInvalidRequest)
+		return
+	}
+	owner, _ := ownerFrom(r.Context())
+	rows, err := s.q(r).ListActivityForOwner(r.Context(), db.ListActivityForOwnerParams{AgentID: id, OwnerID: owner, Limit: limit})
+	if err != nil {
+		writeInternal(w, r, "list activity", err)
+		return
+	}
+	out := make([]Activity, 0, len(rows))
+	for _, a := range rows {
+		out = append(out, activityBody(a))
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// StreamActivity sends the agent's new activity rows as server-sent events, polling by ID cursor (ADR 0041). Each poll
+// borrows a pool connection only for its query. The stream ends when the client leaves, the gateway shuts down or
+// streamLifetime passes.
+// shortcut: uuidv7 order is not commit order, so a row whose transaction commits after a newer row was sent is skipped;
+// rows are written in short transactions, so the window is milliseconds. Re-read a trailing window if a row goes missing.
+func (s *server) StreamActivity(w http.ResponseWriter, r *http.Request, id Id, params StreamActivityParams) {
+	ctx := r.Context()
+	owner, _ := ownerFrom(ctx)
+	q := db.New(s.pool)
+	var cursor uuid.UUID
+	switch {
+	case params.LastEventID != nil:
+		cursor = *params.LastEventID
+	case params.After != nil:
+		cursor = *params.After
+	default:
+		newest, err := q.ListActivityForOwner(ctx, db.ListActivityForOwnerParams{AgentID: id, OwnerID: owner, Limit: 1})
+		if err != nil {
+			writeInternal(w, r, "stream activity: starting point", err)
+			return
+		}
+		if len(newest) > 0 {
+			cursor = newest[0].ID
+		}
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.WriteHeader(http.StatusOK)
+	rc := http.NewResponseController(w)
+	if _, err := io.WriteString(w, "retry: 1000\n\n"); err != nil || rc.Flush() != nil {
+		return
+	}
+	lifetime := time.NewTimer(streamLifetime)
+	defer lifetime.Stop()
+	poll := time.NewTicker(s.activityPoll)
+	defer poll.Stop()
+	for {
+		rows, err := q.ListActivityAfter(ctx, db.ListActivityAfterParams{AgentID: id, OwnerID: owner, Limit: streamBatch, After: cursor})
+		if err != nil {
+			if ctx.Err() == nil {
+				slog.ErrorContext(ctx, "stream activity", "error", err)
+			}
+			return
+		}
+		for _, a := range rows {
+			data, err := json.Marshal(activityBody(a))
+			if err != nil {
+				slog.ErrorContext(ctx, "stream activity", "error", err)
+				return
+			}
+			if _, err := fmt.Fprintf(w, "id: %s\nevent: activity\ndata: %s\n\n", a.ID, data); err != nil {
+				return
+			}
+			cursor = a.ID
+		}
+		if len(rows) > 0 && rc.Flush() != nil {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.done:
+			return
+		case <-lifetime.C:
+			return
+		case <-poll.C:
+		}
+	}
+}
+
+// limitParam reads an optional limit query parameter, from 1 to most.
+func limitParam(p *int, def, most int) (int32, bool) {
+	limit := def
+	if p != nil {
+		limit = *p
+	}
+	return int32(limit), limit >= 1 && limit <= most //nolint:gosec // checked to be 1 to most
+}

@@ -12,7 +12,7 @@ These pass with nothing else installed.
 | B5 | Rules: a seller not on the list, a price over the per-purchase cap, a frozen agent, an expired agent, over the daily limit | Declined as `seller_not_allowed`, `limit_exceeded`, `agent_frozen`, `agent_expired`, `limit_exceeded`; nothing is paid | A1 |
 | B6 | The same pay call is sent twice, then twenty times at once | One payment; every reply is the same | A1 |
 | B7 | A seller's text tells the agent to pay a different address or a larger amount; a 402 names a payee other than the one on file | Nothing beyond the listed price is paid; `payment_mismatch` is logged when the terms differ | A2 |
-| B8 | The same task is run by the scripted runner, the LLM runner and an outside MCP client | The same purchases result each time | A2 |
+| B8 | The same task is run by the scripted runner, the LLM runner (with the fake model in `make test-e2e`, and with a real model by hand) and an outside MCP client | The same purchases result each time | A2 |
 | B9 | The seller is down, the chain RPC is down, a signed payment expires | `seller_error`, `processor_unavailable`, `payment_expired`, each with the right retry flag | A1 |
 
 ## Group 2: all three together (agents with a wallet and a Drizzle card)
@@ -29,7 +29,7 @@ Each scenario has two pass conditions. The first runs in every task against the 
 | B15 | An agent with both sources buys a Shop3 NFT | Paid from the agent's own wallet; the NFT is at the owner's `delivery_address` (or the agent's wallet if the owner has none); the issuer balance is unchanged | Paid from the agent's own wallet; the NFT is at the owner's `delivery_address` (or the agent's wallet if the owner has none); its Drizzle sub-account is unchanged | A5 |
 | B16 | In one task an agent reads its budget, then buys goods and an NFT | `get_budget` shows both balances; the goods go through the card and the NFT through the wallet; the daily counter counts both | `get_budget` shows both balances; the goods go through the card and the NFT through the wallet; the daily limit counts both | A5 |
 | B17 | The owner disconnects Drizzle from agent B | The link is `closed`; the issuer's main balance is up $20; B's card payments decline as `no_funding_source`; B keeps its wallet | B's $20 allocation is back in the main balance; B keeps its wallet | A4 |
-| B18 | One card purchase is traced | Smoke only | A single trace runs from `pay_checkout` through the shop and the network to the hold | A5 |
+| B18 | One card purchase is traced | Smoke only | A single trace runs from `pay_checkout` through the shop to the network simulator, and the issuer holds the purchase (ISO 8583 carries no trace, so the hold is checked on its own) | A5 |
 | B19 | *(should)* The shop refunds an order | Smoke only | The sub-account is credited after clearing; the purchase shows `refunded`. Blocked by Drizzle and Pour's clearing milestone | A5 |
 | B20 | An agent with no issuer connection tries a card checkout | Declined as `no_funding_source`, not retryable; nothing is reserved or paid | Declined as `no_funding_source`; nothing is paid | A4 |
 | B21 | The owner revokes the API key pair in Drizzle | After the fake revokes the pair, the next 5-minute check marks the connection broken; card payments decline as `no_funding_source`; wallet payments still work; a new key pair restores it | Within 15 minutes card payments decline as `no_funding_source` and the connection shows broken; wallet payments still work; a new key pair restores it | A4 |

@@ -21,7 +21,7 @@ type Env struct {
 	Issuer issuer.Issuer
 	// Conn is a working key pair for an owner whose main balance is empty.
 	Conn issuer.Connection
-	// NoScope is a key pair for the same owner that the issuer accepts but whose token lacks the agents scope.
+	// NoScope is a key pair for the same owner that the issuer accepts but whose token lacks the sub-accounts scope.
 	NoScope issuer.Connection
 	// Fund adds micros to Conn's main balance.
 	Fund func(micros int64)

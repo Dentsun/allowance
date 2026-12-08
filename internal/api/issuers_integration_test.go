@@ -101,7 +101,7 @@ func TestConnect_WrongSecret_SavesNothing(t *testing.T) {
 	}
 }
 
-// B10: a client without the agents scope is refused and nothing is saved.
+// B10: a client without the sub-accounts scope is refused and nothing is saved.
 func TestConnect_MissingScope_SavesNothing(t *testing.T) {
 	e := newEnv(t)
 	_, token := e.signUp("a@example.com")

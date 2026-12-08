@@ -23,7 +23,10 @@ import (
 	"github.com/Dentsun/allowance/internal/clock"
 	"github.com/Dentsun/allowance/internal/db"
 	"github.com/Dentsun/allowance/internal/dbtest"
+	"github.com/Dentsun/allowance/internal/links"
 	"github.com/Dentsun/allowance/internal/purchases"
+	"github.com/Dentsun/allowance/internal/ratelimit"
+	"github.com/Dentsun/allowance/internal/tasks"
 	"github.com/Dentsun/allowance/internal/wallet"
 	"github.com/Dentsun/allowance/internal/x402"
 )
@@ -36,12 +39,18 @@ type fakeBalance struct {
 	mu     sync.Mutex
 	micros int64
 	err    error
+	hang   bool // blocks until the read's context ends, as a node that never answers
 }
 
-func (b *fakeBalance) Balance(context.Context, string) (int64, error) {
+func (b *fakeBalance) Balance(ctx context.Context, _ string) (int64, error) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.micros, b.err
+	micros, err, hang := b.micros, b.err, b.hang
+	b.mu.Unlock()
+	if hang {
+		<-ctx.Done()
+		return 0, ctx.Err()
+	}
+	return micros, err
 }
 
 // fakeChain answers the one read a declined payment needs and fails on anything that would move money.
@@ -54,6 +63,11 @@ func (c fakeChain) Domain(context.Context) (wallet.Domain, error) {
 func (c fakeChain) SignX402(context.Context, string, string, x402.Requirements, uuid.UUID) (x402.ExactEVMPayload, error) {
 	c.t.Error("a payment was signed")
 	return x402.ExactEVMPayload{}, errors.New("unexpected")
+}
+
+func (c fakeChain) SignAuthorization(context.Context, string, wallet.Authorization) ([]byte, error) {
+	c.t.Error("a withdrawal was signed")
+	return nil, errors.New("unexpected")
 }
 
 func (c fakeChain) AuthorizationUsed(context.Context, string, [32]byte) (bool, error) {
@@ -69,12 +83,18 @@ type rig struct {
 	q       *db.Queries
 	owner   uuid.UUID
 	balance *fakeBalance
+	cards   *fakeCards
+	reader  *budget.Reader
 	budget  *budget.Service
 	pay     *purchases.Service
+	tasks   *tasks.Service
 	srv     *httptest.Server
 }
 
-func newRig(t *testing.T) *rig {
+func newRig(t *testing.T) *rig { return newRigLimited(t, nil) }
+
+// newRigLimited is a rig whose /mcp limits each agent with limit; nil means no limit.
+func newRigLimited(t *testing.T, limit *ratelimit.Limiter) *rig {
 	t.Helper()
 	pool := dbtest.New(t)
 	q := db.New(pool)
@@ -90,9 +110,40 @@ func newRig(t *testing.T) *rig {
 		t.Fatal(err)
 	}
 	pay := purchases.NewService(pool, clk, b, fakeChain{t}, sealer, purchases.Settings{ChainID: 31337, Token: token, HTTPHosts: []string{"localhost"}})
-	srv := httptest.NewServer(NewHandler(Deps{Pool: pool, Pay: pay, Balances: balance, Clock: clk}))
+	cards := &fakeCards{}
+	reader := budget.NewReader(pool, balance, cards)
+	ts := tasks.New(clk, tasks.Limits{Steps: 30, Duration: 300 * time.Second, CostMicro: 500_000})
+	srv := httptest.NewServer(NewHandler(Deps{Pool: pool, Pay: pay, Reader: reader, Clock: clk, Tasks: ts, Limit: limit}))
 	t.Cleanup(srv.Close)
-	return &rig{t: t, pool: pool, q: q, owner: owner.ID, balance: balance, budget: b, pay: pay, srv: srv}
+	return &rig{t: t, pool: pool, q: q, owner: owner.ID, balance: balance, cards: cards, reader: reader, budget: b, pay: pay, tasks: ts, srv: srv}
+}
+
+// fakeCards stands in for the issuer behind the card: by default the agent has no card.
+type fakeCards struct {
+	mu   sync.Mutex
+	view links.CardView
+	err  error
+	hang bool // blocks until the read's context ends, as an issuer that never answers
+}
+
+func (c *fakeCards) CardBalance(ctx context.Context, _ uuid.UUID) (links.CardView, error) {
+	c.mu.Lock()
+	view, err, hang := c.view, c.err, c.hang
+	c.mu.Unlock()
+	if hang {
+		<-ctx.Done()
+		return links.CardView{Status: links.StatusActive}, ctx.Err()
+	}
+	if err == nil && view.Status == "" {
+		err = links.ErrNotLinked
+	}
+	return view, err
+}
+
+func (c *fakeCards) set(fn func(*fakeCards)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	fn(c)
 }
 
 type agentOpts struct {
@@ -243,6 +294,86 @@ func TestGetBudget_BalanceFailureIsAFixedSentence(t *testing.T) {
 	}
 }
 
+func TestGetBudget_NoIssuer_CardNotConnected(t *testing.T) {
+	r := newRig(t)
+	_, key := r.agent(agentOpts{})
+	got := structured(t, call(t, connect(t, r.srv.URL, key), "get_budget", nil).StructuredContent)
+	if want := map[string]any{"connected": false}; !jsonEqual(got["card"], want) {
+		t.Errorf("card = %v, want %v", got["card"], want)
+	}
+	if w := got["wallet"].(map[string]any); w["available"] != "12.50" {
+		t.Errorf("the wallet part = %v", w)
+	}
+}
+
+func TestGetBudget_BothSources(t *testing.T) {
+	r := newRig(t)
+	a, key := r.agent(agentOpts{sellers: []string{"a.example"}})
+	r.purchase(a, "nft", 1_500_000)
+	r.cards.set(func(c *fakeCards) {
+		c.view = links.CardView{Status: links.StatusActive, AvailableMicros: 35 * unit, HeldMicros: 15 * unit}
+	})
+	s := connect(t, r.srv.URL, key)
+
+	got := structured(t, call(t, s, "get_budget", nil).StructuredContent)
+	wantCard := map[string]any{"connected": true, "status": "active", "available": "35.00", "held": "15.00", "currency": "USD", "pays": "any card checkout"}
+	if !jsonEqual(got["card"], wantCard) {
+		t.Errorf("card = %v, want %v", got["card"], wantCard)
+	}
+	if w := got["wallet"].(map[string]any); w["available"] != "11.00" || w["reserved"] != "1.50" || w["currency"] != "USDC" {
+		t.Errorf("wallet = %v", w)
+	}
+
+	// A card that is being disconnected pays nothing, and shows no amounts.
+	r.cards.set(func(c *fakeCards) { c.view = links.CardView{Status: links.StatusClosing} })
+	got = structured(t, call(t, s, "get_budget", nil).StructuredContent)
+	if want := map[string]any{"connected": false, "status": "closing"}; !jsonEqual(got["card"], want) {
+		t.Errorf("closing card = %v, want %v", got["card"], want)
+	}
+}
+
+func TestGetBudget_HungIssuer_WalletStillAnswers(t *testing.T) {
+	r := newRig(t)
+	_, key := r.agent(agentOpts{})
+	r.reader.Timeout = 300 * time.Millisecond
+	r.cards.set(func(c *fakeCards) { c.hang = true })
+
+	start := time.Now()
+	res := call(t, connect(t, r.srv.URL, key), "get_budget", nil)
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("get_budget took %s with a hung issuer", took)
+	}
+	if res.IsError {
+		t.Fatalf("tool error: %s", text(res))
+	}
+	got := structured(t, res.StructuredContent)
+	wantCard := map[string]any{"connected": true, "status": "unavailable", "currency": "USD", "pays": "any card checkout"}
+	if !jsonEqual(got["card"], wantCard) {
+		t.Errorf("card = %v, want %v", got["card"], wantCard)
+	}
+	if w := got["wallet"].(map[string]any); w["available"] != "12.50" {
+		t.Errorf("the wallet part = %v", w)
+	}
+}
+
+func TestGetBudget_HungChain_FixedSentenceWithinBound(t *testing.T) {
+	r := newRig(t)
+	_, key := r.agent(agentOpts{})
+	r.reader.Timeout = 300 * time.Millisecond
+	r.balance.mu.Lock()
+	r.balance.hang = true
+	r.balance.mu.Unlock()
+
+	start := time.Now()
+	res := call(t, connect(t, r.srv.URL, key), "get_budget", nil)
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("get_budget took %s with a hung chain", took)
+	}
+	if !res.IsError || text(res) != msgNoBalance {
+		t.Fatalf("result = %v %q", res.IsError, text(res))
+	}
+}
+
 func TestGetBudget_AnySellerAgentHasEmptyList(t *testing.T) {
 	r := newRig(t)
 	_, key := r.agent(agentOpts{any: true})
@@ -296,6 +427,20 @@ func TestListPurchases_NewestFirstLimitedAndOnlyTheCallersOwn(t *testing.T) {
 		if res := call(t, s, "list_purchases", map[string]any{"limit": bad}); !res.IsError {
 			t.Errorf("limit %d was accepted", bad)
 		}
+	}
+}
+
+func TestListPurchases_ShowsARefundedPurchase(t *testing.T) {
+	r := newRig(t)
+	a, key := r.agent(agentOpts{any: true})
+	r.purchase(a, "p1", unit)
+	if _, err := r.pool.Exec(context.Background(), "update purchases set status = 'refunded' where agent_id = $1", a.ID); err != nil {
+		t.Fatal(err)
+	}
+	res := call(t, connect(t, r.srv.URL, key), "list_purchases", nil)
+	got := structured(t, res.StructuredContent)["purchases"].([]any)
+	if res.IsError || len(got) != 1 || got[0].(map[string]any)["status"] != "refunded" {
+		t.Fatalf("result = %v %v", res.IsError, got)
 	}
 }
 

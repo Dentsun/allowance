@@ -57,8 +57,8 @@ type SellerResponse struct {
 	Truncated   bool   `json:"truncated,omitempty"`
 }
 
-// Result is the answer to a pay request. Status is approved, declined, paid_no_delivery, expired, pending or
-// free. Every field comes from the stored purchase or from gateway sentences, never from seller text, except
+// Result is the answer to a pay request. Status is approved, declined, paid_no_delivery, expired, refunded, pending
+// or free. Every field comes from the stored purchase or from gateway sentences, never from seller text, except
 // SellerResponse, which is the seller's reply as data.
 type Result struct {
 	Status         string
@@ -70,7 +70,7 @@ type Result struct {
 	Currency       string
 	Source         string
 	PaymentRef     string
-	OrderID        string // the shop's order, for an approved card checkout
+	OrderID        string // the shop's order, for an approved or refunded card checkout
 	SellerResponse *SellerResponse
 }
 
@@ -116,6 +116,9 @@ func resultFor(p db.GetPurchaseRow) Result {
 	switch p.Status {
 	case "approved":
 		r.Status, r.PaymentRef, r.OrderID, r.SellerResponse = "approved", p.PaymentRef, p.OrderID, st.SellerResponse
+	case "refunded":
+		r.Status, r.PaymentRef, r.OrderID, r.SellerResponse = "refunded", p.PaymentRef, p.OrderID, st.SellerResponse
+		r.Message = "The shop refunded this purchase. The money returns through the card issuer, and the amount no longer counts against the daily limit."
 	case "paid_no_delivery":
 		r.Status, r.Reason, r.PaymentRef, r.SellerResponse = "paid_no_delivery", reasons.SellerError, p.PaymentRef, st.SellerResponse
 		r.Message = "The payment was sent and the seller did not deliver. It will not be paid again."

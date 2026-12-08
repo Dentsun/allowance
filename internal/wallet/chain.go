@@ -207,29 +207,39 @@ func (c *Chain) SignX402(ctx context.Context, ref, from string, req x402.Require
 	if err != nil {
 		return x402.ExactEVMPayload{}, err
 	}
-	dom, err := c.Domain(ctx)
+	sig, err := c.SignAuthorization(ctx, ref, a)
 	if err != nil {
 		return x402.ExactEVMPayload{}, err
+	}
+	return x402.ExactEVMPayload{Signature: "0x" + common.Bytes2Hex(sig), Authorization: a.Wire()}, nil
+}
+
+// SignAuthorization signs a with the wallet key behind ref, which must be the key of a.From. It returns 65 bytes
+// with v 27 or 28, the form the token's ecrecover takes.
+func (c *Chain) SignAuthorization(ctx context.Context, ref string, a Authorization) ([]byte, error) {
+	dom, err := c.Domain(ctx)
+	if err != nil {
+		return nil, err
 	}
 	digest := dom.Digest(a)
 	sig, err := c.signer.SignHash(ctx, ref, digest)
 	if err != nil {
-		return x402.ExactEVMPayload{}, fmt.Errorf("wallet: sign: %w", err)
+		return nil, fmt.Errorf("wallet: sign: %w", err)
 	}
 	if len(sig) != 65 {
-		return x402.ExactEVMPayload{}, errors.New("wallet: signer returned a signature of the wrong length")
+		return nil, errors.New("wallet: signer returned a signature of the wrong length")
 	}
 	if sig[64] > 1 {
-		return x402.ExactEVMPayload{}, errors.New("wallet: signer returned v other than 0 or 1")
+		return nil, errors.New("wallet: signer returned v other than 0 or 1")
 	}
 	pub, err := crypto.SigToPub(digest[:], sig)
 	if err != nil || crypto.PubkeyToAddress(*pub) != a.From {
-		return x402.ExactEVMPayload{}, errors.New("wallet: the key behind the reference is not the wallet's key")
+		return nil, errors.New("wallet: the key behind the reference is not the wallet's key")
 	}
 	out := make([]byte, 65)
 	copy(out, sig)
-	out[64] += 27 // the token's ecrecover takes v as 27 or 28
-	return x402.ExactEVMPayload{Signature: "0x" + common.Bytes2Hex(out), Authorization: a.Wire()}, nil
+	out[64] += 27
+	return out, nil
 }
 
 func (c *Chain) authorization(from string, req x402.Requirements, purchaseID uuid.UUID) (Authorization, error) {

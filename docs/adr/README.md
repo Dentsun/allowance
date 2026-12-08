@@ -55,6 +55,31 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 - 0037 The Drizzle adapter, a Drizzle-shaped fake server for the gateway check, and three issuer-suite adjustments
 - 0038 make smoke runs Drizzle and Pour as its own Compose project, joined by one network (amends 0031)
 
+## Sprint 3 decisions
+
+- 0040 Tasks without MCP sessions: one open task per agent, opened by the owner or by `start_task`
+- 0041 The activity log: insert-only by a trigger, redacted before insert, live by a polled event stream
+- 0042 The LLM runner: a `Model` interface, Anthropic as the first provider, a fake for tests, a $0.50 cap per task
+- 0043 Trace context on every outbound client, export off by default, and B14 built before Drizzle's settlement
+- 0044 The sprint-3 combined smoke runs two local chains (amends 0031 and 0038)
+- 0045 Withdrawals: owner-only, under the wallet lock, signed by the agent wallet and sent by a relayer
+- 0046 Refunds: the reconciler reads the shop's order hourly and releases the reservation once
+- 0047 The Drizzle adapter follows Drizzle's sub-account contract (drizzle ADR 0077)
+- 0048 Two balances: one shared read, and every chain or issuer read bounded at 5 seconds
+- 0049 The task gate is one SDK middleware with a conditional step; runners claim and report cost by agent key
+- 0050 A hostile seller as paths on the sample seller, and a secret scan over tool results, activity rows and logs
+- 0051 The agent page: a balances route, a cookie-carried live stream and a form-size cap on its own routes
+- 0052 The design system: shared tokens and bundled fonts, a new stylesheet, server-rendered fragments for the interactions (amends 0020 and 0051)
+
+## Sprint 4 decisions
+
+- 0053 Hosted mode: one flag that fails closed, the model runner off, visitors bring their own MCP client
+- 0054 Playwright UI tests in `e2e/ui`, run against the running stack
+- 0055 Testnet faucet pool: one capped grant per new agent, hosted only
+- 0056 Rate limits: per client address on sign-up, per agent on agent calls
+- 0057 Card last four from the agent's own issuer link
+- 0058 Batched balances on the agents list, and today's split from reservations
+
 ## Adding one
 
 Take the next free number, copy the shape of the nearest existing ADR (context, options considered, decision, consequences), and add a line to the matching group above in the same change.

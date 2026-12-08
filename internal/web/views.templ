@@ -1,31 +1,40 @@
 package web
 
 import (
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Dentsun/allowance/internal/api"
+	"github.com/Dentsun/allowance/internal/money"
 )
 
-// formPage is a sign-up or log-in form. Idem is the Idempotency-Key a sign-up submit carries.
+// formPage is a sign-up or log-in form. Idem is the Idempotency-Key a sign-up submit carries. Hosted shows the sign-up
+// page's demo sentence.
 type formPage struct {
-	Idem  string
-	Email string
-	Error string
+	Idem   string
+	Email  string
+	Error  string
+	Hosted bool
 }
 
-// agentsPage is the agents list with the create form. Created is set once, in the reply to the create that made it.
+// agentsPage is the agents list with the create form.
 type agentsPage struct {
-	Idem    string
-	Agents  []api.Agent
-	Created *api.AgentWithKey
-	Error   string
-	Form    createForm
+	Idem   string
+	Agents []api.Agent
+	Error  string
+	Form   createForm
 }
 
 type createForm struct {
 	Name, PerPurchase, Daily, Sellers string
 	AnySeller                         bool
+}
+
+// keyPage shows an agent key once: after a create or a rotation, in the reply to the request that made it.
+type keyPage struct {
+	Title, Intro string
+	Agent        api.AgentWithKey
 }
 
 // connectionsPage is the issuer connections with the link form. The secret is never a field here: a failed submit
@@ -36,197 +45,517 @@ type connectionsPage struct {
 	ClientID    string
 	Error       string
 	Notice      string
+	Hosted      bool // shows the Drizzle demo note
 }
 
-templ layout(title string, signedIn bool) {
+// layout is the page frame. active names the nav entry of the page.
+templ layout(title string, signedIn bool, active string) {
 	<!DOCTYPE html>
-	<html lang="en">
+	<html lang="en" data-theme="allowance">
 		<head>
 			<meta charset="utf-8"/>
 			<meta name="viewport" content="width=device-width, initial-scale=1"/>
 			<meta name="htmx-config" content='{"includeIndicatorStyles":false,"allowEval":false,"allowScriptTags":false,"historyCacheSize":0}'/>
 			<title>{ title } - Allowance</title>
+			<link rel="stylesheet" href="/static/tokens.css"/>
 			<link rel="stylesheet" href="/static/style.css"/>
 			<script src="/static/htmx.min.js"></script>
+			<script src="/static/copy.js" defer></script>
 		</head>
 		<body hx-boost="true">
-			<header>
-				<a class="brand" href="/">Allowance</a>
-				if signedIn {
-					<a href="/agents">Agents</a>
-					<a href="/connections">Connections</a>
-					<form method="post" action="/logout"><button type="submit">Log out</button></form>
-				} else {
-					<a href="/login">Log in</a>
-					<a href="/signup">Sign up</a>
-				}
-			</header>
-			<main>
-				{ children... }
-			</main>
+			<div class="shell">
+				<aside class="rail">
+					<a class="brand" href="/">Allowance</a>
+					<nav class="nav" aria-label="Main">
+						if signedIn {
+							<a href="/agents" if active == "agents" { aria-current="page" }>
+								@iconAgent()
+								Agents
+							</a>
+							<a href="/connections" if active == "connections" { aria-current="page" }>
+								@iconLink()
+								Connections
+							</a>
+						} else {
+							<a href="/login" if active == "login" { aria-current="page" }>Log in</a>
+							<a href="/signup" if active == "signup" { aria-current="page" }>Sign up</a>
+						}
+					</nav>
+					if signedIn {
+						<form class="account" method="post" action="/logout"><button class="link-button" type="submit">Log out</button></form>
+					}
+				</aside>
+				<main class="main">
+					{ children... }
+				</main>
+			</div>
 		</body>
 	</html>
 }
 
+templ pageHead(title, sub string) {
+	<div class="page-title">
+		<h1>{ title }</h1>
+		if sub != "" {
+			<p class="sub">{ sub }</p>
+		}
+	</div>
+}
+
+templ panelHead(title, meta string, icon templ.Component) {
+	<div class="panel-head">
+		<h2><span class="chip">@icon</span>{ title }</h2>
+		if meta != "" {
+			<span class="meta">{ meta }</span>
+		}
+	</div>
+}
+
+templ message(err, notice string) {
+	if err != "" {
+		<p class="error" role="alert">{ err }</p>
+	}
+	if notice != "" {
+		<p class="notice" role="status">{ notice }</p>
+	}
+}
+
 templ signupPage(p formPage) {
-	@layout("Sign up", false) {
-		<h1>Sign up</h1>
-		<form class="card" method="post" action="/signup">
-			if p.Error != "" {
-				<p class="error" role="alert">{ p.Error }</p>
-			}
-			<input type="hidden" name="idem" value={ p.Idem }/>
-			<label for="email">Email</label>
-			<input id="email" type="email" name="email" value={ p.Email } autocomplete="username" required/>
-			<label for="password">Password</label>
-			<input id="password" type="password" name="password" autocomplete="new-password" minlength="8" required/>
-			<p class="hint">At least 8 characters.</p>
-			<button class="primary" type="submit">Create account</button>
-		</form>
+	@layout("Sign up", false, "signup") {
+		@pageHead("Sign up", "One account holds your agents, their wallets and their rules.")
+		if p.Hosted {
+			<p class="hint">This is a demo: wallets hold testnet USDC and card money is simulated.</p>
+		}
+		<section class="panel narrow">
+			<form class="panel-body" method="post" action="/signup">
+				@message(p.Error, "")
+				<input type="hidden" name="idem" value={ p.Idem }/>
+				<label class="input">
+					Email
+					<input type="email" name="email" value={ p.Email } autocomplete="username" required/>
+				</label>
+				<label class="input">
+					Password
+					<input type="password" name="password" autocomplete="new-password" minlength="8" required/>
+				</label>
+				<p class="hint">At least 8 characters.</p>
+				<div><button class="btn primary" type="submit">Create account</button></div>
+			</form>
+		</section>
 	}
 }
 
 templ loginPage(p formPage) {
-	@layout("Log in", false) {
-		<h1>Log in</h1>
-		<form class="card" method="post" action="/login">
-			if p.Error != "" {
-				<p class="error" role="alert">{ p.Error }</p>
-			}
-			<label for="email">Email</label>
-			<input id="email" type="email" name="email" value={ p.Email } autocomplete="username" required/>
-			<label for="password">Password</label>
-			<input id="password" type="password" name="password" autocomplete="current-password" required/>
-			<button class="primary" type="submit">Log in</button>
-		</form>
+	@layout("Log in", false, "login") {
+		@pageHead("Log in", "")
+		<section class="panel narrow">
+			<form class="panel-body" method="post" action="/login">
+				@message(p.Error, "")
+				<label class="input">
+					Email
+					<input type="email" name="email" value={ p.Email } autocomplete="username" required/>
+				</label>
+				<label class="input">
+					Password
+					<input type="password" name="password" autocomplete="current-password" required/>
+				</label>
+				<div><button class="btn primary" type="submit">Log in</button></div>
+			</form>
+		</section>
 	}
 }
 
 templ agentsView(p agentsPage) {
-	@layout("Agents", true) {
-		<h1>Agents</h1>
-		if p.Created != nil {
-			<section class="card once" hx-history="false" aria-live="polite">
-				<h2>{ p.Created.Name } is ready</h2>
-				<p>Copy the agent key now. It is shown only here and cannot be read again; rotate it to get a new one.</p>
-				<p>Agent key: <code>{ p.Created.Key }</code></p>
-				<p>Wallet address: <code>{ p.Created.WalletAddress }</code></p>
-			</section>
+	@layout("Agents", true, "agents") {
+		<div class="page-head">
+			@pageHead("Agents", "Each agent has its own wallet, key and rules. Rules are checked outside the model.")
+			<a class="btn primary" href="#create">Create agent</a>
+		</div>
+		if len(p.Agents) > 0 {
+			@overviewBand(overviewOf(p.Agents))
 		}
-		if len(p.Agents) == 0 {
-			<p>No agents yet.</p>
-		} else {
-			<table>
-				<thead>
-					<tr><th>Name</th><th>Status</th><th>Wallet</th><th>Key</th><th>Rules</th></tr>
-				</thead>
-				<tbody>
-					for _, a := range p.Agents {
-						<tr>
-							<td>{ a.Name }</td>
-							<td>{ string(a.Status) }</td>
-							<td><code>{ a.WalletAddress }</code></td>
-							<td><code>{ a.KeyPrefix }…</code></td>
-							<td>{ rulesSummary(a) }</td>
-						</tr>
-					}
-				</tbody>
-			</table>
-		}
-		<h2>Create an agent</h2>
-		<form class="card" method="post" action="/agents">
-			if p.Error != "" {
-				<p class="error" role="alert">{ p.Error }</p>
+		<section class="panel">
+			@panelHead("Agents", count(len(p.Agents), "agent"), iconAgent())
+			if len(p.Agents) == 0 {
+				<p class="panel-body empty">No agents yet.</p>
+			} else {
+				<div class="table-wrap">
+					<table class="list">
+						<thead>
+							<tr><th>Agent</th><th>USDC wallet</th><th>Card</th><th>Per purchase</th><th>Daily limit</th><th>Sellers</th></tr>
+						</thead>
+						<tbody>
+							for _, a := range p.Agents {
+								<tr class={ templ.KV("quiet", a.Status != api.AgentStatusActive) }>
+									<td>
+										<div class="cell">
+											<span class="title-line">
+												<a class="name" href={ templ.URL(agentURL(a, "")) } hx-boost="false">{ a.Name }</a>
+												if w := statusWord(a.Status); w != "" {
+													<span class={ templ.KV("status-warning", a.Status == api.AgentStatusFrozen), templ.KV("label", a.Status != api.AgentStatusFrozen) }>{ w }</span>
+												}
+											</span>
+											<span class="code">{ a.KeyPrefix }…</span>
+										</div>
+									</td>
+									<td>
+										<div class="cell">
+											if a.Balances != nil {
+												<span class="tabular">{ a.Balances.Wallet.Available } { a.Balances.Wallet.Currency }</span>
+											} else {
+												<span class="meta">Not read</span>
+											}
+											<span class="code" title={ a.WalletAddress }>{ shortAddress(a.WalletAddress) }</span>
+										</div>
+									</td>
+									<td>
+											<div class="cell">
+												<span class="tabular">{ cardCell(a.Balances) }</span>
+												if a.Balances != nil {
+													@digits(masked(a.Balances.Card.Last4))
+												}
+											</div>
+										</td>
+									<td class="tabular">{ usd(a.Rules.PerPurchase) }</td>
+									<td>
+										<div class="cell">
+											<span class="tabular">{ usd(a.Rules.Daily) }</span>
+											if a.Balances != nil {
+												<span class="hint tabular">{ usd(spentToday(a.Balances.Today)) } spent today</span>
+											}
+										</div>
+									</td>
+									<td>{ sellers(a.Rules) }</td>
+								</tr>
+							}
+						</tbody>
+					</table>
+				</div>
 			}
-			<input type="hidden" name="idem" value={ p.Idem }/>
-			<label for="name">Name</label>
-			<input id="name" type="text" name="name" value={ p.Form.Name } maxlength="100" required/>
-			<label for="per_purchase">Cap per purchase (USDC)</label>
-			<input id="per_purchase" type="text" name="per_purchase" value={ p.Form.PerPurchase } inputmode="decimal" placeholder="1.50" required/>
-			<label for="daily">Daily limit (USDC)</label>
-			<input id="daily" type="text" name="daily" value={ p.Form.Daily } inputmode="decimal" placeholder="10.00" required/>
-			<label for="sellers">Allowed sellers</label>
-			<input id="sellers" type="text" name="sellers" value={ p.Form.Sellers } placeholder="seller.example, other.example"/>
-			<p class="hint">Host names, separated by commas, without a port.</p>
-			<label><input type="checkbox" name="any_seller" checked?={ p.Form.AnySeller }/> Allow any seller</label>
-			<button class="primary" type="submit">Create agent</button>
+		</section>
+		<section class="panel" id="create">
+			@panelHead("Create an agent", "", iconPlus())
+			<form class="panel-body" method="post" action="/agents">
+				@message(p.Error, "")
+				<input type="hidden" name="idem" value={ p.Idem }/>
+				<div class="form-row">
+					<label class="input">
+						Name
+						<input type="text" name="name" value={ p.Form.Name } maxlength="100" required/>
+					</label>
+					<label class="input">
+						Cap per purchase (USD)
+						<input type="text" name="per_purchase" value={ p.Form.PerPurchase } inputmode="decimal" placeholder="1.50" required/>
+					</label>
+					<label class="input">
+						Daily limit (USD)
+						<input type="text" name="daily" value={ p.Form.Daily } inputmode="decimal" placeholder="10.00" required/>
+					</label>
+				</div>
+				<label class="input">
+					Allowed sellers
+					<input type="text" name="sellers" value={ p.Form.Sellers } placeholder="seller.example, other.example"/>
+				</label>
+				<p class="hint">Host names, separated by commas, without a port. Limits count the card and the USDC wallet together.</p>
+				<label class="check"><input type="checkbox" name="any_seller" checked?={ p.Form.AnySeller }/> Allow any seller</label>
+				<div><button class="btn" type="submit">Create agent</button></div>
+			</form>
+		</section>
+		<p class="hint">Testnet only. No real cards or money.</p>
+	}
+}
+
+// overviewBand is the totals over the agents the API could read.
+templ overviewBand(o overview) {
+	<section class="panel" id="overview">
+		@panelHead("Overview", "Agents that answered", iconWallet())
+		<div class="panel-body">
+			<div class="two-up">
+				<div class="well-box">
+					<div class="well-head"><span class="with-icon">@iconCard() Card balance</span></div>
+					<span class="t-figure-lg">{ usd(o.Card) }</span>
+				</div>
+				<div class="well-box">
+					<div class="well-head"><span class="with-icon">@iconCoin() USDC balance</span><span>Testnet</span></div>
+					<span class="t-figure-lg">{ o.USDC } USDC</span>
+				</div>
+			</div>
+			<div class="two-up">
+				<div class="well-box">
+					<div class="well-head"><span class="with-icon">@iconCard() Card spent today</span></div>
+					<span class="t-figure-lg">{ usd(o.TodayCard) }</span>
+				</div>
+				<div class="well-box">
+					<div class="well-head"><span class="with-icon">@iconCoin() USDC spent today</span><span>Testnet</span></div>
+					<span class="t-figure-lg">{ o.TodayUSDC } USDC</span>
+				</div>
+			</div>
+			<p class="hint">{ declinedToday(o.Declined) }</p>
+			if o.Missed > 0 {
+				<p class="status-warning">{ count(o.Missed, "agent") } did not answer in time, so the totals leave out what could not be read. Reload to try again.</p>
+			}
+		</div>
+	</section>
+}
+
+// keyView shows a new agent key once. The confirm checkbox is required, so Continue cannot submit until it is ticked.
+templ keyView(p keyPage) {
+	@layout(p.Title, true, "agents") {
+		@pageHead(p.Title, p.Intro)
+		<section class="panel once" hx-history="false" aria-live="polite">
+			<div class="panel-head">
+				<h2><span class="chip">@iconKey()</span>Agent key</h2>
+				<span class="status-warning">Shown once</span>
+			</div>
+			<div class="panel-body">
+				<div class="stack">
+					<span class="label">Agent API key for { p.Agent.Name }</span>
+					<div class="copy-row">
+						<span class="well" id="agent-key">{ p.Agent.Key }</span>
+						<button class="btn" type="button" data-copy="agent-key">Copy</button>
+					</div>
+					<p class="hint">Give this to the agent. It cannot be read again; if you lose it, rotate the key from the agent page.</p>
+				</div>
+				<div class="stack divided">
+					<span class="label">USDC wallet address</span>
+					<span class="mono">{ p.Agent.WalletAddress }</span>
+					<p class="hint">Send USDC here to fund the agent. The wallet never needs gas.</p>
+				</div>
+			</div>
+		</section>
+		<form class="confirm" method="get" action={ templ.URL("/agents/" + p.Agent.Id.String()) } hx-boost="false">
+			<label class="check"><input type="checkbox" required/> I saved the agent key</label>
+			<button class="btn primary" type="submit">Continue to agent</button>
 		</form>
 	}
 }
 
 templ connectionsView(p connectionsPage) {
-	@layout("Connections", true) {
-		<h1>Connections</h1>
-		if p.Notice != "" {
-			<p class="notice" role="status">{ p.Notice }</p>
-		}
+	@layout("Connections", true, "connections") {
+		@pageHead("Connections", "Link a card issuer to give agents cards. USDC wallets work without one.")
+		@message(p.Error, p.Notice)
 		if len(p.Connections) == 0 {
-			<p>No issuer is linked yet.</p>
-		} else {
-			<table>
-				<thead>
-					<tr><th>Issuer</th><th>Account</th><th>Client ID</th><th>Status</th><th>Last checked</th><th></th></tr>
-				</thead>
-				<tbody>
-					for _, c := range p.Connections {
-						<tr>
-							<td>{ c.Issuer }</td>
-							<td><code>{ c.AccountId }</code></td>
-							<td><code>{ c.ClientId }</code></td>
-							<td>{ connectionStatus(c) }</td>
-							<td>{ checkedAt(c) }</td>
-							<td>
-								<form method="post" action="/connections/delete">
-									<input type="hidden" name="idem" value={ p.Idem }/>
-									<button type="submit">Disconnect</button>
-								</form>
-							</td>
-						</tr>
-					}
-				</tbody>
-			</table>
+			<p class="empty">No issuer is linked yet.</p>
 		}
-		<h2>Link Drizzle</h2>
-		<form class="card" method="post" action="/connections">
-			if p.Error != "" {
-				<p class="error" role="alert">{ p.Error }</p>
-			}
-			<input type="hidden" name="idem" value={ p.Idem }/>
-			<label for="client_id">Client ID</label>
-			<input id="client_id" type="text" name="client_id" value={ p.ClientID } maxlength="255" autocomplete="off" required/>
-			<label for="client_secret">Client secret</label>
-			<input id="client_secret" type="password" name="client_secret" maxlength="512" autocomplete="off" required/>
-			<p class="hint">Create an API client with the agents scope in Drizzle and paste its ID and secret here. Linking again replaces the pair and restores a broken connection.</p>
-			<button class="primary" type="submit">Link</button>
-		</form>
+		for _, c := range p.Connections {
+			<section class="panel">
+				@panelHead(capitalize(c.Issuer), checkedAt(c), iconCard())
+				<div class="panel-body">
+					<dl class="fields">
+						<div><dt>Account</dt><dd class="mono">{ c.AccountId }</dd></div>
+						<div><dt>Client ID</dt><dd class="mono">{ c.ClientId }</dd></div>
+						if c.Status == api.IssuerConnectionStatus("broken") {
+							<div><dt>Status</dt><dd class="status-warning">Broken</dd></div>
+						}
+					</dl>
+					if c.Status == api.IssuerConnectionStatus("broken") {
+						<p class="status-warning">The issuer rejected the key pair, so card payments are declined. Link a new pair below to restore it.</p>
+					}
+					<div class="panel-foot">
+						<span class="hint">Disconnect works once no agent uses this connection.</span>
+						<div class="actions">
+							<a class="btn small" href="#link">Replace key pair</a>
+							<form method="post" action="/connections/delete">
+								<input type="hidden" name="idem" value={ p.Idem }/>
+								<button class="btn small" type="submit">Disconnect</button>
+							</form>
+						</div>
+					</div>
+				</div>
+			</section>
+		}
+		<section class="panel">
+			@panelHead("USDC wallets", "No connection needed", iconCoin())
+			<p class="panel-body hint">Agents pay sellers straight from their own wallet. There is nothing to link, and each wallet is funded by sending USDC to its address.</p>
+		</section>
+		<section class="panel" id="link">
+			@panelHead("Replace or link a key pair", "", iconKey())
+			<div class="panel-body">
+				if p.Hosted {
+					<p class="hint">Connect your own account on the Drizzle demo; its card money is simulated.</p>
+				}
+				<p class="sub">Create an API client with the sub-accounts scope in Drizzle and paste its ID and secret here. Linking again replaces the pair and restores a broken connection. The secret is never shown again.</p>
+				<form class="form-row" method="post" action="/connections">
+					<input type="hidden" name="idem" value={ p.Idem }/>
+					<label class="input">
+						Client ID
+						<input class="mono" type="text" name="client_id" value={ p.ClientID } maxlength="255" autocomplete="off" required/>
+					</label>
+					<label class="input">
+						Client secret
+						<input type="password" name="client_secret" maxlength="512" autocomplete="off" placeholder="Paste the secret" required/>
+					</label>
+					<button class="btn primary tall" type="submit">Link Drizzle</button>
+				</form>
+			</div>
+		</section>
 	}
 }
 
-func connectionStatus(c api.IssuerConnection) string {
-	if c.Status == api.IssuerConnectionStatus("broken") {
-		return "broken: the issuer rejected the key pair, so card payments are declined. Link a new pair to restore it."
-	}
-	return string(c.Status)
+templ iconAgent() {
+	<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="5.5" r="2.5"></circle><path d="M3 13c.6-2.4 2.5-3.6 5-3.6s4.4 1.2 5 3.6"></path></svg>
+}
+
+templ iconLink() {
+	<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 9.5l3-3"></path><path d="M7 4.5l1-1a2.5 2.5 0 013.5 3.5l-1 1"></path><path d="M9 11.5l-1 1A2.5 2.5 0 014.5 9l1-1"></path></svg>
+}
+
+templ iconKey() {
+	<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5.5" cy="10.5" r="2.5"></circle><path d="M7.3 8.7L13 3M11 5l1.5 1.5"></path></svg>
+}
+
+templ iconCard() {
+	<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3.5" width="12" height="9" rx="2"></rect><path d="M2 7h12"></path></svg>
+}
+
+templ iconCoin() {
+	<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.5"></circle><path d="M8 4.8v6.4M9.7 6.6C9.3 6 8.7 5.8 8 5.8c-.9 0-1.6.4-1.6 1.1 0 1.5 3.2.8 3.2 2.4 0 .7-.7 1.1-1.6 1.1-.7 0-1.3-.3-1.7-.9"></path></svg>
+}
+
+templ iconWallet() {
+	<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="12" height="9" rx="2"></rect><path d="M2 6.5h12"></path><circle cx="11" cy="9.7" r=".6"></circle></svg>
+}
+
+templ iconSliders() {
+	<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h10M3 11h10"></path><circle cx="6" cy="5" r="1.5"></circle><circle cx="10.5" cy="11" r="1.5"></circle></svg>
+}
+
+templ iconList() {
+	<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4.5h7.5M6 8h7.5M6 11.5h7.5M2.5 4.5h.01M2.5 8h.01M2.5 11.5h.01"></path></svg>
+}
+
+templ iconPlus() {
+	<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3v10M3 8h10"></path></svg>
 }
 
 func checkedAt(c api.IssuerConnection) string {
 	if c.CheckedAt == nil {
-		return "not yet"
+		return "Not checked yet"
 	}
-	return c.CheckedAt.UTC().Format(time.RFC3339)
+	return "Checked " + c.CheckedAt.UTC().Format("Jan 2, 15:04 UTC")
 }
 
-func rulesSummary(a api.Agent) string {
-	sellers := "any seller"
-	if !a.Rules.AnySeller {
-		sellers = strings.Join(a.Rules.AllowedSellers, ", ")
-		if sellers == "" {
-			sellers = "no sellers"
+func day(t time.Time) string { return t.UTC().Format("Jan 2, 2006 15:04 UTC") }
+
+// statusWord is empty for an active agent: only the exceptions are named.
+func statusWord(s api.AgentStatus) string {
+	if s == api.AgentStatusActive {
+		return ""
+	}
+	return capitalize(string(s))
+}
+
+func capitalize(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
+}
+
+func count(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	return strconv.Itoa(n) + " " + noun + "s"
+}
+
+// overview is the card and USDC totals over what the API answered, and how many agents did not answer: one with no
+// balances (its wallet was not read) or whose card was not read. Each total adds only the part that was read.
+type overview struct {
+	Card, USDC, TodayCard, TodayUSDC string
+	Declined                         int64
+	Missed                           int
+}
+
+func overviewOf(agents []api.Agent) overview {
+	var card, usdc, todayCard, todayUSDC, declined int64
+	var missed int
+	for _, a := range agents {
+		b := a.Balances
+		if b == nil {
+			missed++
+			continue
+		}
+		wallet, err := money.Parse(b.Wallet.Available)
+		if err != nil {
+			missed++
+			continue
+		}
+		usdc += wallet
+		todayCard += b.Today.CardMicro
+		todayUSDC += b.Today.WalletMicro
+		declined += b.Today.Declined
+		if b.Card.Status != nil && *b.Card.Status == "unavailable" {
+			missed++
+		} else if b.Card.Available != nil {
+			if micros, err := money.Parse(*b.Card.Available); err == nil {
+				card += micros
+			} else {
+				missed++
+			}
 		}
 	}
-	s := a.Rules.PerPurchase + " per purchase, " + a.Rules.Daily + " a day, " + sellers
-	if a.ExpiresAt != nil {
-		s += ", expires " + a.ExpiresAt.UTC().Format(time.RFC3339)
+	return overview{
+		Card: money.Format(card), USDC: money.Format(usdc), Missed: missed,
+		TodayCard: money.Format(todayCard), TodayUSDC: money.Format(todayUSDC), Declined: declined,
 	}
-	return s
+}
+
+// spentToday is what the daily limit counted today, the two rails together.
+func spentToday(t api.Today) string { return money.Format(t.CardMicro + t.WalletMicro) }
+
+// cardCell is one row's card balance, or the reason there is none.
+func cardCell(b *api.AgentBalances) string {
+	switch {
+	case b == nil:
+		return "Not read"
+	case b.Card.Status != nil && *b.Card.Status == "unavailable":
+		return "Not read"
+	case b.Card.Available != nil:
+		return usd(*b.Card.Available)
+	case b.Card.Status != nil:
+		return capitalize(*b.Card.Status)
+	}
+	return "No card"
+}
+
+func usd(amount string) string { return "$" + amount }
+
+func amount(value, currency string) string {
+	if currency == "USD" {
+		return "$" + value
+	}
+	return value + " " + currency
+}
+
+func shortAddress(a string) string {
+	if len(a) <= 12 {
+		return a
+	}
+	return a[:6] + "…" + a[len(a)-4:]
+}
+
+func sellers(r api.Rules) string {
+	switch {
+	case r.AnySeller:
+		return "Any seller"
+	case len(r.AllowedSellers) == 0:
+		return "No sellers"
+	}
+	return "Only " + strings.Join(r.AllowedSellers, ", ")
+}
+
+func purchaseStatus(s api.PurchaseStatus) string {
+	if s == api.PaidNoDelivery {
+		return "Paid, not delivered"
+	}
+	return capitalize(string(s))
+}
+
+// purchaseMeta is the time and, for a declined or failed purchase, the sentence that says why.
+func purchaseMeta(p api.Purchase) string {
+	if why := whyText(p); why != "" {
+		return day(p.CreatedAt) + " · " + why
+	}
+	return day(p.CreatedAt)
 }

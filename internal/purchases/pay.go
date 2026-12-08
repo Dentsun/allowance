@@ -50,6 +50,7 @@ const (
 type Chain interface {
 	Domain(ctx context.Context) (wallet.Domain, error)
 	SignX402(ctx context.Context, ref, from string, req x402.Requirements, id uuid.UUID) (x402.ExactEVMPayload, error)
+	SignAuthorization(ctx context.Context, ref string, a wallet.Authorization) ([]byte, error)
 	AuthorizationUsed(ctx context.Context, from string, nonce [32]byte) (bool, error)
 	Invalidate(address string)
 }
@@ -64,6 +65,12 @@ type Settings struct {
 	PaymentProviders map[string]string
 	// Cards opens an agent's card number. Nil means no card is offered, and every checkout has no funding source.
 	Cards CardOpener
+	// Relayer sends withdrawals and faucet grants and pays their gas. Nil means withdrawals are off.
+	Relayer wallet.Relayer
+	// Faucet reads and signs for the faucet pool at FaucetPool: a Chain whose signer holds the pool key (ADR 0055). Nil,
+	// or a nil Relayer, fails every pending grant with pool_empty.
+	Faucet     *wallet.Chain
+	FaucetPool common.Address
 }
 
 // CardOpener opens the card number sealed on an agent's issuer link; *links.Service is the real one.
@@ -73,17 +80,20 @@ type CardOpener interface {
 
 // Service runs pay requests.
 type Service struct {
-	pool      *pgxpool.Pool
-	clock     clock.Clock
-	budget    *budget.Service
-	chain     Chain
-	sealer    wallet.Keystore
-	network   string
-	asset     string
-	httpHosts []string
-	providers map[string]string
-	cards     CardOpener
-	client    *http.Client
+	pool       *pgxpool.Pool
+	clock      clock.Clock
+	budget     *budget.Service
+	chain      Chain
+	sealer     wallet.Keystore
+	network    string
+	asset      string
+	httpHosts  []string
+	providers  map[string]string
+	cards      CardOpener
+	relayer    wallet.Relayer
+	faucet     *wallet.Chain
+	faucetPool common.Address
+	client     *http.Client
 
 	// PollEvery is how often a waiting call looks again: for the chain to answer, or for another call's purchase.
 	PollEvery time.Duration
@@ -96,7 +106,7 @@ func NewService(pool *pgxpool.Pool, clk clock.Clock, b *budget.Service, chain Ch
 	return &Service{
 		pool: pool, clock: clk, budget: b, chain: chain, sealer: sealer,
 		network: x402.Network(cfg.ChainID), asset: cfg.Token.Hex(), httpHosts: cfg.HTTPHosts, client: newSellerClient(),
-		providers: cfg.PaymentProviders, cards: cfg.Cards,
+		providers: cfg.PaymentProviders, cards: cfg.Cards, relayer: cfg.Relayer, faucet: cfg.Faucet, faucetPool: cfg.FaucetPool,
 		PollEvery: defaultPollEvery, AwaitFor: defaultAwaitFor,
 	}
 }
@@ -107,6 +117,7 @@ type Input struct {
 	RequestID string
 	Method    string // empty means GET
 	Body      string
+	TaskID    *uuid.UUID // the agent's open task, nil when it has none
 }
 
 // request is an Input that passed validation, or one call the gateway makes to a seller.
@@ -218,13 +229,18 @@ func (s *Service) Pay(ctx context.Context, agent db.Agent, in Input) (Result, er
 	if err != nil {
 		return unrecorded(reasons.SellerError), nil
 	}
-	// The domain read warms the chain client, so an outage shows here, before anything is stored.
-	if _, err := s.chain.Domain(ctx); err != nil {
+	// The domain read warms the chain client, so an outage shows here, before anything is stored. A node that hangs
+	// is cut off at the bound, so the caller hears processor_unavailable and not its own timeout.
+	domainCtx, cancelDomain := context.WithTimeout(ctx, dbTimeout)
+	_, err = s.chain.Domain(domainCtx)
+	cancelDomain()
+	if err != nil {
 		return s.chainDown(ctx, "domain", err)
 	}
 
 	out, err := s.budget.Reserve(ctx, budget.Request{
 		AgentID: agent.ID, DedupeKey: r.id, Rail: "x402", Source: "wallet", SellerHost: r.host, Category: desc.Category, Currency: "USDC", AmountMicro: amount,
+		TaskID: in.TaskID,
 	})
 	switch {
 	case errors.Is(err, budget.ErrBalanceUnavailable):

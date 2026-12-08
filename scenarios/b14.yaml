@@ -1,0 +1,26 @@
+# B14: agent A buys a $35 Shop3 item by card and the shop ships it. Shop3 ships a paid order itself after its ship delay
+# (10 seconds) and sends the capture to the issuer. The reconciler runs every 30 seconds, so the wait below holds two
+# passes after the capture, and the purchase stays approved through both. Against Drizzle the day is then closed
+# (drizzlectl close-day): the capture clears to A's sub-account, which no longer holds the $35, and the day settles.
+name: B14
+description: A shipped card purchase stays approved, its capture clears to the agent's sub-account and the day settles
+issuer: {fund: "100.00"}
+agents:
+  - id: a
+    rules: {per_purchase: "50.00", daily: "100.00", allowed_sellers: [shop]}
+steps:
+  - owner: {connect: a, allocation: "50.00"}
+  # The issuer's card and rules reach its authorizer through its event stream.
+  - wait: 3s
+  - agent: a
+    tool: pay_checkout
+    session: tee
+    args: {shop_url: "http://shop:8082"}
+    expect: {status: approved, source: card, amount: "35.00", order_id: "<nonempty>"}
+  - wait: 65s
+  - {agent: a, tool: list_purchases, expect: {purchases: [{status: approved, source: card, amount: "35.00"}]}}
+  - {agent: a, tool: get_budget, expect: {rules: {spent_today: "35.00"}}}
+  - issuer: {close_day: true, mode: smoke}
+  - {agent: a, check: {cleared: "35.00", held: "0.00", available: "15.00", mode: smoke}}
+  - {check: {settled: ok, mode: smoke, within: 120s}}
+  - check: {trial_balance: ok, mode: smoke}

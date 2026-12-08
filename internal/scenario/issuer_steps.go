@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -39,6 +40,7 @@ func (x *run) linkIssuer(ctx context.Context) error {
 
 func (x *run) linkPair(ctx context.Context) error {
 	id, secret := x.issuer.Pair()
+	x.Evidence.secret("issuer secret", secret)
 	_, err := x.owner.PutIssuerConnection(ctx, issuer.Drizzle, api.IssuerConnectionPut{ClientId: id, ClientSecret: secret})
 	return err
 }
@@ -54,6 +56,8 @@ func (x *run) ownerStep(ctx context.Context, o OwnerAction) error {
 		if _, err := x.owner.ConnectAgentIssuer(ctx, id, api.AgentIssuerCreate{OpeningAllocation: allocation}); err != nil {
 			return err
 		}
+		micros, _ := money.Parse(allocation) // Parse checked it
+		x.allocated[o.Connect] += micros
 		for _, a := range x.sc.Agents {
 			if a.ID == o.Connect && a.Card != nil {
 				newCard, err := x.issuer.SetCard(ctx, id.String(), a.Card.FakeOutcome)
@@ -72,6 +76,14 @@ func (x *run) ownerStep(ctx context.Context, o OwnerAction) error {
 }
 
 func (x *run) issuerStep(ctx context.Context, agent string, a IssuerAction) error {
+	if a.CloseDay {
+		if !x.Issuer.Smoke() {
+			return errSmokeOnly
+		}
+		status, err := x.Issuer.CloseDay(ctx)
+		x.dayStatus = status
+		return err
+	}
 	if a.Revoke {
 		return x.issuer.Revoke(ctx)
 	}
@@ -137,6 +149,23 @@ func (x *run) facts(ctx context.Context, agent string, c IssuerCheck) error {
 			return err
 		}
 	}
+	if c.Cleared != "" {
+		got, err := x.issuer.Agent(ctx, x.agents[agent].String())
+		if err != nil {
+			return err
+		}
+		if err := sameAmount(agent+"'s cleared funds", c.Cleared, x.allocated[agent]-got.PostedMicros); err != nil {
+			return err
+		}
+	}
+	if c.Settled != "" && x.dayStatus != "settled" {
+		return fmt.Errorf("the last day close ended %q, want settled", x.dayStatus)
+	}
+	if len(c.Trace) > 0 {
+		if err := x.traceFacts(ctx, agent, c.Trace); err != nil {
+			return err
+		}
+	}
 	if c.Connection != "" {
 		conn, err := x.owner.GetIssuerConnection(ctx, issuer.Drizzle)
 		if err != nil {
@@ -154,6 +183,24 @@ func (x *run) facts(ctx context.Context, agent string, c IssuerCheck) error {
 		}
 		if string(link.Status) != c.Link {
 			return fmt.Errorf("%s's link is %s, want %s", agent, link.Status, c.Link)
+		}
+	}
+	return nil
+}
+
+// traceFacts reads the trace of the agent's last tool call and wants a span from every named service.
+func (x *run) traceFacts(ctx context.Context, agent string, want []string) error {
+	id, ok := x.traces[agent]
+	if !ok {
+		return fmt.Errorf("%s has made no tool call to trace", agent)
+	}
+	got, err := x.Issuer.TraceServices(ctx, id)
+	if err != nil {
+		return err
+	}
+	for _, service := range want {
+		if !slices.Contains(got, service) {
+			return fmt.Errorf("trace %s has spans from %v, none from %s", id, got, service)
 		}
 	}
 	return nil

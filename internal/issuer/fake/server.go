@@ -27,7 +27,8 @@ type server struct {
 }
 
 // Handler serves the fake over HTTP with Drizzle's routes, status codes and {reason, message} refusals, so the gateway's
-// Drizzle adapter can run against it (ADR 0037). Amounts are cents at this edge and micros inside. Test hooks live
+// Drizzle adapter can run against it (ADR 0037), with the sub-account routes (ADR 0047). Amounts are cents at this
+// edge and micros inside. Each agent is served as a sub-account keyed by its reference. Test hooks live
 // under /fake/v1/: they create an owner or a second pair, revoke a pair, fund an account, set an agent's card outcome
 // and read an account or an agent. A token of a revoked client is refused at once.
 func (f *Fake) Handler() http.Handler {
@@ -36,13 +37,13 @@ func (f *Fake) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/oauth/token", s.token)
 	mux.HandleFunc("GET /v1/me", s.bearer(s.me))
 	mux.HandleFunc("GET /v1/accounts/{id}", s.bearer(s.account))
-	mux.HandleFunc("POST /v1/accounts/{id}/agents", s.bearer(s.createAgent))
-	mux.HandleFunc("GET /v1/agents/{id}", s.bearer(s.getAgent))
-	mux.HandleFunc("PATCH /v1/agents/{id}", s.bearer(s.patchAgent))
-	mux.HandleFunc("DELETE /v1/agents/{id}", s.bearer(s.closeAgent))
-	mux.HandleFunc("POST /v1/agents/{id}/allocations", s.bearer(s.move(true)))
-	mux.HandleFunc("POST /v1/agents/{id}/returns", s.bearer(s.move(false)))
-	mux.HandleFunc("POST /v1/agents/{id}/card", s.bearer(s.replaceCard))
+	mux.HandleFunc("POST /v1/accounts/{id}/sub-accounts", s.bearer(s.createAgent))
+	mux.HandleFunc("GET /v1/sub-accounts/{id}", s.bearer(s.getAgent))
+	mux.HandleFunc("PATCH /v1/sub-accounts/{id}", s.bearer(s.patchAgent))
+	mux.HandleFunc("DELETE /v1/sub-accounts/{id}", s.bearer(s.closeAgent))
+	mux.HandleFunc("POST /v1/sub-accounts/{id}/allocations", s.bearer(s.move(true)))
+	mux.HandleFunc("POST /v1/sub-accounts/{id}/returns", s.bearer(s.move(false)))
+	mux.HandleFunc("POST /v1/sub-accounts/{id}/card", s.bearer(s.replaceCard))
 
 	mux.HandleFunc("POST /fake/v1/owners", s.newOwner)
 	mux.HandleFunc("POST /fake/v1/accounts/{account}/pairs", s.newPair)
@@ -174,7 +175,7 @@ func (s *server) account(w http.ResponseWriter, r *http.Request, c issuer.Connec
 	}
 }
 
-// agentBody is an agent in Drizzle's shape. Balance overrides the stored one when a read just moved the agent on.
+// agentBody is an agent as Drizzle's sub-account. Balance overrides the stored one when a read just moved the agent on.
 func (s *server) agentBody(id string, b *issuer.Balance) map[string]any {
 	f := s.f
 	f.mu.Lock()
@@ -184,7 +185,7 @@ func (s *server) agentBody(id string, b *issuer.Balance) map[string]any {
 		return map[string]any{"id": id}
 	}
 	out := map[string]any{
-		"id": a.id, "account_id": a.account, "name": a.spec.Name, "external_ref": a.ref, "status": a.status,
+		"id": a.id, "account_id": a.account, "name": a.spec.Name, "reference": a.ref, "status": a.status,
 		"per_txn_limit_minor": a.limits.PerTxnMinor, "daily_limit_minor": a.limits.DailyMinor,
 		"blocked_mccs": []string{}, "allowed_merchants": []string{}, "allocation": map[string]any{"status": a.allocation},
 	}
@@ -201,7 +202,7 @@ func (s *server) agentBody(id string, b *issuer.Balance) map[string]any {
 
 type agentRequest struct {
 	Name                   string     `json:"name"`
-	ExternalRef            string     `json:"external_ref"`
+	Reference              string     `json:"reference"`
 	PerTxnLimitMinor       int64      `json:"per_txn_limit_minor"`
 	DailyLimitMinor        int64      `json:"daily_limit_minor"`
 	ExpiresAt              *time.Time `json:"expires_at"`
@@ -218,14 +219,14 @@ func (s *server) createAgent(w http.ResponseWriter, r *http.Request, c issuer.Co
 		return
 	}
 	got, err := s.f.Onboard(r.Context(), c, issuer.AgentSpec{
-		ID: in.ExternalRef, Name: in.Name, OpeningAllocationMicros: in.OpeningAllocationMinor * microsPerCent,
+		ID: in.Reference, Name: in.Name, OpeningAllocationMicros: in.OpeningAllocationMinor * microsPerCent,
 		Rules: issuer.Rules{PerPurchaseCapMicros: in.PerTxnLimitMinor * microsPerCent, DailyLimitMicros: in.DailyLimitMinor * microsPerCent, ExpiresAt: in.ExpiresAt},
 	})
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	out := map[string]any{"agent": s.agentBody(got.ID, nil)}
+	out := map[string]any{"subaccount": s.agentBody(got.ID, nil)}
 	if got.Card == nil {
 		writeJSON(w, http.StatusOK, out) // a repeat: Drizzle never shows the number again
 		return
@@ -310,7 +311,7 @@ func (s *server) move(allocate bool) func(http.ResponseWriter, *http.Request, is
 			writeErr(w, err)
 			return
 		}
-		writeJSON(w, http.StatusCreated, map[string]any{"transaction_id": "tx-" + key, "agent_id": id, "kind": kind, "amount_minor": in.AmountMinor})
+		writeJSON(w, http.StatusCreated, map[string]any{"transaction_id": "tx-" + key, "subaccount_id": id, "kind": kind, "amount_minor": in.AmountMinor})
 	}
 }
 
@@ -331,7 +332,7 @@ func writePair(w http.ResponseWriter, c issuer.Connection) {
 	writeJSON(w, http.StatusCreated, map[string]string{"client_id": c.ClientID, "client_secret": c.Secret, "account_id": c.AccountID})
 }
 
-// newOwner creates an account funded with amount_minor and a pair with the agents scope.
+// newOwner creates an account funded with amount_minor and a pair with the sub-accounts scope.
 func (s *server) newOwner(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		AmountMinor int64 `json:"amount_minor"`
@@ -342,7 +343,7 @@ func (s *server) newOwner(w http.ResponseWriter, r *http.Request) {
 	writePair(w, s.f.Connect(in.AmountMinor*microsPerCent))
 }
 
-// newPair creates another pair with the agents scope for an existing account, as an owner does after revoking one.
+// newPair creates another pair with the sub-accounts scope for an existing account, as an owner does after revoking one.
 func (s *server) newPair(w http.ResponseWriter, r *http.Request) {
 	f := s.f
 	f.mu.Lock()
@@ -352,7 +353,7 @@ func (s *server) newPair(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, issuer.ErrNotFound)
 		return
 	}
-	writePair(w, f.newClient(account, scopeAgents))
+	writePair(w, f.newClient(account, scopeSubAccounts))
 }
 
 func (s *server) revoke(w http.ResponseWriter, r *http.Request) {
@@ -409,7 +410,7 @@ func (s *server) readAgent(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// setOutcome is the issuer-side rule hook (SetOutcome) by account and external ref.
+// setOutcome is the issuer-side rule hook (SetOutcome) by account and reference.
 func (s *server) setOutcome(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Outcome Outcome `json:"outcome"`

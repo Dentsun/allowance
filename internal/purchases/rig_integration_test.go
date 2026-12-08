@@ -166,7 +166,8 @@ func newRigOn(t *testing.T, pool *pgxpool.Pool) *rig {
 		t.Fatal(err)
 	}
 	b := budget.NewService(pool, clk, balance)
-	svc := purchases.NewService(pool, clk, b, chain, sealer, purchases.Settings{ChainID: chaintest.ChainID, Token: chaintest.Token, HTTPHosts: []string{"localhost"}})
+	svc := purchases.NewService(pool, clk, b, chain, sealer, purchases.Settings{ChainID: chaintest.ChainID, Token: chaintest.Token, HTTPHosts: []string{"localhost"},
+		Relayer: wallet.NewUnlockedRelayer(anvil.RPC, chaintest.Token)})
 	svc.PollEvery = 20 * time.Millisecond
 	r := &rig{t: t, pool: pool, q: q, anvil: anvil, clk: clk, chain: chain, balance: balance, budget: b, sealer: sealer, svc: svc, rec: purchases.NewReconciler(svc), owner: owner.ID}
 	t.Cleanup(r.assertBooksBalance)
@@ -379,7 +380,7 @@ func (r *rig) assertBooksBalance() {
 	var bad int
 	err := r.pool.QueryRow(ctx, `select count(*) from purchases p join reservations r on r.purchase_id = p.id
 		where not ((p.status in ('approved', 'paid_no_delivery') and r.status = 'committed')
-		        or (p.status in ('declined', 'expired') and r.status = 'released')
+		        or (p.status in ('declined', 'expired', 'refunded') and r.status = 'released')
 		        or (p.status in ('reserved', 'paying') and r.status = 'reserved'))`).Scan(&bad)
 	if err != nil {
 		r.t.Fatal(err)

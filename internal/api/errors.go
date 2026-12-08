@@ -26,6 +26,14 @@ const (
 	reasonNotConnected        = "not_connected"
 	reasonIssuerConflict      = "issuer_conflict"
 	reasonInsufficientFunds   = "insufficient_funds"
+	reasonTaskOpen            = "task_open"
+	reasonTaskNotOpen         = "task_not_open"
+	reasonBalanceUnavailable  = "balance_unavailable"
+	reasonInsufficientWallet  = "insufficient_wallet_funds"
+	reasonWithdrawalsOff      = "withdrawals_off"
+	reasonChainUnavailable    = "chain_unavailable"
+	reasonTooManySignups      = "too_many_signups"
+	reasonTooManyCalls        = "too_many_calls"
 	reasonInternalError       = "internal_error"
 )
 
@@ -40,7 +48,7 @@ var messages = map[string]string{ //nolint:gosec // fixed sentences, not credent
 	reasonIdempotencyConflict: "This Idempotency-Key was already used for a different request.",
 	reasonRequestTooLarge:     "The request body is too large.",
 	reasonConnectionRejected:  "The issuer did not accept this client ID and secret.",
-	reasonMissingScope:        "The issuer's client does not have the agents scope.",
+	reasonMissingScope:        "The issuer's client does not have the sub-accounts scope.",
 	reasonAccountNotSingle:    "The client's customer must have exactly one account at the issuer.",
 	reasonConnectionInUse:     "Agents are still connected through this issuer connection.",
 	reasonIssuerUnavailable:   "The issuer could not be reached or answered with an error. Try again.",
@@ -49,6 +57,14 @@ var messages = map[string]string{ //nolint:gosec // fixed sentences, not credent
 	reasonNotConnected:        "This agent is not connected to an issuer card.",
 	reasonIssuerConflict:      "The issuer refused this request for the agent's state. Repeat the original request or wait for the agent to settle.",
 	reasonInsufficientFunds:   "There is not enough money at the issuer for this move.",
+	reasonTaskOpen:            "This agent already has an open task. Stop it or wait for it to end.",
+	reasonTaskNotOpen:         "This task has ended, or for a cost report, has not been claimed yet.",
+	reasonBalanceUnavailable:  "The wallet balance could not be read in time. Try again.",
+	reasonInsufficientWallet:  "The wallet balance, less open reservations and pending withdrawals, is below this amount.",
+	reasonWithdrawalsOff:      "Withdrawals are not available on this gateway.",
+	reasonChainUnavailable:    "The chain could not be read. Try again.",
+	reasonTooManySignups:      "Too many sign-ups from this address. Try again later.",
+	reasonTooManyCalls:        "Too many calls from this agent. Try again later.",
 	reasonInternalError:       "Something went wrong on the server.",
 }
 

@@ -61,6 +61,7 @@ type transition struct {
 	from, to, reason, ref string
 	order                 string // the shop's order ID, for a card checkout
 	commit                bool   // commit the reservation (the money moved) rather than release it
+	refund                bool   // release a committed reservation, because the shop refunded it
 	raw                   []byte
 }
 
@@ -85,9 +86,12 @@ func (s *Service) transition(ctx context.Context, id uuid.UUID, t transition) er
 	if err != nil || n == 0 {
 		return err
 	}
-	if t.commit {
+	switch {
+	case t.commit:
 		_, err = budget.CommitIn(ctx, q, id)
-	} else {
+	case t.refund:
+		_, err = budget.RefundIn(ctx, q, id)
+	default:
 		_, err = budget.ReleaseIn(ctx, q, id)
 	}
 	if err != nil {

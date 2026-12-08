@@ -82,6 +82,7 @@ type Request struct {
 	Currency    string
 	Category    string // empty when the seller gave none
 	AmountMicro int64
+	TaskID      *uuid.UUID // the agent's open task, nil when it has none
 }
 
 // Decline says which rule refused a payment and with what numbers. It holds no floats so it stores as stable JSON.
@@ -157,7 +158,7 @@ func (s *Service) Reserve(ctx context.Context, req Request) (Outcome, error) {
 		}
 	}
 	if d == nil && req.Source == "wallet" {
-		d, err = s.checkFunds(ctx, q, agent, req)
+		d, err = s.CheckWalletFunds(ctx, q, agent, req.AmountMicro)
 		if err != nil {
 			return Outcome{}, err
 		}
@@ -168,7 +169,7 @@ func (s *Service) Reserve(ctx context.Context, req Request) (Outcome, error) {
 		}
 	}
 
-	out, err := record(ctx, q, req, day, d)
+	out, err := record(ctx, q, req, now, day, d)
 	if err != nil {
 		return Outcome{}, err
 	}
@@ -267,39 +268,33 @@ func (s *Service) reserveDaily(ctx context.Context, q *db.Queries, rules db.Rule
 		Values: map[string]int64{"amount_micro": req.AmountMicro, "limit_micro": rules.DailyMicro, "used_micro": used}}, nil
 }
 
-// checkFunds reads the open reservations before the balance: a commit that lands between the two reads can then
-// only make the agent look poorer, never richer (the money moves before its reservation commits).
-func (s *Service) checkFunds(ctx context.Context, q *db.Queries, agent db.Agent, req Request) (*Decline, error) {
-	reserved, err := q.WalletReservedTotal(ctx, req.AgentID)
+// CheckWalletFunds declines amountMicro when it is above the wallet balance less open wallet reservations and pending
+// withdrawals. The caller must hold the agent row lock in q's transaction. It reads the open reservations before the
+// balance: a commit that lands between the two reads can then only make the agent look poorer, never richer (the
+// money moves before its reservation commits).
+func (s *Service) CheckWalletFunds(ctx context.Context, q *db.Queries, agent db.Agent, amountMicro int64) (*Decline, error) {
+	reserved, err := q.WalletReservedTotal(ctx, agent.ID)
 	if err != nil {
 		return nil, err
 	}
-	timeout := s.BalanceTimeout
-	if timeout <= 0 {
-		timeout = defaultBalanceTimeout
-	}
-	bctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	balance, err := s.balances.Balance(bctx, agent.WalletAddress)
+	balance, err := readBalance(ctx, s.balances, agent.WalletAddress, s.BalanceTimeout)
 	if err != nil {
-		if ctx.Err() != nil { // the caller left; the processor did not fail
-			return nil, ctx.Err()
-		}
-		return nil, fmt.Errorf("%w: %w", ErrBalanceUnavailable, err)
+		return nil, err
 	}
 	available := balance - reserved
-	if req.AmountMicro <= available {
+	if amountMicro <= available {
 		return nil, nil
 	}
 	return &Decline{Reason: reasons.InsufficientFunds, Rule: RuleFunds, Values: map[string]int64{
-		"amount_micro": req.AmountMicro, "balance_micro": balance, "reserved_micro": reserved, "available_micro": available}}, nil
+		"amount_micro": amountMicro, "balance_micro": balance, "reserved_micro": reserved, "available_micro": available}}, nil
 }
 
 // record writes the purchase (and its reservation when approved) and returns the Outcome.
-func record(ctx context.Context, q *db.Queries, req Request, day time.Time, d *Decline) (Outcome, error) {
+func record(ctx context.Context, q *db.Queries, req Request, now, day time.Time, d *Decline) (Outcome, error) {
 	p := db.InsertPurchaseParams{
 		AgentID: req.AgentID, SellerHost: req.SellerHost, Rail: req.Rail, Source: req.Source, DedupeKey: req.DedupeKey,
-		AmountMicro: req.AmountMicro, Currency: req.Currency, Status: "reserved", Raw: []byte("{}"),
+		AmountMicro: req.AmountMicro, Currency: req.Currency, Status: "reserved", Raw: []byte("{}"), TaskID: req.TaskID,
+		CreatedAt: now, // the clock's, so the Today read counts a decline on the day the clock says
 	}
 	if d != nil {
 		raw, err := json.Marshal(map[string]*Decline{"decline": d})
@@ -384,7 +379,18 @@ func (s *Service) Release(ctx context.Context, purchaseID uuid.UUID) (string, er
 
 // ReleaseIn is Release on the caller's queries: the reservation and the counter change in the caller's transaction.
 func ReleaseIn(ctx context.Context, q *db.Queries, purchaseID uuid.UUID) (string, error) {
-	r, err := q.ReleaseReservation(ctx, purchaseID)
+	return lowerIn(ctx, q, purchaseID, q.ReleaseReservation)
+}
+
+// RefundIn releases a committed reservation, because the shop refunded the purchase, and lowers the daily counter for
+// the reservation's own day. Only a committed reservation moves, so a second call changes nothing.
+func RefundIn(ctx context.Context, q *db.Queries, purchaseID uuid.UUID) (string, error) {
+	return lowerIn(ctx, q, purchaseID, q.ReleaseCommittedReservation)
+}
+
+// lowerIn moves the reservation with release and, only if it moved, lowers the counter of the reservation's day.
+func lowerIn(ctx context.Context, q *db.Queries, purchaseID uuid.UUID, release func(context.Context, uuid.UUID) (db.Reservation, error)) (string, error) {
+	r, err := release(ctx, purchaseID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return currentStatus(ctx, q, purchaseID)
 	}
