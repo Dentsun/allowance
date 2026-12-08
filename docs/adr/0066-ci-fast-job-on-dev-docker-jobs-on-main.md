@@ -27,4 +27,4 @@ ADR 0006 ran CI only on release pull requests into `main`. Since then every task
 
 - A pull request into `dev` shows a green or red fast job before it merges.
 - A dispatch can run only once the workflow file is on `main`: GitHub offers the manual run only for a workflow that exists on the default branch. Until the first release merge, the Docker jobs run only on a release pull request.
-- A test (`test/ci_workflow_test.go`) parses the workflow and keeps the two conditions from drifting.
+- A test (`test/ci/workflow_test.go`) parses the workflow and keeps the two conditions from drifting.
