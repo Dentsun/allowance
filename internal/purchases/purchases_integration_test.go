@@ -59,7 +59,7 @@ func TestPay_PaysOnceAndApproves(t *testing.T) {
 	}
 }
 
-func TestPay_DuplicateReturnsSameResult(t *testing.T) {
+func TestPay_ReusedRequestID_SameRequest_ReturnsStoredResult(t *testing.T) {
 	r := newRig(t)
 	s := newSeller(t, r.anvil)
 	a := r.agent(agentOpts{})
@@ -72,6 +72,112 @@ func TestPay_DuplicateReturnsSameResult(t *testing.T) {
 	}
 	if s.signed.Load() != 1 || s.probes.Load() != probes || r.purchaseCount(a) != 1 || r.onChain(a) != 10*unit-1_500_000 {
 		t.Fatalf("a replay reached the seller or paid again: %d signed, %d probes (was %d)", s.signed.Load(), s.probes.Load(), probes)
+	}
+	var hashLen *int
+	if err := r.pool.QueryRow(context.Background(), "select octet_length(request_hash) from purchases where agent_id = $1 and dedupe_key = $2",
+		a.ID, "dup-1").Scan(&hashLen); err != nil || hashLen == nil || *hashLen != 32 {
+		t.Fatalf("request_hash is %v bytes (%v), want 32", hashLen, err)
+	}
+}
+
+// ADR 0067, AGENTS rule 5: twenty calls race on one request ID with two bodies. One body pays once; every call with
+// it gets the same result, and every call with the other is refused. A losing call may already have probed the
+// seller before Reserve finds the winner's row, so probes are not counted.
+func TestP3_ConcurrentDifferentBodies_OnePurchaseOthersRefused(t *testing.T) {
+	r := newRigOn(t, dbtest.NewLimited(t, 4))
+	s := newSeller(t, r.anvil)
+	a := r.agent(agentOpts{})
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	r.syncClock()
+
+	bodies := [2]string{`{"pick":"a"}`, `{"pick":"b"}`}
+	results := make([]purchases.Result, 20)
+	errs := make([]error, 20)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range results {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			results[i], errs[i] = r.svc.Pay(ctx, a, purchases.Input{URL: s.url("/nft/1"), RequestID: "two-bodies", Method: http.MethodPost, Body: bodies[i%2]})
+		}()
+	}
+	close(start)
+	wg.Wait()
+	if ctx.Err() != nil {
+		t.Fatal("the burst did not finish within 30 seconds")
+	}
+
+	winner := -1
+	for i, err := range errs {
+		if err == nil {
+			winner = i % 2
+			break
+		}
+	}
+	if winner < 0 {
+		t.Fatalf("every call failed: %v", errs)
+	}
+	for i := range results {
+		switch {
+		case i%2 != winner && !errors.Is(errs[i], purchases.ErrRequestIDReused):
+			t.Errorf("call %d with the other body: %+v, %v; want ErrRequestIDReused", i, results[i], errs[i])
+		case i%2 == winner && (errs[i] != nil || !reflect.DeepEqual(results[i], results[winner])):
+			t.Errorf("call %d with the winning body: %+v, %v; want %+v", i, results[i], errs[i], results[winner])
+		}
+	}
+	if results[winner].Status != "approved" || s.signed.Load() != 1 || r.purchaseCount(a) != 1 || r.reservationCount(a) != 1 ||
+		r.used(a) != 1_500_000 || r.onChain(a) != 10*unit-1_500_000 {
+		t.Fatalf("result %+v, %d signed, %d purchases, %d reservations, counter %d, wallet %d",
+			results[winner], s.signed.Load(), r.purchaseCount(a), r.reservationCount(a), r.used(a), r.onChain(a))
+	}
+}
+
+// ADR 0067: the fingerprint is taken from the agent's body, not from the body the gateway writes with the owner's
+// delivery address, so a replay still matches after the owner changes that address.
+func TestPay_DeliverToRewriteDoesNotChangeTheFingerprint(t *testing.T) {
+	r := newRig(t)
+	s := newSeller(t, r.anvil)
+	s.setDescriptorFields("SHOP0000001", "5651", payTo.Hex(), true)
+	a := r.agent(agentOpts{})
+	r.setDelivery(strings.ToLower(deliveryTo))
+	in := purchases.Input{URL: s.url("/v1/nfts/1/purchase"), RequestID: "deliver-fp", Method: http.MethodPost, Body: `{"deliver_to":"` + attacker + `"}`}
+
+	r.syncClock()
+	first, err := r.svc.Pay(context.Background(), a, in)
+	if err != nil || first.Status != "approved" {
+		t.Fatalf("first = %+v, %v", first, err)
+	}
+	r.setDelivery(strings.ToLower(payTo.Hex()))
+	again, err := r.svc.Pay(context.Background(), a, in)
+	if err != nil || !reflect.DeepEqual(again, first) {
+		t.Fatalf("replay = %+v, %v; want the stored result %+v", again, err, first)
+	}
+	if n := len(s.requestsSeen()); n != 2 {
+		t.Fatalf("the seller saw %d requests, want the first call's 2", n)
+	}
+}
+
+// ADR 0067: a row stored before fingerprints has no hash, and its request ID replays the stored result for any request.
+func TestPay_RowWithoutHash_ReplaysAsBefore(t *testing.T) {
+	r := newRig(t)
+	s := newSeller(t, r.anvil)
+	a := r.agent(agentOpts{})
+
+	first := r.pay(a, s.url("/nft/1"), "old-row")
+	if _, err := r.pool.Exec(context.Background(), "update purchases set request_hash = null where agent_id = $1 and dedupe_key = $2", a.ID, "old-row"); err != nil {
+		t.Fatal(err)
+	}
+	probes, signed := s.probes.Load(), s.signed.Load()
+	again := r.pay(a, s.url("/nft/2"), "old-row")
+	if !reflect.DeepEqual(again, first) {
+		t.Fatalf("replay = %+v, want the stored result %+v", again, first)
+	}
+	if s.probes.Load() != probes || s.signed.Load() != signed || r.purchaseCount(a) != 1 {
+		t.Fatalf("the replay reached the seller or wrote a row: %d probes (was %d), %d signed (was %d), %d purchases",
+			s.probes.Load(), probes, s.signed.Load(), signed, r.purchaseCount(a))
 	}
 }
 
