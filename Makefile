@@ -45,10 +45,10 @@ K3D_KUBECTL = $(KUBECTL) --context k3d-$(K3D_CLUSTER) -n allowance
 HOSTED_SECRETS_FILE ?= deploy/k8s/allowance/.env.hosted
 HOSTED_CONTEXT ?=
 
-.PHONY: help tools gen check-gen lint test test-contracts test-int test-e2e test-e2e-shop3 test-e2e-hosted test-ui test-ui-headed up down demo smoke smoke-down smoke-testnet images images-arm64-check hosted-secrets k3d-check k3d-down
+.PHONY: help tools gen check-gen lint test test-contracts test-int test-e2e test-e2e-shop3 test-e2e-hosted test-ui test-ui-headed up down demo smoke smoke-down smoke-testnet images images-arm64-check hosted-secrets k3d-check k3d-demo k3d-down
 
 help:
-	@echo "targets: tools gen check-gen lint test test-contracts test-int test-e2e test-e2e-shop3 test-e2e-hosted test-ui test-ui-headed up down demo smoke smoke-down smoke-testnet images images-arm64-check hosted-secrets k3d-check k3d-down"
+	@echo "targets: tools gen check-gen lint test test-contracts test-int test-e2e test-e2e-shop3 test-e2e-hosted test-ui test-ui-headed up down demo smoke smoke-down smoke-testnet images images-arm64-check hosted-secrets k3d-check k3d-demo k3d-down"
 
 # sqlc and goose need Go 1.26 or newer, so go install must be allowed to download it.
 tools:
@@ -232,6 +232,17 @@ k3d-check:
 		if curl -fsS http://127.0.0.1:18081/readyz; then echo; echo "k3d-check: /readyz answered"; exit 0; fi; sleep 1; \
 	done; \
 	echo "k3d-check: /readyz did not answer"; $(K3D_KUBECTL) logs deploy/gateway --tail 50; exit 1
+
+# Runs the hosted demo scenario by hand against the gateway on a k3d cluster, through a port-forward (ADR 0064): the
+# same run the CronJob allowance-demo makes at night, from this machine, and only against a k3d-* context. Needs make
+# k3d-check first, and the faucet and relayer keys in the Secret (the grant never arrives without them). Takes about
+# two minutes. `make demo` is the local stack's.
+k3d-demo:
+	@ctx="$(HOSTED_CONTEXT)"; [ -n "$$ctx" ] || ctx=$$($(KUBECTL) config current-context 2>/dev/null || true); \
+	case "$$ctx" in k3d-*) ;; *) echo "k3d-demo: refusing context $$ctx; only a k3d-* context is allowed"; exit 1 ;; esac; \
+	$(KUBECTL) --context "$$ctx" -n allowance port-forward svc/gateway 18081:8081 >/dev/null & pid=$$!; trap 'kill $$pid' EXIT; \
+	for i in $$(seq 30); do curl -fsS http://127.0.0.1:18081/readyz >/dev/null && break; [ $$i -lt 30 ] || { echo "k3d-demo: /readyz did not answer"; exit 1; }; sleep 1; done; \
+	ALLOWANCE_HOSTED=true ALLOWANCE_GATEWAY_URL=http://127.0.0.1:18081 go run ./cmd/runner --brain=script --scenario=scenarios/demo-hosted.yaml
 
 k3d-down:
 	$(K3D) cluster delete $(K3D_CLUSTER)

@@ -11,6 +11,7 @@ resources:
   - gateway.yaml
   - ingress.yaml
   - reset-cronjob.yaml
+  - demo-cronjob.yaml
 images:
   - name: allowance-gateway
     newTag: latest
