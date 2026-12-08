@@ -946,7 +946,7 @@ components:
           type: string
         delivery_address:
           type: string
-          description: Empty, or 0x plus 40 hex digits. Empty means NFTs go to the agent's own wallet.
+          description: Empty, or 0x plus 40 hex digits in EIP-55 form. Empty means NFTs go to the agent's own wallet.
         created_at:
           type: string
           format: date-time
@@ -956,6 +956,7 @@ components:
       properties:
         delivery_address:
           type: string
+          description: Empty, or 0x plus 40 hex digits. All lowercase or all uppercase is accepted and stored checksummed (EIP-55); mixed case must already match the checksum, or the request is a 400.
     Session:
       type: object
       required: [token, expires_at]
