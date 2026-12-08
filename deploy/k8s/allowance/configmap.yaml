@@ -1,0 +1,23 @@
+# The hosted gateway's settings that are not secret (ADRs 0053, 0059 and 0062). The secret ones are in the Secret
+# allowance-secrets, written by make hosted-secrets; their names are in secrets.example.env.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: allowance-config
+data:
+  ALLOWANCE_ENV: production
+  ALLOWANCE_HOSTED: "true"
+  # Placeholder hosts: Drizzle's deploy script puts ALLOWANCE_HOST here and in the Ingress, and the hosted Drizzle URL
+  # below. *.localhost keeps the base usable on k3d as it is; neither URL is called at start.
+  ALLOWANCE_PUBLIC_URL: https://allowance.localhost
+  ALLOWANCE_ISSUER_DRIZZLE_URL: https://accounts.drizzle.localhost
+  # Base Sepolia's public endpoint, which needs no key (ADR 0062).
+  ALLOWANCE_CHAIN_RPC_URL: https://sepolia.base.org
+  ALLOWANCE_CHAIN_ID: "84532"
+  # Circle's testnet USDC on Base Sepolia, a public contract address. Gitleaks reads an address on a line whose name
+  # holds "token" as an API key, so it is told to pass it.
+  ALLOWANCE_TOKEN_ADDRESS: "0x036CbD53842c5426634e7929541eC2318f3dCF7e" # gitleaks:allow
+  ALLOWANCE_FAUCET_PER_DAY: "50"
+  # Matches k3s's default --cluster-cidr, the pod range Traefik runs in; Drizzle's install must not change it. Every pod
+  # in it is believed about X-Forwarded-For, which is safe while only Traefik fronts the gateway (ADR 0056).
+  ALLOWANCE_TRUSTED_PROXIES: 10.42.0.0/16

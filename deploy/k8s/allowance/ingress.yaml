@@ -1,0 +1,19 @@
+# TLS and the certificate resolver belong to Drizzle's Traefik setup, which also replaces the placeholder host with
+# ALLOWANCE_HOST (ADR 0059).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: gateway
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: allowance.localhost
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: gateway
+                port:
+                  number: 8081

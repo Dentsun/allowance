@@ -82,6 +82,9 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 
 ## Sprint 5 decisions
 
+- 0059 Hosted deploy shape: one Kustomize base, own Postgres, one gateway replica, no Secret object in the base
+- 0061 k3d for manifest checks: kubectl only on a `k3d-*` context, the guard hook unchanged
+- 0062 Public testnet RPC: Base Sepolia's keyless endpoint in the ConfigMap
 - 0063 Log-in limits: per client address and per email, the same refusal for known and unknown emails (supersedes 0056 in part)
 
 ## Adding one
