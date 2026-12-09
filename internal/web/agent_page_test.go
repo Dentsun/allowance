@@ -52,6 +52,7 @@ type agentAPI struct {
 	moveStatus                           int    // the refusal's status, 0 for 422
 	agentStatus                          string // the agent's status in reads, "" for active
 	connections                          string // the owner's issuer connections, "" for none
+	connectionsStatus                    int    // makes the connections read fail with this status, 0 for success
 	opening                              string // what the connect reply says became of the opening allocation, "" for allocated
 }
 
@@ -78,6 +79,10 @@ func (f *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	base := "/v1/agents/" + agentID
 	switch r.Method + " " + strings.TrimPrefix(r.URL.Path, base) {
 	case "GET /v1/issuer-connections":
+		if f.connectionsStatus != 0 {
+			fail(f.connectionsStatus, "internal_error")
+			return
+		}
 		_, _ = w.Write([]byte(cmp.Or(f.connections, "[]")))
 	case "POST /issuer":
 		if f.moveRefusal != "" {
@@ -427,7 +432,7 @@ func TestAgentPage_FormTooLarge_413AndNothingSent(t *testing.T) {
 
 func TestAgentPage_PostsRefuseACrossSiteOrigin(t *testing.T) {
 	g := newAgentRig(t)
-	for _, path := range []string{"/freeze", "/rules", "/rotate", "/close", "/tasks", "/tasks/" + taskID + "/stop"} {
+	for _, path := range []string{"/freeze", "/rules", "/rotate", "/close", "/tasks", "/tasks/" + taskID + "/stop", "/card/connect", "/card/allocate", "/card/return"} {
 		req := httptest.NewRequest(http.MethodPost, "/agents/"+agentID+path, strings.NewReader("idem=k"))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.Header.Set("Origin", "https://evil.example")
@@ -781,6 +786,24 @@ func TestAgentPage_ConnectCardForm_OnlyWhenLinkedAndNoCard(t *testing.T) {
 		if got := strings.Contains(body, noLinkText); got != tc.linkText {
 			t.Errorf("%s: link to Connections shown = %v, want %v", tc.name, got, tc.linkText)
 		}
+	}
+}
+
+// A connections read that failed is not "not linked": the well offers neither the form nor the link, and says it could
+// not tell, instead of sending a linked owner to link Drizzle again.
+func TestAgentPage_ConnectCardForm_UnreadConnectionOffersNeitherFormNorLink(t *testing.T) {
+	g := newAgentRig(t)
+	g.api.balances, g.api.connectionsStatus = noCardJSON, http.StatusInternalServerError
+	rec := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie)
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK {
+		t.Fatalf("agent page = %d, want the page to render", rec.Code)
+	}
+	if strings.Contains(body, "/card/connect") || strings.Contains(body, `<a href="/connections">Link Drizzle</a>`) {
+		t.Error("an unread connection must not show the connect form or the Link Drizzle prompt")
+	}
+	if !strings.Contains(body, `<p class="hint">The Drizzle connection could not be read right now. Reload to try again.</p>`) {
+		t.Errorf("the well should say the connection could not be read: %s", body)
 	}
 }
 

@@ -51,7 +51,8 @@ type agentPage struct {
 	MCPURL       string     // where a visitor's MCP client connects; empty unless the gateway is hosted
 	CardRetry    *cardRetry // a card move whose outcome is unknown, offered again with its key
 
-	DrizzleLinked bool // the owner has an active Drizzle connection; read only for an agent with no card
+	DrizzleLinked    bool // the owner has an active Drizzle connection; read only for an agent with no card
+	ConnectionUnread bool // that read failed, so the page cannot tell a linked owner from an unlinked one
 }
 
 // cardRetry is a card move the issuer may have applied although the page saw no success. Its form keeps the key, so
@@ -180,6 +181,7 @@ func (s *server) showAgent(w http.ResponseWriter, r *http.Request, token string,
 		p.Balances = &balances
 		if noCard(balances.Card) && p.Agent.Status == api.AgentStatusActive {
 			conns, err := s.readConnections(r, token)
+			p.ConnectionUnread = err != nil
 			p.DrizzleLinked = err == nil && slices.ContainsFunc(conns, func(c api.IssuerConnection) bool {
 				return c.Issuer == "drizzle" && c.Status == api.IssuerConnectionStatusActive
 			})
@@ -396,8 +398,9 @@ type cardAction struct {
 // apiSentence in a refusals map shows the API's own message for that reason.
 const apiSentence = ""
 
-// moveCard moves money between the owner's issuer main balance and the agent's card. The form's key goes to the API
-// and from there to the issuer, so a double click or a retried post moves the money once. The API parses the amount.
+// moveCard runs one card-well form: it connects the agent's card with an opening amount, or moves money between the
+// owner's issuer main balance and the card. The form's key goes to the API and from there to the issuer, so a double
+// click or a retried post acts once. The API parses the amount.
 // When the issuer may have moved the money anyway (a 5xx, or the issuer unreachable or in conflict), the API stored no
 // reply for the key, so the form is shown again with the same key and amount: a retry then moves the money at most once.
 func (s *server) moveCard(w http.ResponseWriter, r *http.Request, c cardAction) {

@@ -284,6 +284,39 @@ func TestAgentPage_ConnectCard_OverBalance_ConnectsEmptyAndSaysSo(t *testing.T) 
 	}
 }
 
+// 0.00 is the way to connect a card with nothing on it: it is not a refusal and no money moves.
+func TestAgentPage_ConnectCard_ZeroOpeningAmount_ConnectsEmpty(t *testing.T) {
+	r := newRig(t, 4)
+	cookie, id, _ := newAgent(t, r.site, "connect-zero@example.com")
+	conn := linkDrizzle(t, r, cookie, id)
+	rec := post(r.site, "/agents/"+id+"/card/connect", url.Values{"amount": {"0.00"}, "idem": {"zero-opening"}}, cookie)
+	if body := rec.Body.String(); rec.Code != http.StatusOK || !strings.Contains(body, "Card connected.") || strings.Contains(body, "was not added") || !strings.Contains(body, `<span class="t-figure-lg">$0.00</span>`) {
+		t.Errorf("an opening amount of 0.00 = %d, want the card connected at $0.00: %s", rec.Code, body)
+	}
+	if got := mainBalance(t, r, conn); got != 100*usd {
+		t.Errorf("main balance %d after an opening amount of 0.00, want %d", got, 100*usd)
+	}
+}
+
+// Connections lists the agents whose card runs through the link and the wallets' total, and the rail names the owner.
+func TestConnections_ListsAgentsUsingTheLinkAndTheRailNamesTheOwner(t *testing.T) {
+	r := newRig(t, 4)
+	cookie, id, _ := newAgent(t, r.site, "rail-owner@example.com")
+	if body := get(r.site, "/connections", cookie).Body.String(); !strings.Contains(body, "<dt>Wallets</dt><dd>1 agent</dd>") {
+		t.Errorf("before a link the wallets panel should still count the agent: %s", body)
+	}
+	linkCard(t, r, cookie, id)
+	body := get(r.site, "/connections", cookie).Body.String()
+	for _, want := range []string{
+		"<dt>Agents using it</dt>", "1 agent: ", `href="/agents/` + id + `"`, ">page agent</a>", // the one agent, linked
+		`<span class="account-email" title="rail-owner@example.com">rail-owner@example.com</span>`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the connections page lacks %q: %s", want, body)
+		}
+	}
+}
+
 // A refusal of the connect itself shows the error and leaves the typed amount and the connect form in place.
 func TestAgentPage_ConnectCard_SubCentRefused_KeepsTheAmount(t *testing.T) {
 	r := newRig(t, 4)

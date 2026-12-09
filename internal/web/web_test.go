@@ -36,6 +36,9 @@ type fakeAPI struct {
 	forwarded []string
 	agents    string // the body of GET /v1/agents, when a test needs its own list
 	query     string // the query of the last agents read
+	email     string // what GET /v1/owners/me answers; "" makes the read fail
+	meReads   int    // how many times /v1/owners/me was read
+	agentsBad bool   // makes GET /v1/agents fail
 }
 
 func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -81,10 +84,14 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "GET /v1/agents":
 		f.mu.Lock()
 		f.bearer, f.origin, f.query = r.Header.Get("Authorization"), r.RemoteAddr+" "+r.Host, r.URL.RawQuery
-		list := f.agents
+		list, bad := f.agents, f.agentsBad
 		f.mu.Unlock()
 		if _, err := f.tokens.Verify(strings.TrimPrefix(f.bearer, "Bearer ")); err != nil {
 			fail(http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		if bad {
+			fail(http.StatusBadGateway, "balance_unavailable")
 			return
 		}
 		if list != "" {
@@ -99,6 +106,20 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(`{"id":"0190a000-0000-7000-8000-000000000002","name":"new one","status":"active","wallet_address":"0x70997970C51812dc3A010C7d01b50e0d17dc79C8","key":"` + agentKey + `","key_prefix":"alw_ABCD","rules":{"per_purchase":"1.50","daily":"10.00","any_seller":false,"allowed_sellers":[],"blocked_categories":[],"version":1},"created_at":"2026-12-05T00:00:00Z"}`))
+	case "GET /v1/owners/me":
+		f.mu.Lock()
+		f.meReads++
+		email := f.email
+		f.mu.Unlock()
+		if _, err := f.tokens.Verify(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")); err != nil {
+			fail(http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		if email == "" {
+			fail(http.StatusInternalServerError, "internal_error")
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": owner, "email": email, "delivery_address": "", "created_at": "2026-12-05T00:00:00Z"})
 	case "GET /v1/issuer-connections":
 		if _, err := f.tokens.Verify(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")); err != nil {
 			fail(http.StatusUnauthorized, "unauthorized")

@@ -260,7 +260,9 @@ templ fundingPanel(p agentPage) {
 					} else {
 						<p class="hint">{ capitalize(cardText(c)) }</p>
 						if noCard(c) && p.Agent.Status == api.AgentStatusActive {
-							if p.DrizzleLinked {
+							if p.ConnectionUnread {
+								<p class="hint">The Drizzle connection could not be read right now. Reload to try again.</p>
+							} else if p.DrizzleLinked {
 								@cardMoveForm(p.Agent, "/card/connect", "Opening amount (USD)", "Connect card", p.CardRetry)
 								<p class="hint">The opening amount moves from your Drizzle main balance onto the new card. Enter 0.00 to connect it empty.</p>
 							} else {
@@ -275,8 +277,8 @@ templ fundingPanel(p agentPage) {
 }
 
 // cardMoveForm is one of the card well's money forms (add, return, or the opening amount of a new card). Each render
-// carries a new key, so one form moves money once,
-// except after a move whose outcome is unknown: that form keeps its key and amount, so the retry is the same move.
+// carries a new key, so one form moves money once, except after a move whose outcome is unknown: that form keeps its
+// key and amount, so the retry is the same move.
 templ cardMoveForm(a api.Agent, route, label, button string, retry *cardRetry) {
 	{{ key, amount := retry.formFor(route) }}
 	<form class="form-row" method="post" action={ templ.URL(agentURL(a, route)) }>

@@ -147,13 +147,13 @@ func resultFor(p db.GetPurchaseRow) Result {
 }
 
 // unrecorded is the answer to a failure before any purchase was written: nothing was reserved or paid.
-func unrecorded(reason reasons.Reason) Result { return unrecordedOn("x402", reason) }
+func unrecorded(reason reasons.Reason) Result { return unrecordedOn("x402", "USDC", reason) }
 
 // unrecordedCheckout is unrecorded for a card checkout, whose retry names the session.
-func unrecordedCheckout(reason reasons.Reason) Result { return unrecordedOn("checkout", reason) }
+func unrecordedCheckout(reason reasons.Reason) Result { return unrecordedOn("checkout", "USD", reason) }
 
-func unrecordedOn(rail string, reason reasons.Reason) Result {
-	r := Result{Status: "declined", Reason: reason, Retryable: reason.Retryable(), Message: MessageFor(budget.Decline{Reason: reason}, "")}
+func unrecordedOn(rail, currency string, reason reasons.Reason) Result {
+	r := Result{Status: "declined", Reason: reason, Retryable: reason.Retryable(), Message: MessageFor(budget.Decline{Reason: reason}, currency)}
 	if r.Retryable {
 		r.Message += advice(rail, true)
 	}
