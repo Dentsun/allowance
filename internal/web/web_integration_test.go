@@ -76,7 +76,14 @@ func newRig(t *testing.T, maxConns int) *rig {
 		t.Fatal(err)
 	}
 	f := fake.New(clock.System{})
-	l := links.New(pool, pool, clock.System{}, map[string]issuer.Issuer{issuer.Drizzle: f}, issuerSecrets, cardKeys)
+	// Connecting commits its intent on a pool of its own, as the gateway does; on the request pool a burst of
+	// duplicates would hold every connection while the first one waits for another.
+	intents, err := pgxpool.New(context.Background(), pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(intents.Close)
+	l := links.New(pool, intents, clock.System{}, map[string]issuer.Issuer{issuer.Drizzle: f}, issuerSecrets, cardKeys)
 	balances := budget.NewReader(pool, fixedBalance(12_500_000), l)
 	taskSvc := tasks.New(clock.System{}, tasks.Limits{Steps: 30, Duration: 300 * time.Second, CostMicro: 500_000})
 	router := api.NewRouter(api.Deps{

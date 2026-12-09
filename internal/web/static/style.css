@@ -138,7 +138,8 @@ code.io { max-width: 24rem; overflow: hidden; text-overflow: ellipsis; white-spa
 
 /* Forms: inputs keep a strong edge. */
 .form-row { display: flex; flex-wrap: wrap; gap: var(--space-4); align-items: flex-end; }
-.input { display: flex; flex-direction: column; gap: 6px; flex: 1 1 220px; font-size: 13px; line-height: 20px; font-weight: 500; }
+.input { display: flex; flex-direction: column; gap: 6px; font-size: 13px; line-height: 20px; font-weight: 500; }
+.form-row > .input { flex: 1 1 220px; }
 .input textarea, .input select { padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); border: 1px solid var(--ink-muted); background: rgba(0,0,0,0.3); color: var(--ink); font: 400 14px/20px var(--font-sans); }
 .input select { height: 44px; }
 .input textarea:focus, .input select:focus { outline: none; border-color: var(--focus); box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--focus); }

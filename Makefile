@@ -147,7 +147,7 @@ smoke:
 	docker network inspect allowance-smoke >/dev/null 2>&1 || docker network create allowance-smoke
 	GOTOOLCHAIN=local $(MAKE) -C "$(DRIZZLE_DIR)" certs
 	$(MAKE) -C "$(DRIZZLE_DIR)" up STACKS=chain
-	DRIZZLE_LEDGER_INVARIANT_INTERVAL=5s $(MAKE) -C "$(DRIZZLE_DIR)" up STACKS="$(DRIZZLE_STACKS)"
+	DRIZZLE_LEDGER_INVARIANT_INTERVAL=5s DRIZZLE_ACCOUNTS_IP_BURST=10000 $(MAKE) -C "$(DRIZZLE_DIR)" up STACKS="$(DRIZZLE_STACKS)"
 	"$(DRIZZLECTL)" treasury topup --amount 500.00
 	@for service in accounts-api network-sim otel-collector; do \
 		id=$$(docker ps -q --filter label=com.docker.compose.project=drizzle-and-pour --filter label=com.docker.compose.service=$$service); \

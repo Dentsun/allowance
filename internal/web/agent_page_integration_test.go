@@ -71,11 +71,9 @@ func TestAgentPage_OtherOwner404(t *testing.T) {
 	}
 }
 
-// linkCard connects the agent to the fake issuer with an opening allocation of 5.00 out of a 100.00 main balance, and
-// returns the card's full number and the owner's issuer connection.
-func linkCard(t *testing.T, r *rig, cookie *http.Cookie, agent string) (string, issuer.Connection) {
-	t.Helper()
-	api := func(method, path, key, body string) *httptest.ResponseRecorder {
+// ownerAPI calls the owner API as the cookie's owner, bypassing the pages.
+func ownerAPI(r *rig, cookie *http.Cookie) func(method, path, key, body string) *httptest.ResponseRecorder {
+	return func(method, path, key, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+cookie.Value)
 		req.Header.Set("Idempotency-Key", key)
@@ -83,11 +81,25 @@ func linkCard(t *testing.T, r *rig, cookie *http.Cookie, agent string) (string, 
 		r.api.ServeHTTP(rec, req)
 		return rec
 	}
+}
+
+// linkDrizzle links the owner to a fake issuer account holding a 100.00 main balance, with no agent connected yet.
+func linkDrizzle(t *testing.T, r *rig, cookie *http.Cookie, agent string) issuer.Connection {
+	t.Helper()
 	conn := r.issuer.Connect(100_000_000)
 	pair := `{"client_id":"` + conn.ClientID + `","client_secret":"` + conn.Secret + `"}`
-	if rec := api(http.MethodPut, "/v1/issuer-connections/drizzle", "link-"+agent, pair); rec.Code != http.StatusOK {
+	if rec := ownerAPI(r, cookie)(http.MethodPut, "/v1/issuer-connections/drizzle", "link-"+agent, pair); rec.Code != http.StatusOK {
 		t.Fatalf("link issuer = %d %s", rec.Code, rec.Body)
 	}
+	return conn
+}
+
+// linkCard connects the agent to the fake issuer with an opening allocation of 5.00 out of a 100.00 main balance, and
+// returns the card's full number and the owner's issuer connection.
+func linkCard(t *testing.T, r *rig, cookie *http.Cookie, agent string) (string, issuer.Connection) {
+	t.Helper()
+	conn := linkDrizzle(t, r, cookie, agent)
+	api := ownerAPI(r, cookie)
 	if rec := api(http.MethodPost, "/v1/agents/"+agent+"/issuer", "connect-"+agent, `{"opening_allocation":"5.00"}`); rec.Code != http.StatusCreated {
 		t.Fatalf("connect agent = %d %s", rec.Code, rec.Body)
 	}
@@ -200,12 +212,98 @@ func TestAgentPage_Allocate_OverBalance_PlainError_NoMove(t *testing.T) {
 	}
 }
 
+// The page offers the connect form once Drizzle is linked, and connecting through it shows the card with its opening
+// money; the main balance pays the opening amount once.
+func TestAgentPage_ConnectCard_FromThePage(t *testing.T) {
+	r := newRig(t, 4)
+	cookie, id, _ := newAgent(t, r.site, "connect-page@example.com")
+	if body := get(r.site, "/agents/"+id, cookie).Body.String(); strings.Contains(body, "/card/connect") || !strings.Contains(body, `<a href="/connections">Link Drizzle</a>`) {
+		t.Errorf("before Drizzle is linked the well should point at Connections: %s", body)
+	}
+	conn := linkDrizzle(t, r, cookie, id)
+	if body := get(r.site, "/agents/"+id, cookie).Body.String(); !strings.Contains(body, `action="/agents/`+id+`/card/connect"`) {
+		t.Fatalf("with Drizzle linked and no card the well should offer the connect form: %s", body)
+	}
+	rec := post(r.site, "/agents/"+id+"/card/connect", url.Values{"amount": {"50.00"}, "idem": {"connect-form"}}, cookie)
+	if body := rec.Body.String(); rec.Code != http.StatusOK || !strings.Contains(body, "Card connected.") || !strings.Contains(body, `<span class="t-figure-lg">$50.00</span>`) || !strings.Contains(body, "••••") || strings.Contains(body, "/card/connect") {
+		t.Errorf("connect = %d, want the page with the card at $50.00 and no connect form: %s", rec.Code, body)
+	}
+	if got := mainBalance(t, r, conn); got != 50*usd {
+		t.Errorf("main balance %d after an opening amount of 50.00, want %d", got, 50*usd)
+	}
+}
+
+func TestAgentPage_ConnectCard_Duplicate(t *testing.T) {
+	r := newRig(t, 4)
+	cookie, id, _ := newAgent(t, r.site, "connect-twice@example.com")
+	conn := linkDrizzle(t, r, cookie, id)
+	form := url.Values{"amount": {"5.00"}, "idem": {"connect-form"}}
+	for i := range 2 {
+		rec := post(r.site, "/agents/"+id+"/card/connect", form, cookie)
+		if body := rec.Body.String(); rec.Code != http.StatusOK || !strings.Contains(body, "Card connected.") || !strings.Contains(body, `<span class="t-figure-lg">$5.00</span>`) {
+			t.Errorf("submit %d = %d, want the page with the card connected at $5.00: %s", i+1, rec.Code, body)
+		}
+	}
+	if got := mainBalance(t, r, conn); got != 95*usd {
+		t.Errorf("main balance %d after one connect of 5.00 posted twice, want %d", got, 95*usd)
+	}
+}
+
+func TestAgentPage_ConnectCard_Concurrent(t *testing.T) {
+	r := newRig(t, 2)
+	cookie, id, _ := newAgent(t, r.site, "connect-burst@example.com")
+	conn := linkDrizzle(t, r, cookie, id)
+	form := url.Values{"amount": {"5.00"}, "idem": {"burst-connect-form"}}
+	recs := make([]*httptest.ResponseRecorder, 20)
+	var wg sync.WaitGroup
+	for i := range recs {
+		wg.Go(func() { recs[i] = post(r.site, "/agents/"+id+"/card/connect", form, cookie) })
+	}
+	wg.Wait()
+	for i, rec := range recs {
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Card connected.") {
+			t.Errorf("submit %d = %d, want the page with the card connected: %s", i+1, rec.Code, rec.Body)
+		}
+	}
+	if got := mainBalance(t, r, conn); got != 95*usd {
+		t.Errorf("main balance %d after twenty submits of one connect form, want %d (moved once)", got, 95*usd)
+	}
+}
+
+// An opening amount above the main balance still connects the card, empty: the page says the money was not added.
+func TestAgentPage_ConnectCard_OverBalance_ConnectsEmptyAndSaysSo(t *testing.T) {
+	r := newRig(t, 4)
+	cookie, id, _ := newAgent(t, r.site, "connect-over@example.com")
+	conn := linkDrizzle(t, r, cookie, id)
+	rec := post(r.site, "/agents/"+id+"/card/connect", url.Values{"amount": {"500.00"}, "idem": {"too-much"}}, cookie)
+	if body := rec.Body.String(); rec.Code != http.StatusOK || !strings.Contains(body, "Card connected, but the opening amount was not added") || !strings.Contains(body, `<span class="t-figure-lg">$0.00</span>`) || !strings.Contains(body, "/card/allocate") {
+		t.Errorf("an opening amount above the main balance = %d, want the card connected at $0.00 and the Add form: %s", rec.Code, body)
+	}
+	if got := mainBalance(t, r, conn); got != 100*usd {
+		t.Errorf("main balance %d after a refused opening amount, want %d", got, 100*usd)
+	}
+}
+
+// A refusal of the connect itself shows the error and leaves the typed amount and the connect form in place.
+func TestAgentPage_ConnectCard_SubCentRefused_KeepsTheAmount(t *testing.T) {
+	r := newRig(t, 4)
+	cookie, id, _ := newAgent(t, r.site, "connect-cents@example.com")
+	conn := linkDrizzle(t, r, cookie, id)
+	rec := post(r.site, "/agents/"+id+"/card/connect", url.Values{"amount": {"1.005"}, "idem": {"sub-cent"}}, cookie)
+	if body := rec.Body.String(); rec.Code != http.StatusOK || !strings.Contains(body, "whole cents") || strings.Contains(body, "Card connected") || !strings.Contains(body, `value="1.005"`) || !strings.Contains(body, "/card/connect") {
+		t.Errorf("a sub-cent opening amount = %d, want the error, the amount kept and no card: %s", rec.Code, body)
+	}
+	if got := mainBalance(t, r, conn); got != 100*usd {
+		t.Errorf("main balance %d after a refused connect, want %d", got, 100*usd)
+	}
+}
+
 func TestAgentPage_CardForms_OtherOwner404(t *testing.T) {
 	r := newRig(t, 4)
 	cookie, id, _ := newAgent(t, r.site, "card-owner@example.com")
 	_, conn := linkCard(t, r, cookie, id)
 	other := signUp(t, r.site, "card-other@example.com")
-	for _, route := range []string{"/card/allocate", "/card/return"} {
+	for _, route := range []string{"/card/allocate", "/card/return", "/card/connect"} {
 		if rec := post(r.site, "/agents/"+id+route, url.Values{"amount": {"1.00"}, "idem": {"other" + route}}, other); rec.Code != http.StatusNotFound {
 			t.Errorf("POST %s as another owner = %d, want 404", route, rec.Code)
 		}
@@ -219,7 +317,7 @@ func TestAgentPage_CardForms_FormSizeCapped(t *testing.T) {
 	r := newRig(t, 4)
 	cookie, id, _ := newAgent(t, r.site, "big-card@example.com")
 	_, conn := linkCard(t, r, cookie, id)
-	for _, route := range []string{"/card/allocate", "/card/return"} {
+	for _, route := range []string{"/card/allocate", "/card/return", "/card/connect"} {
 		big := url.Values{"amount": {"1.00"}, "pad": {strings.Repeat("a", 200_000)}, "idem": {"big" + route}}
 		if rec := post(r.site, "/agents/"+id+route, big, cookie); rec.Code != http.StatusRequestEntityTooLarge {
 			t.Errorf("POST %s with 200 KB = %d, want 413", route, rec.Code)

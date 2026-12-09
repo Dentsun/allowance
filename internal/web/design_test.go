@@ -89,6 +89,21 @@ func TestDesign_TokensAndFontsAreServedFromSelfWithTheirLicences(t *testing.T) {
 	}
 }
 
+// A field label sits in a column flex container on the log-in, sign-up, rules and task forms. A flex-basis on the bare
+// .input there is a height, so each field took 220px of vertical space; the basis belongs to the row only.
+func TestDesign_InputBasisAppliesOnlyInAFormRow(t *testing.T) {
+	css := newRig(t).do(http.MethodGet, "/static/style.css", nil, nil).Body.String()
+	for _, rule := range regexp.MustCompile(`(?m)^([^{\n]+)\{([^}]*)\}`).FindAllStringSubmatch(css, -1) {
+		sel, decl := strings.TrimSpace(rule[1]), rule[2]
+		if sel == ".input" && regexp.MustCompile(`flex(-basis)?:[^;]*\d+px`).MatchString(decl) {
+			t.Errorf(".input sets a flex-basis in px, which becomes its height in a column: %s", rule[0])
+		}
+	}
+	if !strings.Contains(css, ".form-row > .input { flex: 1 1 220px; }") {
+		t.Error("a field in a form row should still grow from 220px wide")
+	}
+}
+
 func renderString(t *testing.T, c templ.Component) string {
 	t.Helper()
 	var b strings.Builder

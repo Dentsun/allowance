@@ -69,6 +69,7 @@ func New(d Deps) http.Handler {
 	page("POST /agents/{id}/tasks/{task}/stop", capForm(s.stopTask))
 	page("POST /agents/{id}/card/allocate", capForm(s.allocateCard))
 	page("POST /agents/{id}/card/return", capForm(s.returnCard))
+	page("POST /agents/{id}/card/connect", capForm(s.connectCard))
 	page("GET /connections", s.connections)
 	page("POST /connections", capForm(s.link))
 	page("POST /connections/delete", capForm(s.unlink))
