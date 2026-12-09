@@ -124,7 +124,7 @@ func resultFor(p db.GetPurchaseRow) Result {
 		r.Message = "The payment was sent and the seller did not deliver. It will not be paid again."
 	case "expired":
 		r.Status, r.Reason, r.Retryable, r.SellerResponse = "expired", reasons.PaymentExpired, true, st.SellerResponse
-		r.Message = MessageFor(budget.Decline{Reason: reasons.PaymentExpired}) + advice(p.Rail, false)
+		r.Message = MessageFor(budget.Decline{Reason: reasons.PaymentExpired}, p.Currency) + advice(p.Rail, false)
 		if st.Settlement != nil && st.Settlement.ReplyStatus >= 400 && st.Settlement.ReplyReason != "" {
 			r.Message = fmt.Sprintf("The seller refused the payment (HTTP %d, %s). ", st.Settlement.ReplyStatus, st.Settlement.ReplyReason) + r.Message
 		}
@@ -133,7 +133,7 @@ func resultFor(p db.GetPurchaseRow) Result {
 		if st.Decline != nil {
 			d = *st.Decline
 		}
-		r.Status, r.Reason, r.Retryable, r.Message = "declined", d.Reason, d.Reason.Retryable(), MessageFor(d)
+		r.Status, r.Reason, r.Retryable, r.Message = "declined", d.Reason, d.Reason.Retryable(), MessageFor(d, p.Currency)
 		if r.Retryable {
 			r.Message += advice(p.Rail, false)
 		}
@@ -141,7 +141,7 @@ func resultFor(p db.GetPurchaseRow) Result {
 		r.Status, r.Reason, r.Retryable = StatusPending, reasons.ProcessorUnavailable, true
 		r.Message = "The payment is still being settled." + advice(p.Rail, true)
 	default:
-		r.Status, r.Reason, r.Message = p.Status, reasons.Unknown, MessageFor(budget.Decline{Reason: reasons.Unknown})
+		r.Status, r.Reason, r.Message = p.Status, reasons.Unknown, MessageFor(budget.Decline{Reason: reasons.Unknown}, p.Currency)
 	}
 	return r
 }
@@ -153,7 +153,7 @@ func unrecorded(reason reasons.Reason) Result { return unrecordedOn("x402", reas
 func unrecordedCheckout(reason reasons.Reason) Result { return unrecordedOn("checkout", reason) }
 
 func unrecordedOn(rail string, reason reasons.Reason) Result {
-	r := Result{Status: "declined", Reason: reason, Retryable: reason.Retryable(), Message: MessageFor(budget.Decline{Reason: reason})}
+	r := Result{Status: "declined", Reason: reason, Retryable: reason.Retryable(), Message: MessageFor(budget.Decline{Reason: reason}, "")}
 	if r.Retryable {
 		r.Message += advice(rail, true)
 	}
@@ -161,8 +161,10 @@ func unrecordedOn(rail string, reason reasons.Reason) Result {
 }
 
 // MessageFor writes the sentence an agent reads for a decline. It is built from the rule, the reason and the
-// numbers the gateway checked, never from text a seller, an issuer or the chain sent.
-func MessageFor(d budget.Decline) string {
+// numbers the gateway checked, never from text a seller, an issuer or the chain sent. currency is the purchase's own
+// (USD for a card checkout, USDC for an x402 payment); the wallet-funds rule only applies to a wallet, so it is always USDC.
+func MessageFor(d budget.Decline, currency string) string {
+	amt := func(key string) string { return money.Format(d.Values[key]) + " " + currency }
 	usdc := func(key string) string { return money.Format(d.Values[key]) + " USDC" }
 	switch d.Rule {
 	case budget.RuleFrozen:
@@ -174,9 +176,9 @@ func MessageFor(d budget.Decline) string {
 	case budget.RuleBlockedCategory:
 		return fmt.Sprintf("The category %s is blocked for this agent.", d.Subject)
 	case budget.RulePerPurchaseCap:
-		return fmt.Sprintf("The amount %s is over the per-purchase cap of %s.", usdc("amount_micro"), usdc("cap_micro"))
+		return fmt.Sprintf("The amount %s is over the per-purchase cap of %s.", amt("amount_micro"), amt("cap_micro"))
 	case budget.RuleDailyLimit:
-		return fmt.Sprintf("The amount %s does not fit the daily limit of %s, of which %s is used.", usdc("amount_micro"), usdc("limit_micro"), usdc("used_micro"))
+		return fmt.Sprintf("The amount %s does not fit the daily limit of %s, of which %s is used.", amt("amount_micro"), amt("limit_micro"), amt("used_micro"))
 	case budget.RuleFunds:
 		return fmt.Sprintf("The amount %s is more than the %s available in the wallet.", usdc("amount_micro"), usdc("available_micro"))
 	case RulePayee:
