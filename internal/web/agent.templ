@@ -107,7 +107,7 @@ templ agentView(p agentPage) {
 						}
 					</div>
 					<dl class="rows">
-						<div><dt>Pays with</dt><dd>{ paysWith(p.Balances) }@digits(pageDigits(p.Balances))</dd></div>
+						<div><dt>Pays with</dt><dd>{ paysWith(p.Balances) }{ " " }@digits(pageDigits(p.Balances))</dd></div>
 						<div><dt>Per purchase</dt><dd class="tabular">Up to { usd(p.Agent.Rules.PerPurchase) }</dd></div>
 						<div><dt>Per day</dt><dd class="tabular">Up to { usd(p.Agent.Rules.Daily) }, card and USDC together</dd></div>
 						<div><dt>Sellers</dt><dd>{ sellers(p.Agent.Rules) }</dd></div>
@@ -259,6 +259,16 @@ templ fundingPanel(p agentPage) {
 						}
 					} else {
 						<p class="hint">{ capitalize(cardText(c)) }</p>
+						if noCard(c) && p.Agent.Status == api.AgentStatusActive {
+							if p.ConnectionUnread {
+								<p class="hint">The Drizzle connection could not be read right now. Reload to try again.</p>
+							} else if p.DrizzleLinked {
+								@cardMoveForm(p.Agent, "/card/connect", "Opening amount (USD)", "Connect card", p.CardRetry)
+								<p class="hint">The opening amount moves from your Drizzle main balance onto the new card. Enter 0.00 to connect it empty.</p>
+							} else {
+								<p class="hint"><a href="/connections">Link Drizzle</a> to give this agent a card.</p>
+							}
+						}
 					}
 				}
 			</div>
@@ -266,8 +276,9 @@ templ fundingPanel(p agentPage) {
 	</section>
 }
 
-// cardMoveForm is one of the card well's two money forms. Each render carries a new key, so one form moves money once,
-// except after a move whose outcome is unknown: that form keeps its key and amount, so the retry is the same move.
+// cardMoveForm is one of the card well's money forms (add, return, or the opening amount of a new card). Each render
+// carries a new key, so one form moves money once, except after a move whose outcome is unknown: that form keeps its
+// key and amount, so the retry is the same move.
 templ cardMoveForm(a api.Agent, route, label, button string, retry *cardRetry) {
 	{{ key, amount := retry.formFor(route) }}
 	<form class="form-row" method="post" action={ templ.URL(agentURL(a, route)) }>
@@ -498,6 +509,9 @@ func before(available, setAside string) (string, bool) {
 	}
 	return money.Format(a + s), true
 }
+
+// noCard is a card well for an agent that has never had a card: not connected and no link status either.
+func noCard(c api.CardBalance) bool { return !c.Connected && (c.Status == nil || *c.Status == "") }
 
 func cardActive(b *api.Balances) bool {
 	return b != nil && b.Card.Connected && b.Card.Status != nil && *b.Card.Status == "active"

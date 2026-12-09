@@ -46,6 +46,9 @@ type connectionsPage struct {
 	Error       string
 	Notice      string
 	Hosted      bool // shows the Drizzle demo note
+	// Agents are the owner's agents with their balances, which say who uses the link and what the wallets hold.
+	Agents       []api.Agent
+	AgentsUnread bool // the agent list could not be read, so nothing is said about either
 }
 
 // layout is the page frame. active names the nav entry of the page.
@@ -82,7 +85,12 @@ templ layout(title string, signedIn bool, active string) {
 						}
 					</nav>
 					if signedIn {
-						<form class="account" method="post" action="/logout"><button class="link-button" type="submit">Log out</button></form>
+						<div class="account">
+							if email := viewerEmail(ctx); email != "" {
+								<span class="account-email" title={ email }>{ email }</span>
+							}
+							<form method="post" action="/logout"><button class="link-button" type="submit">Log out</button></form>
+						</div>
 					}
 				</aside>
 				<main class="main">
@@ -331,6 +339,8 @@ templ keyView(p keyPage) {
 }
 
 templ connectionsView(p connectionsPage) {
+	{{ users, unread := cardUsers(p.Agents) }}
+	{{ o := overviewOf(p.Agents) }}
 	@layout("Connections", true, "connections") {
 		@pageHead("Connections", "Link a card issuer to give agents cards. USDC wallets work without one.")
 		@message(p.Error, p.Notice)
@@ -344,10 +354,14 @@ templ connectionsView(p connectionsPage) {
 					<dl class="fields">
 						<div><dt>Account</dt><dd class="mono">{ c.AccountId }</dd></div>
 						<div><dt>Client ID</dt><dd class="mono">{ c.ClientId }</dd></div>
+						<div><dt>Agents using it</dt><dd>@agentsUsing(p.AgentsUnread, users)</dd></div>
 						if c.Status == api.IssuerConnectionStatus("broken") {
 							<div><dt>Status</dt><dd class="status-warning">Broken</dd></div>
 						}
 					</dl>
+					if !p.AgentsUnread && unread > 0 {
+						<p class="status-warning">{ count(unread, "agent") } did not answer in time, so this list may be missing agents. Reload to try again.</p>
+					}
 					if c.Status == api.IssuerConnectionStatus("broken") {
 						<p class="status-warning">The issuer rejected the key pair, so card payments are declined. Link a new pair below to restore it.</p>
 					}
@@ -366,7 +380,29 @@ templ connectionsView(p connectionsPage) {
 		}
 		<section class="panel">
 			@panelHead("USDC wallets", "No connection needed", iconCoin())
-			<p class="panel-body hint">Agents pay sellers straight from their own wallet. There is nothing to link, and each wallet is funded by sending USDC to its address.</p>
+			<div class="panel-body">
+				<dl class="fields">
+					<div>
+						<dt>Wallets</dt>
+						<dd>
+							if p.AgentsUnread {
+								<span class="meta">Not read</span>
+							} else if len(p.Agents) == 0 {
+								{ "No agents yet" }
+							} else {
+								{ count(len(p.Agents), "agent") }
+							}
+						</dd>
+					</div>
+					if !p.AgentsUnread && len(p.Agents) > 0 {
+						<div><dt>Available</dt><dd class="tabular">{ o.USDC } USDC</dd></div>
+					}
+				</dl>
+				<p class="hint">Agents pay sellers straight from their own wallet. There is nothing to link, and each wallet is funded by sending USDC to its address.</p>
+				if !p.AgentsUnread && o.WalletMissed > 0 {
+					<p class="status-warning">{ count(o.WalletMissed, "agent") } did not answer in time, so the total leaves out what could not be read. Reload to try again.</p>
+				}
+			</div>
 		</section>
 		<section class="panel" id="link">
 			@panelHead("Replace or link a key pair", "", iconKey())
@@ -389,6 +425,23 @@ templ connectionsView(p connectionsPage) {
 				</form>
 			</div>
 		</section>
+	}
+}
+
+// agentsUsing names the agents whose card runs through the link, or says the list could not be read.
+templ agentsUsing(unread bool, users []api.Agent) {
+	if unread {
+		<span class="meta">Not read</span>
+	} else if len(users) == 0 {
+		{ "None" }
+	} else {
+		{ count(len(users), "agent") + ": " }
+		for i, a := range users {
+			if i > 0 {
+				{ ", " }
+			}
+			<a class="name" href={ templ.URL(agentURL(a, "")) } hx-boost="false">{ a.Name }</a>
+		}
 	}
 }
 
@@ -465,20 +518,23 @@ type overview struct {
 	Card, USDC, TodayCard, TodayUSDC string
 	Declined                         int64
 	Missed                           int
+	WalletMissed                     int // the part of Missed whose wallet was not read: what the USDC total leaves out
 }
 
 func overviewOf(agents []api.Agent) overview {
 	var card, usdc, todayCard, todayUSDC, declined int64
-	var missed int
+	var missed, walletMissed int
 	for _, a := range agents {
 		b := a.Balances
 		if b == nil {
 			missed++
+			walletMissed++
 			continue
 		}
 		wallet, err := money.Parse(b.Wallet.Available)
 		if err != nil {
 			missed++
+			walletMissed++
 			continue
 		}
 		usdc += wallet
@@ -496,9 +552,24 @@ func overviewOf(agents []api.Agent) overview {
 		}
 	}
 	return overview{
-		Card: money.Format(card), USDC: money.Format(usdc), Missed: missed,
+		Card: money.Format(card), USDC: money.Format(usdc), Missed: missed, WalletMissed: walletMissed,
 		TodayCard: money.Format(todayCard), TodayUSDC: money.Format(todayUSDC), Declined: declined,
 	}
+}
+
+// cardUsers is the agents with a card link that is not closed (active, closing, broken or unreadable): while one is, the
+// Drizzle connection cannot be removed. An agent that never had a card has no status and is left out.
+// unread counts the agents whose balances were not read, which cannot be placed either way.
+func cardUsers(agents []api.Agent) (users []api.Agent, unread int) {
+	for _, a := range agents {
+		switch b := a.Balances; {
+		case b == nil:
+			unread++
+		case b.Card.Status != nil && *b.Card.Status != "" && *b.Card.Status != "closed":
+			users = append(users, a)
+		}
+	}
+	return users, unread
 }
 
 // spentToday is what the daily limit counted today, the two rails together.

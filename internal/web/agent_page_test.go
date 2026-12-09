@@ -26,6 +26,9 @@ const (
 	nilUUID      = "00000000-0000-0000-0000-000000000000"
 	agentJSON    = `{"id":"` + agentID + `","name":"<script>alert(1)</script>","status":"active","wallet_address":"0xabc","key_prefix":"alw_ABCD","rules":{"per_purchase":"1.50","daily":"10.00","any_seller":false,"allowed_sellers":["seller.example"],"blocked_categories":[],"version":3},"created_at":"2026-12-05T00:00:00Z"}`
 	bothJSON     = `{"wallet":{"address":"0xabc","available":"12.50","reserved":"0.50","currency":"USDC"},"card":{"connected":true,"status":"active","available":"25.00","held":"1.25","currency":"USD"},"spent_today":"3.50"}`
+	noCardJSON   = `{"wallet":{"address":"0xabc","available":"12.50","reserved":"0.50","currency":"USDC"},"card":{"connected":false},"spent_today":"3.50"}`
+	cardOnJSON   = `{"wallet":{"address":"0xabc","available":"12.50","reserved":"0.50","currency":"USDC"},"card":{"connected":true,"status":"active","available":"5.00","held":"0.00","currency":"USD","last4":"4242"},"spent_today":"3.50"}`
+	drizzleJSON  = `[{"issuer":"drizzle","status":"active","account_id":"acct","base_url":"http://drizzle","client_id":"c","created_at":"2026-12-05T00:00:00Z","checked_at":null}]`
 	runningJSON  = `{"id":"` + taskID + `","agent_id":"` + agentID + `","prompt":"buy the <b>NFT</b>","brain":"llm","status":"running","steps":3,"max_steps":30,"max_seconds":300,"cost":"0.10","max_cost":"0.50","summary":"","created_at":"2026-12-05T00:00:00Z","started_at":"2026-12-05T00:00:01Z","ended_at":null}`
 	activityJSON = `[{"id":"` + newestRow + `","task_id":"` + taskID + `","kind":"tool_call","tool":"pay_x402","input":{"url":"http://seller/x"},"output":{"status":"declined"},"created_at":"2026-12-05T00:00:03Z"},` +
 		`{"id":"0190a000-0000-7000-8000-0000000000c1","task_id":null,"kind":"task","tool":"","input":{"event":"created"},"output":{"status":"queued"},"created_at":"2026-12-05T00:00:02Z"}]`
@@ -48,6 +51,9 @@ type agentAPI struct {
 	moveRefusal                          string // a body allocations and returns answer with, "" for success
 	moveStatus                           int    // the refusal's status, 0 for 422
 	agentStatus                          string // the agent's status in reads, "" for active
+	connections                          string // the owner's issuer connections, "" for none
+	connectionsStatus                    int    // makes the connections read fail with this status, 0 for success
+	opening                              string // what the connect reply says became of the opening allocation, "" for allocated
 }
 
 func (f *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -72,6 +78,23 @@ func (f *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Unlock()
 	base := "/v1/agents/" + agentID
 	switch r.Method + " " + strings.TrimPrefix(r.URL.Path, base) {
+	case "GET /v1/issuer-connections":
+		if f.connectionsStatus != 0 {
+			fail(f.connectionsStatus, "internal_error")
+			return
+		}
+		_, _ = w.Write([]byte(cmp.Or(f.connections, "[]")))
+	case "POST /issuer":
+		if f.moveRefusal != "" {
+			w.WriteHeader(cmp.Or(f.moveStatus, http.StatusUnprocessableEntity))
+			_, _ = w.Write([]byte(f.moveRefusal))
+			return
+		}
+		f.mu.Lock()
+		f.balances = cardOnJSON // the next read of the balances shows the new card
+		f.mu.Unlock()
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"issuer":"drizzle","status":"active","card":{"last4":"4242","expiry":"2812"},"opening_allocation":"` + cmp.Or(f.opening, "allocated") + `"}`))
 	case "GET ":
 		if f.agentStatus != "" {
 			_, _ = w.Write([]byte(strings.Replace(agentJSON, `"active"`, `"`+f.agentStatus+`"`, 1)))
@@ -394,7 +417,7 @@ func TestAgentPage_ForwardsOnlyTheKnownBrains(t *testing.T) {
 func TestAgentPage_FormTooLarge_413AndNothingSent(t *testing.T) {
 	g := newAgentRig(t)
 	big := url.Values{"prompt": {strings.Repeat("a", 200_000)}, "idem": {"k"}}
-	for _, path := range []string{"/tasks", "/rules", "/freeze", "/rotate", "/close", "/tasks/" + taskID + "/stop", "/card/allocate", "/card/return"} {
+	for _, path := range []string{"/tasks", "/rules", "/freeze", "/rotate", "/close", "/tasks/" + taskID + "/stop", "/card/allocate", "/card/return", "/card/connect"} {
 		rec := g.do(http.MethodPost, "/agents/"+agentID+path, big, g.cookie)
 		if rec.Code != http.StatusRequestEntityTooLarge {
 			t.Errorf("POST %s with 200 KB = %d, want 413", path, rec.Code)
@@ -409,7 +432,7 @@ func TestAgentPage_FormTooLarge_413AndNothingSent(t *testing.T) {
 
 func TestAgentPage_PostsRefuseACrossSiteOrigin(t *testing.T) {
 	g := newAgentRig(t)
-	for _, path := range []string{"/freeze", "/rules", "/rotate", "/close", "/tasks", "/tasks/" + taskID + "/stop"} {
+	for _, path := range []string{"/freeze", "/rules", "/rotate", "/close", "/tasks", "/tasks/" + taskID + "/stop", "/card/connect", "/card/allocate", "/card/return"} {
 		req := httptest.NewRequest(http.MethodPost, "/agents/"+agentID+path, strings.NewReader("idem=k"))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.Header.Set("Origin", "https://evil.example")
@@ -514,7 +537,7 @@ func TestAgentPage_ClosedAgentOffersNoActions(t *testing.T) {
 	if !strings.Contains(body, `<p class="label">Closed</p>`) {
 		t.Error("a closed agent says Closed, quietly")
 	}
-	for _, form := range []string{"/freeze", "/rotate", "/close", "/rules", `/tasks"`, "/card/allocate", "/card/return"} {
+	for _, form := range []string{"/freeze", "/rotate", "/close", "/rules", `/tasks"`, "/card/allocate", "/card/return", "/card/connect"} {
 		if strings.Contains(body, `action="/agents/`+agentID+form) {
 			t.Errorf("a closed agent still offers the %s form", form)
 		}
@@ -731,5 +754,121 @@ func TestAgentPage_CardForms_OnlyOnAnActiveLink(t *testing.T) {
 				t.Errorf("%s: form %s shown = %v, want %v", tc.name, f, !tc.shown, tc.shown)
 			}
 		}
+	}
+}
+
+// The card well offers Connect card only to an active agent with no card whose owner has an active Drizzle link; with
+// no link it says so and points at Connections.
+func TestAgentPage_ConnectCardForm_OnlyWhenLinkedAndNoCard(t *testing.T) {
+	form := `action="/agents/` + agentID + `/card/connect"`
+	const noLinkText = `<a href="/connections">Link Drizzle</a>`
+	for _, tc := range []struct {
+		name, agent, card, connections string
+		shown, linkText                bool
+	}{
+		{"linked, active, no card", "", noCardJSON, drizzleJSON, true, false},
+		{"no connection", "", noCardJSON, "", false, true},
+		{"connection broken", "", noCardJSON, strings.Replace(drizzleJSON, `"active"`, `"broken"`, 1), false, true},
+		{"agent frozen", "frozen", noCardJSON, drizzleJSON, false, false},
+		{"agent closed", "closed", noCardJSON, drizzleJSON, false, false},
+		{"card already connected", "", bothJSON, drizzleJSON, false, false},
+		{"link closing", "", `{"wallet":{"address":"0xabc","available":"1.00","reserved":"0.00","currency":"USDC"},"card":{"connected":false,"status":"closing"}}`, drizzleJSON, false, false},
+	} {
+		g := newAgentRig(t)
+		g.api.agentStatus, g.api.balances, g.api.connections = tc.agent, tc.card, tc.connections
+		body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
+		if got := strings.Contains(body, form); got != tc.shown {
+			t.Errorf("%s: connect form shown = %v, want %v", tc.name, got, tc.shown)
+		}
+		if tc.shown && (!strings.Contains(body, "Opening amount (USD)") || !strings.Contains(body, ">Connect card<")) {
+			t.Errorf("%s: the form lacks its field or button", tc.name)
+		}
+		if got := strings.Contains(body, noLinkText); got != tc.linkText {
+			t.Errorf("%s: link to Connections shown = %v, want %v", tc.name, got, tc.linkText)
+		}
+	}
+}
+
+// A connections read that failed is not "not linked": the well offers neither the form nor the link, and says it could
+// not tell, instead of sending a linked owner to link Drizzle again.
+func TestAgentPage_ConnectCardForm_UnreadConnectionOffersNeitherFormNorLink(t *testing.T) {
+	g := newAgentRig(t)
+	g.api.balances, g.api.connectionsStatus = noCardJSON, http.StatusInternalServerError
+	rec := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie)
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK {
+		t.Fatalf("agent page = %d, want the page to render", rec.Code)
+	}
+	if strings.Contains(body, "/card/connect") || strings.Contains(body, `<a href="/connections">Link Drizzle</a>`) {
+		t.Error("an unread connection must not show the connect form or the Link Drizzle prompt")
+	}
+	if !strings.Contains(body, `<p class="hint">The Drizzle connection could not be read right now. Reload to try again.</p>`) {
+		t.Errorf("the well should say the connection could not be read: %s", body)
+	}
+}
+
+func TestAgentPage_ConnectCard_SendsTheFormsKeyAndShowsTheCard(t *testing.T) {
+	g := newAgentRig(t)
+	g.api.balances, g.api.connections = noCardJSON, drizzleJSON
+	rec := g.do(http.MethodPost, "/agents/"+agentID+"/card/connect", url.Values{"amount": {" 50.00 "}, "idem": {"connect-key"}}, g.cookie)
+	call := "POST /v1/agents/" + agentID + "/issuer"
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.Contains(body, "Card connected.") || g.api.keys[call] != "connect-key" || g.api.bodies[call] != `{"opening_allocation":"50.00"}`+"\n" {
+		t.Errorf("%d key %q body %q", rec.Code, g.api.keys[call], g.api.bodies[call])
+	}
+	if !strings.Contains(body, `<span class="code">•••• 4242</span>`) || strings.Contains(body, `/card/connect"`) {
+		t.Errorf("the page should show the new card and no connect form: %s", body)
+	}
+}
+
+func TestAgentPage_ConnectCard_RefusedOpeningAllocationSaysSo(t *testing.T) {
+	g := newAgentRig(t)
+	g.api.balances, g.api.connections, g.api.opening = noCardJSON, drizzleJSON, "refused"
+	body := g.do(http.MethodPost, "/agents/"+agentID+"/card/connect", url.Values{"amount": {"500.00"}, "idem": {"k"}}, g.cookie).Body.String()
+	if !strings.Contains(body, "Card connected, but the opening amount was not added") {
+		t.Errorf("a connected card without its opening money should say so: %s", body)
+	}
+}
+
+// A refusal shows the API's sentence and leaves the typed amount in the form; an unknown outcome also keeps the key.
+func TestAgentPage_ConnectCard_RefusalShowsTheErrorAndKeepsTheAmount(t *testing.T) {
+	idem := regexp.MustCompile(`name="idem" value="([^"]*)"`)
+	for _, tc := range []struct {
+		name, body string
+		status     int
+		keepKey    bool
+	}{
+		{"insufficient funds", `{"reason":"insufficient_funds","message":"There is not enough money at the issuer for this move."}`, 0, false},
+		{"already connected", `{"reason":"already_connected","message":"This agent already has a card."}`, http.StatusConflict, false},
+		{"invalid amount", `{"reason":"invalid_request","message":"The request is not valid."}`, http.StatusBadRequest, false},
+		{"issuer unavailable", `{"reason":"issuer_unavailable","message":"The issuer could not be reached or answered with an error. Try again."}`, http.StatusBadGateway, true},
+	} {
+		g := newAgentRig(t)
+		g.api.balances, g.api.connections = noCardJSON, drizzleJSON
+		g.api.moveRefusal, g.api.moveStatus = tc.body, tc.status
+		page := g.do(http.MethodPost, "/agents/"+agentID+"/card/connect", url.Values{"amount": {"500.00"}, "idem": {"connect-key"}}, g.cookie).Body.String()
+		if strings.Contains(page, "Card connected") || !strings.Contains(page, `class="error"`) {
+			t.Errorf("%s: want an error and no success notice: %s", tc.name, page)
+		}
+		form := page[strings.Index(page, `action="/agents/`+agentID+`/card/connect"`):]
+		form = form[:strings.Index(form, "</form>")]
+		key := idem.FindStringSubmatch(form)
+		if !strings.Contains(form, `value="500.00"`) || key == nil || (key[1] == "connect-key") != tc.keepKey {
+			t.Errorf("%s: the form should keep the amount (key kept = %v): %s", tc.name, tc.keepKey, form)
+		}
+	}
+	g := newAgentRig(t)
+	g.api.balances, g.api.connections = noCardJSON, drizzleJSON
+	if body := g.do(http.MethodPost, "/agents/"+agentID+"/card/connect", url.Values{"amount": {"1.00"}, "idem": {"reused-key"}}, g.cookie).Body.String(); !strings.Contains(body, "already submitted") {
+		t.Errorf("a reused key should ask for a reload: %s", body)
+	}
+}
+
+func TestAgentPage_RulesRow_SpacesTheCardDigits(t *testing.T) {
+	g := newAgentRig(t)
+	g.api.balances = cardOnJSON
+	body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
+	if !strings.Contains(body, `Card and USDC wallet <span class="code">•••• 4242</span>`) {
+		t.Error("the Rules row runs the card digits into the words before them")
 	}
 }

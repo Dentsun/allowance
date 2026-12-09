@@ -4,6 +4,7 @@
 package web
 
 import (
+	"context"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"unicode"
 
 	"github.com/a-h/templ"
@@ -69,6 +71,7 @@ func New(d Deps) http.Handler {
 	page("POST /agents/{id}/tasks/{task}/stop", capForm(s.stopTask))
 	page("POST /agents/{id}/card/allocate", capForm(s.allocateCard))
 	page("POST /agents/{id}/card/return", capForm(s.returnCard))
+	page("POST /agents/{id}/card/connect", capForm(s.connectCard))
 	page("GET /connections", s.connections)
 	page("POST /connections", capForm(s.link))
 	page("POST /connections/delete", capForm(s.unlink))
@@ -80,6 +83,7 @@ func New(d Deps) http.Handler {
 // secure sets the headers every page gets. The key of a new agent is on one of them, so nothing is cached.
 func secure(next http.Handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		r = r.WithContext(context.WithValue(r.Context(), viewerKey{}, &viewer{}))
 		h := w.Header()
 		h.Set("Cache-Control", "no-store")
 		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
@@ -168,7 +172,34 @@ func (s *server) session(w http.ResponseWriter, r *http.Request) (string, bool) 
 		return "", false
 	}
 	s.setSession(w, r, fresh)
+	if v, ok := r.Context().Value(viewerKey{}).(*viewer); ok {
+		v.email = func() string { return s.ownerEmail(r, fresh) }
+	}
 	return fresh, true
+}
+
+// viewer is the signed-in owner of one page request (ADR 0072). session fills it in and the layout reads the email
+// through it when the rail renders, so no page type carries the email and a page that shows no rail never reads it.
+type viewer struct{ email func() string }
+
+type viewerKey struct{}
+
+// viewerEmail is the signed-in owner's email for the rail, or "" when there is no session or the read failed.
+func viewerEmail(ctx context.Context) string {
+	if v, ok := ctx.Value(viewerKey{}).(*viewer); ok && v.email != nil {
+		return v.email()
+	}
+	return ""
+}
+
+// ownerEmail reads the owner's email, or returns "" on any failure: the rail goes without it and the page still renders.
+func (s *server) ownerEmail(r *http.Request, token string) string {
+	status, body := s.call(r, http.MethodGet, "/v1/owners/me", token, "", nil)
+	var me api.Owner
+	if status != http.StatusOK || json.Unmarshal(body, &me) != nil {
+		return ""
+	}
+	return me.Email
 }
 
 func (s *server) signupForm(w http.ResponseWriter, r *http.Request) {
@@ -339,8 +370,13 @@ func (s *server) connections(w http.ResponseWriter, r *http.Request) {
 // showConnections renders the page with p's message and typed client ID over a fresh read of the list. The secret
 // is not part of p, so no path puts it back in a page.
 func (s *server) showConnections(w http.ResponseWriter, r *http.Request, token string, p connectionsPage) {
+	var agents []api.Agent
+	var agentsErr error
+	var wg sync.WaitGroup
+	wg.Go(func() { agents, agentsErr = s.list(r, token) }) // the balances can take a few seconds; the connection read should not wait behind them
 	list, err := s.readConnections(r, token)
-	if errors.Is(err, errSession) {
+	wg.Wait()
+	if errors.Is(err, errSession) || errors.Is(agentsErr, errSession) {
 		s.clearSession(w, r)
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
@@ -349,6 +385,7 @@ func (s *server) showConnections(w http.ResponseWriter, r *http.Request, token s
 		p.Error = serverTrouble
 	}
 	p.Connections, p.Idem, p.Hosted = list, newKey(), s.hosted
+	p.Agents, p.AgentsUnread = agents, agentsErr != nil
 	render(w, r, connectionsView(p))
 }
 

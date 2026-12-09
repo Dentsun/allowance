@@ -79,6 +79,7 @@ Some ADRs name working files that are not in this repository: the design spec, `
 - 0051 The agent page: a balances route, a cookie-carried live stream and a form-size cap on its own routes
 - 0052 The design system: shared tokens and bundled fonts, a new stylesheet, server-rendered fragments for the interactions (amends 0020 and 0051)
 - 0069 The activity stream re-reads a trailing two-second window (amends 0041)
+- 0072 The rail reads the owner email through the request context, once per page render
 
 ## Hosted mode, the faucet and the page tests
 

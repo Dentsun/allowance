@@ -29,4 +29,6 @@ services:
     environment:
       SHOP3_ACQUIRER: network-sim
       SHOP3_ACQUIRER_URL: http://network-sim:8091
+      # The Bag page's browser posts the card to network-sim itself, so it needs the host's address, not Compose's.
+      SHOP3_ACQUIRER_BROWSER_URL: http://localhost:8091
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
