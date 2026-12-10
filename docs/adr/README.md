@@ -38,7 +38,7 @@ Some ADRs name working files that are not in this repository: the design spec, `
 - 0014 Wallet keys, agent keys and sealed replies
 - 0015 Rules live in the gateway; an issuer's limits are a second layer
 - 0016 The x402 v2 exact-scheme client is written here
-- 0017 One small set of decline reasons, and what each result tells the agent to do
+- 0017 One small set of decline reasons, and what each result tells the agent to do (amended by 0074: a twelfth reason)
 - 0018 Amounts, payees and the token come from the seller's offer and the owner's record, never the tool input (amended by 0067 and 0068)
 - 0019 The agent tools are served by the official MCP Go SDK over stateless Streamable HTTP, one agent key per request
 - 0020 Allowance ships an API, a CLI and plain pages (templ, htmx); the combined dashboard lives in Drizzle and Pour
@@ -62,6 +62,7 @@ Some ADRs name working files that are not in this repository: the design spec, `
 - 0037 The Drizzle adapter, a Drizzle-shaped fake server for the gateway check, and three issuer-suite adjustments
 - 0038 make smoke runs Drizzle and Pour as its own Compose project, joined by one network (amends 0031)
 - 0070 An issuer link is written as an intent first, and a recovery job finishes it (amends 0035)
+- 0074 The owner's checkout profile, sent to the shop by the gateway after the reservation (amends 0017)
 
 ## Tasks, the log, refunds and withdrawals
 
