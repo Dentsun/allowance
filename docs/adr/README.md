@@ -16,6 +16,7 @@ Some ADRs name working files that are not in this repository: the design spec, `
 - 0066 CI: the fast job runs on pull requests into dev, the Docker jobs on main and by hand
 - 0027 Search before writing a helper, and mark generated code
 - 0039 Agent loop speed: Docker once per stream, no minor-only fix cycles, opt-in task briefs (drizzle ADR 0068)
+- 0077 The README is a product page; the reference moves to `docs/reference.md` and `docs/development.md`
 
 ## Build, services and contracts
 
