@@ -1,6 +1,6 @@
 # Allowance: decisions and architecture
 
-This file describes the system as it is built, the decisions behind it, the risks and the questions still open. Every decision is recorded as an ADR in [`docs/adr/`](docs/adr/README.md); section 3 lists them all. The README has the run instructions and the reference for the REST API, the MCP tools and the settings.
+This file describes the system as it is built, the decisions behind it, the risks and the questions still open. Every decision is recorded as an ADR in [`docs/adr/`](docs/adr/README.md); section 3 lists them all. The README has the quick start; [`docs/reference.md`](docs/reference.md) has the REST API, the MCP tools and the settings, and [`docs/development.md`](docs/development.md) has the checks and the hosting.
 
 Last updated: 2026-12-07.
 
