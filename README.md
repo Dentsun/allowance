@@ -82,6 +82,11 @@ The full call-by-call versions, with the failure paths, are in [`docs/reference.
 
 You need Go 1.25.4, Docker, `make` and `bash`.
 
+```bash
+git clone https://github.com/Dentsun/allowance.git
+cd allowance
+```
+
 1. Set an owner, so you can log in to the pages afterwards:
 
    ```bash
