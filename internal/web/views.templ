@@ -294,36 +294,39 @@ templ agentsView(p agentsPage) {
 	}
 }
 
-// overviewBand is the KPI strip of totals over the agents the API could read. Only "Spent today" splits by rail.
+// overviewBand is the KPI strip of totals over the agents the API could read. Only "Spent today" splits by rail. With
+// no wallet read it shows no figures, only who did not answer.
 templ overviewBand(o overview) {
 	<section class="panel kpis" id="overview" aria-label="Overview">
-		<div class="kpi">
-			<span class="label">Spent today</span>
-			<span class="t-figure-lg">{ usd(o.TodaySpent) }</span>
-			<svg class="bar" viewBox="0 0 100 6" preserveAspectRatio="none" role="img" aria-label={ "Card " + o.TodayCardPct + " percent, USDC " + o.TodayWalletPct + " percent of today's spend" }>
-				<rect class="bar-track" width="100" height="6" rx="3"></rect>
-				<rect class="bar-card" width={ o.TodayCardPct } height="6"></rect>
-				<rect class="bar-wallet" x={ o.TodayCardPct } width={ o.TodayWalletPct } height="6"></rect>
-			</svg>
-			<ul class="legend tabular">
-				<li><span class="swatch swatch-card"></span>Card { usd(o.TodayCard) }</li>
-				<li><span class="swatch swatch-wallet"></span>USDC { usd(o.TodayUSDC) }</li>
-			</ul>
-			<span class="hint">Card and USDC together, as daily limits count them</span>
-		</div>
-		<div class="kpi">
-			<span class="label">Card balance</span>
-			<span class="t-figure-lg">{ usd(o.Card) }</span>
-		</div>
-		<div class="kpi">
-			<span class="label">USDC balance</span>
-			<span class="t-figure-lg">{ o.USDC } USDC</span>
-			<span class="hint">Testnet</span>
-		</div>
-		<div class="kpi">
-			<span class="label">Declined</span>
-			<span>{ declinedToday(o.Declined) }</span>
-		</div>
+		if o.Read > 0 {
+			<div class="kpi">
+				<span class="label">Spent today</span>
+				<span class="t-figure-lg">{ usd(o.TodaySpent) }</span>
+				<svg class="bar" viewBox="0 0 100 6" preserveAspectRatio="none" role="img" aria-label={ "Card " + o.TodayCardPct + " percent, USDC " + o.TodayWalletPct + " percent of today's spend" }>
+					<rect class="bar-track" width="100" height="6" rx="3"></rect>
+					<rect class="bar-card" width={ o.TodayCardPct } height="6"></rect>
+					<rect class="bar-wallet" x={ o.TodayCardPct } width={ o.TodayWalletPct } height="6"></rect>
+				</svg>
+				<ul class="legend tabular">
+					<li><span class="swatch swatch-card"></span>Card { usd(o.TodayCard) }</li>
+					<li><span class="swatch swatch-wallet"></span>USDC { usd(o.TodayUSDC) }</li>
+				</ul>
+				<span class="hint">Card and USDC together, as daily limits count them</span>
+			</div>
+			<div class="kpi">
+				<span class="label">Card balance</span>
+				<span class="t-figure-lg">{ usd(o.Card) }</span>
+			</div>
+			<div class="kpi">
+				<span class="label">USDC balance</span>
+				<span class="t-figure-lg">{ o.USDC } USDC</span>
+				<span class="hint">Testnet</span>
+			</div>
+			<div class="kpi">
+				<span class="label">Declined</span>
+				<span>{ declinedToday(o.Declined) }</span>
+			</div>
+		}
 		if o.Missed > 0 {
 			<p class="status-warning">{ count(o.Missed, "agent") } did not answer in time, so the totals leave out what could not be read. Reload to try again.</p>
 		}
@@ -461,7 +464,7 @@ templ walletsView(p walletsPage) {
 		@message(p.Error, "")
 		if p.Error == "" {
 			<section class="panel">
-				@panelHead("Agent wallets", heldMeta(p.Agents, o))
+				@panelHead("Agent wallets", heldMeta(o))
 				if len(p.Agents) == 0 {
 					<p class="panel-body empty">No agents yet.</p>
 				} else {
@@ -512,8 +515,8 @@ templ walletsView(p walletsPage) {
 }
 
 // heldMeta is the USDC the read wallets hold, or nothing when no wallet was read, so no total is ever a guessed zero.
-func heldMeta(agents []api.Agent, o overview) string {
-	if len(agents) > o.WalletMissed {
+func heldMeta(o overview) string {
+	if o.Read > 0 {
 		return o.USDC + " USDC held"
 	}
 	return ""
@@ -592,11 +595,12 @@ type overview struct {
 	Declined                                 int64
 	Missed                                   int
 	WalletMissed                             int // the part of Missed whose wallet was not read: what the USDC total leaves out
+	Read                                     int // agents whose wallet was read: with none, the totals are not shown
 }
 
 func overviewOf(agents []api.Agent) overview {
 	var card, usdc, todayCard, todayUSDC, declined int64
-	var missed, walletMissed int
+	var missed, walletMissed, read int
 	for _, a := range agents {
 		b := a.Balances
 		if b == nil {
@@ -611,6 +615,7 @@ func overviewOf(agents []api.Agent) overview {
 			continue
 		}
 		usdc += wallet
+		read++
 		todayCard += b.Today.CardMicro
 		todayUSDC += b.Today.WalletMicro
 		declined += b.Today.Declined
@@ -626,7 +631,7 @@ func overviewOf(agents []api.Agent) overview {
 	}
 	cardPct, walletPct := splitOf(todayCard, todayUSDC)
 	return overview{
-		Card: money.Format(card), USDC: money.Format(usdc), Missed: missed, WalletMissed: walletMissed,
+		Card: money.Format(card), USDC: money.Format(usdc), Missed: missed, WalletMissed: walletMissed, Read: read,
 		TodayCard: money.Format(todayCard), TodayUSDC: money.Format(todayUSDC), Declined: declined,
 		TodaySpent: money.Format(todayCard + todayUSDC), TodayCardPct: cardPct, TodayWalletPct: walletPct,
 	}

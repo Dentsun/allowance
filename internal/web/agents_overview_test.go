@@ -118,3 +118,15 @@ func TestAgentsPage_RowsAndOverviewShowToday(t *testing.T) {
 		t.Error("an agent that was not read shows no spent-today line")
 	}
 }
+
+func TestAgentsPage_OverviewBand_NoAgentAnsweredShowsNoFigures(t *testing.T) {
+	_, body := agentsPageWith(t, agentRow("3", "chain down", ""))
+	if !strings.Contains(body, `id="overview"`) || !strings.Contains(body, "1 agent did not answer in time") {
+		t.Errorf("the strip should name the agent that did not answer: %s", body)
+	}
+	for _, guess := range []string{"$0.00", "0.00 USDC", "No payments declined"} {
+		if strings.Contains(body, guess) {
+			t.Errorf("nothing was read, yet the strip shows %q", guess)
+		}
+	}
+}
