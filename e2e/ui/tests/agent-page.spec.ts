@@ -11,7 +11,7 @@ const fakeIssuer = process.env.ALLOWANCE_FAKE_ISSUER_URL ?? 'http://127.0.0.1:80
 // and connects the agent with a 5.00 opening allocation. It leaves the page on the agent and returns the card.
 async function linkedAgent(page: Page, context: BrowserContext, request: APIRequestContext, name: string) {
   await page.goto('/signup');
-  await page.getByLabel('Email').fill(`${name.toLowerCase().replace(/\s+/g, '-')}-${Date.now()}@example.com`);
+  await page.getByLabel('Email').fill(`${name.toLowerCase().replace(/\s+/g, '-')}-${Date.now().toString(36)}@example.com`); // base36: a decimal timestamp trips the PAN check
   await page.getByLabel('Password').fill('correct horse battery');
   await page.getByRole('button', { name: 'Create account' }).click();
   await expect(page).toHaveURL(/\/agents$/);
