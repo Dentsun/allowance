@@ -53,3 +53,49 @@ func TestRedact_LuhnInvalidRunIsKept(t *testing.T) {
 		t.Errorf("a run that fails the Luhn check was redacted: %s", got)
 	}
 }
+
+// ADR 0074: a tool result that carries a checkout profile keeps only the city, the region and the country. Address
+// lines, postal code, phone and email are dropped, as an object and inside JSON that travels as a string; a wallet
+// address and a product name stay.
+func TestRedact_RemovesProfileFields(t *testing.T) {
+	profile := map[string]any{
+		"buyer": map[string]any{"full_name": "Ada Lovelace", "email": "ada@example.com", "phone_number": "+15551234567"},
+		"fulfillment_details": map[string]any{"address": map[string]any{
+			"name": "Ada Lovelace", "line_one": "1 Test Street", "line_two": "Apt 2", "city": "Springfield", "state": "OR",
+			"postal_code": "97477", "country": "US",
+		}},
+		"profile": map[string]any{"phone": "+15550000000", "region": "OR"},
+	}
+	asString, _ := json.Marshal(profile)
+	in := map[string]any{
+		"object":  profile,
+		"body":    string(asString),
+		"address": "0x4242424242424242424242424242424242424242",
+		"item":    map[string]any{"name": "Black tee, size M"},
+	}
+	raw, _ := json.Marshal(in)
+	got := string(Redact(raw))
+	for _, personal := range []string{"ada@example.com", "+15551234567", "+15550000000", "1 Test Street", "Apt 2", "97477"} {
+		if strings.Contains(got, personal) {
+			t.Errorf("%q survived: %s", personal, got)
+		}
+	}
+	for _, kept := range []string{"Springfield", `"OR"`, `\"OR\"`, `"US"`, `\"US\"`, "0x4242424242424242424242424242424242424242", "Black tee, size M"} {
+		if !strings.Contains(got, kept) {
+			t.Errorf("%s was removed: %s", kept, got)
+		}
+	}
+	var out map[string]any
+	if err := json.Unmarshal([]byte(got), &out); err != nil {
+		t.Fatal(err)
+	}
+	address := out["object"].(map[string]any)["fulfillment_details"].(map[string]any)["address"].(map[string]any)
+	for _, k := range []string{"line_one", "line_two", "postal_code"} {
+		if address[k] != redacted {
+			t.Errorf("address %s = %v, want %s", k, address[k], redacted)
+		}
+	}
+	if buyer := out["object"].(map[string]any)["buyer"].(map[string]any); buyer["email"] != redacted || buyer["phone_number"] != redacted {
+		t.Errorf("buyer %v", buyer)
+	}
+}
