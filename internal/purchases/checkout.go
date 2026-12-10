@@ -419,8 +419,11 @@ func (s *Service) readSession(ctx context.Context, r request, apiVersion, sessio
 
 func parseSession(body []byte, ready bool) (shopSession, bool) {
 	var a acpSession
-	if json.Unmarshal(body, &a) != nil || !(a.Status == readyForPayment || (!ready && a.Status == notReadyForPayment)) ||
-		!strings.EqualFold(a.Currency, "usd") || len(a.Capabilities.Payment.Handlers) == 0 {
+	if json.Unmarshal(body, &a) != nil {
+		return shopSession{}, false
+	}
+	payable := a.Status == readyForPayment || (!ready && a.Status == notReadyForPayment)
+	if !payable || !strings.EqualFold(a.Currency, "usd") || len(a.Capabilities.Payment.Handlers) == 0 {
 		return shopSession{}, false
 	}
 	h := a.Capabilities.Payment.Handlers[0]
