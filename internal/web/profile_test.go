@@ -110,3 +110,15 @@ func TestProfilePage_ReusedKeyShowsSameFormTwice(t *testing.T) {
 		t.Fatalf("%d: %s", rec.Code, body)
 	}
 }
+
+// A profile that could not be read shows empty fields; saving them would replace the stored profile, so the page
+// offers no save.
+func TestProfilePage_ReadFailsOffersNoSave(t *testing.T) {
+	g := newRig(t)
+	c := g.login(t)
+	g.api.profileBad = true
+	body := g.do(http.MethodGet, "/profile", nil, c).Body.String()
+	if strings.Contains(body, "Save profile") || !strings.Contains(body, "saving is off") || !strings.Contains(body, serverTrouble) {
+		t.Fatalf("the page after a failed read: %s", body)
+	}
+}

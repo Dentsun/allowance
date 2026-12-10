@@ -700,7 +700,11 @@ templ profileView(p profilePage) {
 					</label>
 				</div>
 				<p class="hint">Country is a two-letter code. Saving replaces the whole profile; a field left empty is saved empty.</p>
-				<div><button class="btn primary" type="submit">Save profile</button></div>
+				if p.Unread {
+					<p class="hint">The saved profile could not be read, so saving is off: it would replace the profile with these empty fields. Reload to try again.</p>
+				} else {
+					<div><button class="btn primary" type="submit">Save profile</button></div>
+				}
 			</form>
 		</section>
 	}

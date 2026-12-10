@@ -34,13 +34,14 @@ type fakeAPI struct {
 	origin string   // RemoteAddr and Host of the last agents read
 	linked string   // status of the one connection the fake holds, "" for none
 	// forwarded is every X-Forwarded-For line of the last sign-up
-	forwarded []string
-	agents    string           // the body of GET /v1/agents, when a test needs its own list
-	query     string           // the query of the last agents read
-	email     string           // what GET /v1/owners/me answers; "" makes the read fail
-	meReads   int              // how many times /v1/owners/me was read
-	agentsBad bool             // makes GET /v1/agents fail
-	profile   api.ProfileInput // what GET /v1/profile answers and PUT /v1/profile stores
+	forwarded  []string
+	agents     string           // the body of GET /v1/agents, when a test needs its own list
+	query      string           // the query of the last agents read
+	email      string           // what GET /v1/owners/me answers; "" makes the read fail
+	meReads    int              // how many times /v1/owners/me was read
+	agentsBad  bool             // makes GET /v1/agents fail
+	profile    api.ProfileInput // what GET /v1/profile answers and PUT /v1/profile stores
+	profileBad bool             // makes GET /v1/profile fail
 }
 
 // profileReply is the API's Profile for p.
@@ -173,6 +174,10 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		if r.Method == http.MethodGet && f.profileBad {
+			fail(http.StatusInternalServerError, "internal_error")
+			return
+		}
 		if r.Method == http.MethodPut {
 			b, _ := json.Marshal(in)
 			f.profile = api.ProfileInput{}
