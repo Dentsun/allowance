@@ -80,6 +80,30 @@ test("a new agent's Today band shows no spend and no declined count", async ({ p
   await expect(band.getByText('No payments declined by your rules today')).toBeVisible();
 });
 
+test("the Today band's i opens its explanation", async ({ page }) => {
+  await page.goto('/signup');
+  await page.getByLabel('Email').fill(`today-info-${Date.now()}@example.com`);
+  await page.getByLabel('Password').fill('correct horse battery');
+  await page.getByRole('button', { name: 'Create account' }).click();
+  await expect(page).toHaveURL(/\/agents$/);
+
+  await page.getByLabel('Name', { exact: true }).fill('Today info');
+  await page.getByLabel('Cap per purchase (USD)').fill('1.50');
+  await page.getByLabel('Daily limit (USD)').fill('10.00');
+  await page.getByLabel('Allow any seller').check();
+  await page.getByRole('button', { name: 'Create agent' }).click();
+  await page.getByLabel('I saved the agent key').check();
+  await page.getByRole('button', { name: 'Continue to agent' }).click();
+
+  const note = page.locator('#today-info');
+  await expect(note).toBeHidden();
+  await page.getByRole('button', { name: 'About Left to spend today' }).click();
+  await expect(note).toBeVisible();
+  await expect(note).toContainText('midnight UTC');
+  await page.keyboard.press('Escape');
+  await expect(note).toBeHidden();
+});
+
 test('Add moves money onto the card and Return brings it back', needsFakeIssuer, async ({ page, context, request }) => {
   await linkedAgent(page, context, request, 'Card money');
   const well = page.locator('.well-box', { hasText: 'Drizzle card' });

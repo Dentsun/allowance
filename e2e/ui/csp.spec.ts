@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { continueToAgent, createAgent, signUp } from './helpers';
+import { continueToAgent, createAgent, heading, signUp } from './helpers';
 
 declare global {
   interface Window {
@@ -38,6 +38,9 @@ test('every page loads with no console errors and no CSP violation events', asyn
   await check('the agent page');
   await page.goto('/connections');
   await check('/connections');
+  await page.getByRole('link', { name: 'Wallets' }).click();
+  await expect(heading(page, 'Wallets')).toBeVisible();
+  await check('/wallets');
 
   expect(problems).toEqual([]);
 });
