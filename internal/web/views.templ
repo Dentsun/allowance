@@ -58,6 +58,12 @@ type profilePage struct {
 	Unread              bool
 }
 
+// walletsPage is each agent's wallet and card, read-only (ADR 0076). Error is set when the list could not be read.
+type walletsPage struct {
+	Agents []api.Agent
+	Error  string
+}
+
 // layout is the page frame. active names the nav entry of the page.
 templ layout(title string, signedIn bool, active string) {
 	<!DOCTYPE html>
@@ -81,6 +87,10 @@ templ layout(title string, signedIn bool, active string) {
 							<a href="/agents" if active == "agents" { aria-current="page" }>
 								@iconAgent()
 								Agents
+							</a>
+							<a href="/wallets" if active == "wallets" { aria-current="page" }>
+								@iconWallet()
+								Wallets
 							</a>
 							<a href="/connections" if active == "connections" { aria-current="page" }>
 								@iconLink()
@@ -121,9 +131,9 @@ templ pageHead(title, sub string) {
 	</div>
 }
 
-templ panelHead(title, meta string, icon templ.Component) {
+templ panelHead(title, meta string) {
 	<div class="panel-head">
-		<h2><span class="chip">@icon</span>{ title }</h2>
+		<h2>{ title }</h2>
 		if meta != "" {
 			<span class="meta">{ meta }</span>
 		}
@@ -194,7 +204,7 @@ templ agentsView(p agentsPage) {
 			@overviewBand(overviewOf(p.Agents))
 		}
 		<section class="panel">
-			@panelHead("Agents", count(len(p.Agents), "agent"), iconAgent())
+			@panelHead("Agents", count(len(p.Agents), "agent"))
 			if len(p.Agents) == 0 {
 				<p class="panel-body empty">No agents yet.</p>
 			} else {
@@ -253,7 +263,7 @@ templ agentsView(p agentsPage) {
 			}
 		</section>
 		<section class="panel" id="create">
-			@panelHead("Create an agent", "", iconPlus())
+			@panelHead("Create an agent", "")
 			<form class="panel-body" method="post" action="/agents">
 				@message(p.Error, "")
 				<input type="hidden" name="idem" value={ p.Idem }/>
@@ -284,36 +294,39 @@ templ agentsView(p agentsPage) {
 	}
 }
 
-// overviewBand is the totals over the agents the API could read.
+// overviewBand is the KPI strip of totals over the agents the API could read. Only "Spent today" splits by rail.
 templ overviewBand(o overview) {
-	<section class="panel" id="overview">
-		@panelHead("Overview", "Agents that answered", iconWallet())
-		<div class="panel-body">
-			<div class="two-up">
-				<div class="well-box">
-					<div class="well-head"><span class="with-icon">@iconCard() Card balance</span></div>
-					<span class="t-figure-lg">{ usd(o.Card) }</span>
-				</div>
-				<div class="well-box">
-					<div class="well-head"><span class="with-icon">@iconCoin() USDC balance</span><span>Testnet</span></div>
-					<span class="t-figure-lg">{ o.USDC } USDC</span>
-				</div>
-			</div>
-			<div class="two-up">
-				<div class="well-box">
-					<div class="well-head"><span class="with-icon">@iconCard() Card spent today</span></div>
-					<span class="t-figure-lg">{ usd(o.TodayCard) }</span>
-				</div>
-				<div class="well-box">
-					<div class="well-head"><span class="with-icon">@iconCoin() USDC spent today</span><span>Testnet</span></div>
-					<span class="t-figure-lg">{ o.TodayUSDC } USDC</span>
-				</div>
-			</div>
-			<p class="hint">{ declinedToday(o.Declined) }</p>
-			if o.Missed > 0 {
-				<p class="status-warning">{ count(o.Missed, "agent") } did not answer in time, so the totals leave out what could not be read. Reload to try again.</p>
-			}
+	<section class="panel kpis" id="overview" aria-label="Overview">
+		<div class="kpi">
+			<span class="label">Spent today</span>
+			<span class="t-figure-lg">{ usd(o.TodaySpent) }</span>
+			<svg class="bar" viewBox="0 0 100 6" preserveAspectRatio="none" role="img" aria-label={ "Card " + o.TodayCardPct + " percent, USDC " + o.TodayWalletPct + " percent of today's spend" }>
+				<rect class="bar-track" width="100" height="6" rx="3"></rect>
+				<rect class="bar-card" width={ o.TodayCardPct } height="6"></rect>
+				<rect class="bar-wallet" x={ o.TodayCardPct } width={ o.TodayWalletPct } height="6"></rect>
+			</svg>
+			<ul class="legend tabular">
+				<li><span class="swatch swatch-card"></span>Card { usd(o.TodayCard) }</li>
+				<li><span class="swatch swatch-wallet"></span>USDC { usd(o.TodayUSDC) }</li>
+			</ul>
+			<span class="hint">Card and USDC together, as daily limits count them</span>
 		</div>
+		<div class="kpi">
+			<span class="label">Card balance</span>
+			<span class="t-figure-lg">{ usd(o.Card) }</span>
+		</div>
+		<div class="kpi">
+			<span class="label">USDC balance</span>
+			<span class="t-figure-lg">{ o.USDC } USDC</span>
+			<span class="hint">Testnet</span>
+		</div>
+		<div class="kpi">
+			<span class="label">Declined</span>
+			<span>{ declinedToday(o.Declined) }</span>
+		</div>
+		if o.Missed > 0 {
+			<p class="status-warning">{ count(o.Missed, "agent") } did not answer in time, so the totals leave out what could not be read. Reload to try again.</p>
+		}
 	</section>
 }
 
@@ -323,7 +336,7 @@ templ keyView(p keyPage) {
 		@pageHead(p.Title, p.Intro)
 		<section class="panel once" hx-history="false" aria-live="polite">
 			<div class="panel-head">
-				<h2><span class="chip">@iconKey()</span>Agent key</h2>
+				<h2>Agent key</h2>
 				<span class="status-warning">Shown once</span>
 			</div>
 			<div class="panel-body">
@@ -360,7 +373,7 @@ templ connectionsView(p connectionsPage) {
 		}
 		for _, c := range p.Connections {
 			<section class="panel">
-				@panelHead(capitalize(c.Issuer), checkedAt(c), iconCard())
+				@panelHead(capitalize(c.Issuer), checkedAt(c))
 				<div class="panel-body">
 					<dl class="fields">
 						<div><dt>Account</dt><dd class="mono">{ c.AccountId }</dd></div>
@@ -379,10 +392,10 @@ templ connectionsView(p connectionsPage) {
 					<div class="panel-foot">
 						<span class="hint">Disconnect works once no agent uses this connection.</span>
 						<div class="actions">
-							<a class="btn small" href="#link">Replace key pair</a>
+							<a class="btn" href="#link">Replace key pair</a>
 							<form method="post" action="/connections/delete">
 								<input type="hidden" name="idem" value={ p.Idem }/>
-								<button class="btn small" type="submit">Disconnect</button>
+								<button class="btn" type="submit">Disconnect</button>
 							</form>
 						</div>
 					</div>
@@ -390,7 +403,7 @@ templ connectionsView(p connectionsPage) {
 			</section>
 		}
 		<section class="panel">
-			@panelHead("USDC wallets", "No connection needed", iconCoin())
+			@panelHead("USDC wallets", "No connection needed")
 			<div class="panel-body">
 				<dl class="fields">
 					<div>
@@ -416,7 +429,7 @@ templ connectionsView(p connectionsPage) {
 			</div>
 		</section>
 		<section class="panel" id="link">
-			@panelHead("Replace or link a key pair", "", iconKey())
+			@panelHead("Replace or link a key pair", "")
 			<div class="panel-body">
 				if p.Hosted {
 					<p class="hint">Connect your own account on the Drizzle demo; its card money is simulated.</p>
@@ -432,11 +445,78 @@ templ connectionsView(p connectionsPage) {
 						Client secret
 						<input type="password" name="client_secret" maxlength="512" autocomplete="off" placeholder="Paste the secret" required/>
 					</label>
-					<button class="btn primary tall" type="submit">Link Drizzle</button>
+					<button class="btn primary" type="submit">Link Drizzle</button>
 				</form>
 			</div>
 		</section>
 	}
+}
+
+// walletsView lists each agent's USDC wallet and card, with only figures the other pages already show. It has no form:
+// funding is a transfer to the wallet's address.
+templ walletsView(p walletsPage) {
+	{{ o := overviewOf(p.Agents) }}
+	@layout("Wallets", true, "wallets") {
+		@pageHead("Wallets", "Each agent pays from its own USDC wallet and, once it has one, its Drizzle card. Send USDC to a wallet's address to fund it.")
+		@message(p.Error, "")
+		if p.Error == "" {
+			<section class="panel">
+				@panelHead("Agent wallets", heldMeta(p.Agents, o))
+				if len(p.Agents) == 0 {
+					<p class="panel-body empty">No agents yet.</p>
+				} else {
+					<div class="table-wrap">
+						<table class="list">
+							<thead>
+								<tr><th>Agent</th><th>Card</th><th class="num">USDC wallet</th><th>Wallet address</th></tr>
+							</thead>
+							<tbody>
+								for _, a := range p.Agents {
+									<tr class={ templ.KV("quiet", a.Status != api.AgentStatusActive) }>
+										<td>
+											<span class="title-line">
+												<a class="name" href={ templ.URL(agentURL(a, "")) } hx-boost="false">{ a.Name }</a>
+												if w := statusWord(a.Status); w != "" {
+													<span class={ templ.KV("status-warning", a.Status == api.AgentStatusFrozen), templ.KV("label", a.Status != api.AgentStatusFrozen) }>{ w }</span>
+												}
+											</span>
+										</td>
+										<td>
+											<div class="cell">
+												<span class="tabular">{ cardCell(a.Balances) }</span>
+												if a.Balances != nil {
+													@digits(masked(a.Balances.Card.Last4))
+												}
+											</div>
+										</td>
+										<td class="num">
+											if a.Balances != nil {
+												<span class="tabular">{ a.Balances.Wallet.Available } { a.Balances.Wallet.Currency }</span>
+											} else {
+												<span class="meta">Not read</span>
+											}
+										</td>
+										<td><span class="mono">{ a.WalletAddress }</span></td>
+									</tr>
+								}
+							</tbody>
+						</table>
+					</div>
+					if o.WalletMissed > 0 {
+						<p class="panel-body status-warning">{ count(o.WalletMissed, "agent") } did not answer in time, so the total leaves out what could not be read. Reload to try again.</p>
+					}
+				}
+			</section>
+		}
+	}
+}
+
+// heldMeta is the USDC the read wallets hold, or nothing when no wallet was read, so no total is ever a guessed zero.
+func heldMeta(agents []api.Agent, o overview) string {
+	if len(agents) > o.WalletMissed {
+		return o.USDC + " USDC held"
+	}
+	return ""
 }
 
 // agentsUsing names the agents whose card runs through the link, or says the list could not be read.
@@ -468,32 +548,8 @@ templ iconProfile() {
 	<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 14s4.5-4 4.5-7.5a4.5 4.5 0 00-9 0C3.5 10 8 14 8 14z"></path><circle cx="8" cy="6.5" r="1.5"></circle></svg>
 }
 
-templ iconKey() {
-	<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5.5" cy="10.5" r="2.5"></circle><path d="M7.3 8.7L13 3M11 5l1.5 1.5"></path></svg>
-}
-
-templ iconCard() {
-	<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3.5" width="12" height="9" rx="2"></rect><path d="M2 7h12"></path></svg>
-}
-
-templ iconCoin() {
-	<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.5"></circle><path d="M8 4.8v6.4M9.7 6.6C9.3 6 8.7 5.8 8 5.8c-.9 0-1.6.4-1.6 1.1 0 1.5 3.2.8 3.2 2.4 0 .7-.7 1.1-1.6 1.1-.7 0-1.3-.3-1.7-.9"></path></svg>
-}
-
 templ iconWallet() {
 	<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="12" height="9" rx="2"></rect><path d="M2 6.5h12"></path><circle cx="11" cy="9.7" r=".6"></circle></svg>
-}
-
-templ iconSliders() {
-	<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h10M3 11h10"></path><circle cx="6" cy="5" r="1.5"></circle><circle cx="10.5" cy="11" r="1.5"></circle></svg>
-}
-
-templ iconList() {
-	<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4.5h7.5M6 8h7.5M6 11.5h7.5M2.5 4.5h.01M2.5 8h.01M2.5 11.5h.01"></path></svg>
-}
-
-templ iconPlus() {
-	<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3v10M3 8h10"></path></svg>
 }
 
 func checkedAt(c api.IssuerConnection) string {
@@ -529,11 +585,13 @@ func count(n int, noun string) string {
 
 // overview is the card and USDC totals over what the API answered, and how many agents did not answer: one with no
 // balances (its wallet was not read) or whose card was not read. Each total adds only the part that was read.
+// TodaySpent is the two rails together, as the daily limits count them; the two Pct fields are its split for the bar.
 type overview struct {
-	Card, USDC, TodayCard, TodayUSDC string
-	Declined                         int64
-	Missed                           int
-	WalletMissed                     int // the part of Missed whose wallet was not read: what the USDC total leaves out
+	Card, USDC, TodayCard, TodayUSDC         string
+	TodaySpent, TodayCardPct, TodayWalletPct string
+	Declined                                 int64
+	Missed                                   int
+	WalletMissed                             int // the part of Missed whose wallet was not read: what the USDC total leaves out
 }
 
 func overviewOf(agents []api.Agent) overview {
@@ -566,10 +624,24 @@ func overviewOf(agents []api.Agent) overview {
 			}
 		}
 	}
+	cardPct, walletPct := splitOf(todayCard, todayUSDC)
 	return overview{
 		Card: money.Format(card), USDC: money.Format(usdc), Missed: missed, WalletMissed: walletMissed,
 		TodayCard: money.Format(todayCard), TodayUSDC: money.Format(todayUSDC), Declined: declined,
+		TodaySpent: money.Format(todayCard + todayUSDC), TodayCardPct: cardPct, TodayWalletPct: walletPct,
 	}
+}
+
+// splitOf is each rail's whole-number share of card + wallet, never adding up to more than 100, and "0", "0" when
+// nothing was spent.
+func splitOf(card, wallet int64) (cardPct, walletPct string) {
+	total := card + wallet
+	if total <= 0 {
+		return "0", "0"
+	}
+	c := min(card*100/total, 100)
+	w := min(wallet*100/total, 100-c)
+	return strconv.FormatInt(c, 10), strconv.FormatInt(w, 10)
 }
 
 // cardUsers is the agents with a card link that is not closed (active, closing, broken or unreadable): while one is, the
@@ -653,7 +725,7 @@ templ profileView(p profilePage) {
 		@pageHead("Profile", "Where goods your agents buy by card are shipped. The gateway sends it to the shop; agents never see the address.")
 		@message(p.Error, p.Notice)
 		<section class="panel">
-			@panelHead("Checkout profile", "One for all your agents", iconProfile())
+			@panelHead("Checkout profile", "One for all your agents")
 			<form class="panel-body" method="post" action="/profile">
 				<input type="hidden" name="idem" value={ p.Idem }/>
 				if !p.Unread && !p.Profile.Complete {

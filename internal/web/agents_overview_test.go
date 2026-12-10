@@ -19,16 +19,19 @@ const (
 	walletOf2  = `{"address":"0x5FbDB2315678afecb367f032d93F642f64180aa3","available":"2.50","reserved":"0.00","currency":"USDC"}`
 )
 
-func agentsPageWith(t *testing.T, list ...string) (*rig, string) {
+// pageWith logs in, serves the given agent rows as the owner's list and returns the page at path.
+func pageWith(t *testing.T, path string, list ...string) (*rig, string) {
 	t.Helper()
 	g := newRig(t)
 	g.api.agents = "[" + strings.Join(list, ",") + "]"
-	rec := g.do(http.MethodGet, "/agents", nil, g.login(t))
+	rec := g.do(http.MethodGet, path, nil, g.login(t))
 	if rec.Code != http.StatusOK {
-		t.Fatalf("agents page: %d %s", rec.Code, rec.Body)
+		t.Fatalf("%s page: %d %s", path, rec.Code, rec.Body)
 	}
 	return g, rec.Body.String()
 }
+
+func agentsPageWith(t *testing.T, list ...string) (*rig, string) { return pageWith(t, "/agents", list...) }
 
 // The band adds up what answered. An agent with no balances, and one whose card did not answer, are counted as not
 // answering and add nothing for what they could not read; an agent with no card adds nothing and did answer.
@@ -104,7 +107,7 @@ func TestAgentsPage_RowsAndOverviewShowToday(t *testing.T) {
 	)
 	for _, want := range []string{
 		`<span class="hint tabular">$3.50 spent today</span>`, `<span class="hint tabular">$1.00 spent today</span>`, // per row, beside the daily limit
-		`<span class="t-figure-lg">$3.00</span>`, `<span class="t-figure-lg">1.50 USDC</span>`, // the day's totals by rail
+		`<span class="t-figure-lg">$4.50</span>`, "Card $3.00", "USDC $1.50", // the day's spend, then its split by rail
 		"3 payments declined by your rules today",
 	} {
 		if !strings.Contains(body, want) {

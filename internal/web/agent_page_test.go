@@ -1045,3 +1045,33 @@ func TestAgentPage_TaskRowInfoControlsAreOnePerTable(t *testing.T) {
 		t.Errorf("%d spent-info popovers, want 1: a repeated id would open the wrong one", n)
 	}
 }
+
+func TestAgentPage_TodayBandHasAnInfoControl(t *testing.T) {
+	g := newAgentRig(t)
+	body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
+	for _, one := range []string{`popovertarget="today-info"`, `id="today-info"`} {
+		if n := strings.Count(body, one); n != 1 {
+			t.Errorf("%d of %s, want exactly 1: a repeated id opens the wrong note", n, one)
+		}
+	}
+	for _, want := range []string{`id="today-info" popover`, `aria-describedby="today-info"`, `aria-label="About Left to spend today"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the Today band lacks %s", want)
+		}
+	}
+	start := strings.Index(body, `id="today-info"`)
+	if start < 0 {
+		t.Fatal("no Today note")
+	}
+	note := body[start : start+strings.Index(body[start:], "</div>")]
+	for _, want := range []string{"daily limit", "midnight UTC", "card", "USDC wallet"} {
+		if !strings.Contains(note, want) {
+			t.Errorf("the Today note does not name %q: %s", want, note)
+		}
+	}
+	for _, bad := range []string{"Card $", "USDC $", "spent of a"} {
+		if strings.Contains(note, bad) {
+			t.Errorf("the Today note repeats %q, which a text search of the band would then find twice", bad)
+		}
+	}
+}

@@ -64,6 +64,7 @@ func New(d Deps) http.Handler {
 	page("POST /login", capForm(s.login))
 	page("POST /logout", capForm(s.logout))
 	page("GET /agents", s.agents)
+	page("GET /wallets", s.wallets)
 	page("POST /agents", capForm(s.createAgent))
 	page("GET /agents/{id}", s.agentDetail)
 	page("GET /agents/{id}/activity/stream", s.activityStream)
@@ -317,6 +318,26 @@ func (s *server) showAgents(w http.ResponseWriter, r *http.Request, token string
 	}
 	p.Agents, p.Idem = agents, newKey()
 	render(w, r, agentsView(p))
+}
+
+// wallets is the read-only Wallets page over the same batched read as the agents list.
+func (s *server) wallets(w http.ResponseWriter, r *http.Request) {
+	token, ok := s.session(w, r)
+	if !ok {
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+	agents, err := s.list(r, token)
+	if errors.Is(err, errSession) {
+		s.clearSession(w, r)
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+	p := walletsPage{Agents: agents}
+	if err != nil {
+		p.Error = serverTrouble
+	}
+	render(w, r, walletsView(p))
 }
 
 func (s *server) createAgent(w http.ResponseWriter, r *http.Request) {

@@ -95,8 +95,7 @@ templ agentView(p agentPage) {
 			if p.Rotated != nil {
 				<section class="panel once" hx-history="false" aria-live="polite">
 					<div class="panel-head">
-						<h2><span class="chip">@iconKey()
-</span>New agent key</h2>
+						<h2>New agent key</h2>
 						<span class="status-warning">Shown once</span>
 					</div>
 					<div class="panel-body">
@@ -123,8 +122,7 @@ templ agentView(p agentPage) {
 				@fundingPanel(p)
 				<section class="panel">
 					<div class="panel-head">
-						<h2><span class="chip">@iconSliders()
-</span>Rules</h2>
+						<h2>Rules</h2>
 						if p.Agent.Status != api.AgentStatusClosed {
 							<a class="meta-link" href="#edit-rules">Edit rules</a>
 						}
@@ -146,7 +144,7 @@ templ agentView(p agentPage) {
 			</div>
 			if p.Agent.Status != api.AgentStatusClosed {
 				<section class="panel" id="edit-rules">
-					@panelHead("Edit rules", "Saving replaces the allowed sellers list", iconSliders())
+					@panelHead("Edit rules", "Saving replaces the allowed sellers list")
 					<form class="panel-body" method="post" action={ templ.URL(agentURL(p.Agent, "/rules")) }>
 						<input type="hidden" name="idem" value={ newKey() }/>
 						<div class="form-row">
@@ -172,8 +170,7 @@ templ agentView(p agentPage) {
 			@taskPanel(p)
 			<section class="panel">
 				<div class="panel-head">
-					<h2><span class="chip">@iconPulse()
-</span>Activity</h2>
+					<h2>Activity</h2>
 					<span class="meta" id="activity-status" role="status">Waiting for the live log…</span>
 				</div>
 				<p class="panel-note hint">Every tool call the agent makes, newest first, with secrets removed. New calls appear as they happen.</p>
@@ -199,7 +196,7 @@ templ agentView(p agentPage) {
 // paste shows only while a task is queued for an outside client to claim.
 templ mcpClientPanel(p agentPage) {
 	<section class="panel" id="mcp-client">
-		@panelHead("Run this agent", "From your own Claude", iconLink())
+		@panelHead("Run this agent", "From your own Claude")
 		<div class="panel-body">
 			<div class="stack">
 				<span class="label">Add this gateway to Claude Code</span>
@@ -240,48 +237,56 @@ templ mcpClientPanel(p agentPage) {
 	</section>
 }
 
-// todayPanel is the one headline of the day, what is left, with the one line it comes from.
+// todayPanel is the Today strip: the one headline of the day, what is left, then what was spent and declined. When the
+// counter cannot be read it is a plain panel that says so, with no figures.
 templ todayPanel(p agentPage) {
-	<section class="panel">
-		@panelHead("Today", "Resets at midnight UTC · Per purchase up to "+usd(p.Agent.Rules.PerPurchase), iconBars())
-		<div class="panel-body today">
-			if t, ok := todayOf(p); ok {
-				<div class="stack tight">
-					<span class="label">Left to spend today</span>
-					<span class="t-figure-xl">{ usd(t.Left) }</span>
-					<span class="hint tabular">{ usd(t.Spent) } spent of a { usd(p.Agent.Rules.Daily) } daily limit</span>
-					if p.Agent.Status == api.AgentStatusFrozen {
-						<span class="status-warning">Frozen, so nothing can be spent until you unfreeze it</span>
-					} else if p.Agent.Status == api.AgentStatusClosed {
-						<span class="label">Closed, so nothing more can be spent</span>
-					}
-				</div>
-				<div class="stack tight bar-group">
-					<svg class="bar" viewBox="0 0 100 6" preserveAspectRatio="none" role="img" aria-label={ t.Percent + " percent of the daily limit spent" }>
-						<rect class="bar-track" width="100" height="6" rx="3"></rect>
-						<rect class="bar-card" width={ t.CardPct } height="6"></rect>
-						<rect class="bar-wallet" x={ t.CardPct } width={ t.WalletPct } height="6"></rect>
-					</svg>
-					<ul class="legend tabular">
-						<li><span class="swatch swatch-card"></span>Card { usd(t.Card) }</li>
-						<li><span class="swatch swatch-wallet"></span>USDC { usd(t.Wallet) }</li>
-					</ul>
-					<span class="hint">{ declinedToday(t.Declined) }</span>
-				</div>
-			} else {
-				<p class="empty">Today's spending could not be read right now. Reload to try again.</p>
-			}
-		</div>
-	</section>
+	if t, ok := todayOf(p); ok {
+		<section class="panel kpis" aria-label="Today">
+			<div class="kpi">
+				<span class="label">
+					Left to spend today
+					@infoButton("today-info", "Left to spend today")
+				</span>
+				<span class="t-figure-xl">{ usd(t.Left) }</span>
+				if p.Agent.Status == api.AgentStatusFrozen {
+					<span class="status-warning">Frozen, so nothing can be spent until you unfreeze it</span>
+				} else if p.Agent.Status == api.AgentStatusClosed {
+					<span class="label">Closed, so nothing more can be spent</span>
+				}
+				<span class="hint tabular">Resets at midnight UTC · Per purchase up to { usd(p.Agent.Rules.PerPurchase) }</span>
+				@infoNote("today-info", "What this agent can still spend today: its daily limit minus what its card and USDC wallet payments have used since midnight UTC. The gateway checks it before every payment, a single purchase is still capped at the per-purchase limit, and a declined payment uses none of it.")
+			</div>
+			<div class="kpi">
+				<span class="label">Spent today</span>
+				<span class="tabular">{ usd(t.Spent) } spent of a { usd(p.Agent.Rules.Daily) } daily limit</span>
+				<svg class="bar" viewBox="0 0 100 6" preserveAspectRatio="none" role="img" aria-label={ t.Percent + " percent of the daily limit spent" }>
+					<rect class="bar-track" width="100" height="6" rx="3"></rect>
+					<rect class="bar-card" width={ t.CardPct } height="6"></rect>
+					<rect class="bar-wallet" x={ t.CardPct } width={ t.WalletPct } height="6"></rect>
+				</svg>
+				<ul class="legend tabular">
+					<li><span class="swatch swatch-card"></span>Card { usd(t.Card) }</li>
+					<li><span class="swatch swatch-wallet"></span>USDC { usd(t.Wallet) }</li>
+				</ul>
+			</div>
+			<div class="kpi">
+				<span class="label">Declined</span>
+				<span>{ declinedToday(t.Declined) }</span>
+			</div>
+		</section>
+	} else {
+		<section class="panel">
+			<p class="panel-body empty">Today's spending could not be read right now. Reload to try again.</p>
+		</section>
+	}
 }
 
 templ fundingPanel(p agentPage) {
 	<section class="panel">
-		@panelHead("Funding", fundingMeta(p.Balances), iconWallet())
+		@panelHead("Funding", fundingMeta(p.Balances))
 		<div class="panel-body">
 			<div class="well-box">
-				<div class="well-head"><span class="with-icon">@iconCoin()
-USDC wallet</span><span>Testnet</span></div>
+				<div class="well-head"><span>USDC wallet</span><span>Testnet</span></div>
 				if p.Balances == nil {
 					<p class="empty">Balances could not be read right now. Reload to try again.</p>
 				} else {
@@ -297,9 +302,10 @@ USDC wallet</span><span>Testnet</span></div>
 				<p class="hint">Pays sellers directly. The wallet never needs gas.</p>
 			</div>
 			<div class="well-box">
-				<div class="well-head"><span class="with-icon">@iconCard()
-Drizzle card</span>@digits(pageDigits(p.Balances))
-</div>
+				<div class="well-head">
+					<span>Drizzle card</span>
+					@digits(pageDigits(p.Balances))
+				</div>
 				if p.Balances != nil {
 					if c := p.Balances.Card; c.Connected && c.Available != nil && c.Held != nil {
 						<span class="t-figure-lg">{ usd(*c.Available) }</span>
@@ -346,13 +352,13 @@ templ cardMoveForm(a api.Agent, route, label, button string, retry *cardRetry) {
 			{ label }
 			<input type="text" name="amount" inputmode="decimal" placeholder="5.00" value={ amount } required/>
 		</label>
-		<button class="btn tall" type="submit">{ button }</button>
+		<button class="btn" type="submit">{ button }</button>
 	</form>
 }
 
 templ taskPanel(p agentPage) {
 	<section class="panel">
-		@panelHead("Task", "One open task at a time", iconTask())
+		@panelHead("Task", "One open task at a time")
 		if p.TasksUnread {
 			<p class="panel-body empty">The tasks could not be read right now.</p>
 		} else if len(p.Tasks) == 0 {
@@ -394,7 +400,7 @@ templ taskPanel(p agentPage) {
 									if t.Status == api.TaskStatusQueued || t.Status == api.TaskStatusRunning {
 										<form method="post" action={ templ.URL(agentURL(p.Agent, "/tasks/"+t.Id.String()+"/stop")) }>
 											<input type="hidden" name="idem" value={ newKey() }/>
-											<button class="btn small" type="submit">Stop</button>
+											<button class="btn" type="submit">Stop</button>
 										</form>
 									}
 								</td>
@@ -430,7 +436,7 @@ templ taskPanel(p agentPage) {
 
 templ purchasesPanel(list []api.Purchase, cardDigits string) {
 	<section class="panel">
-		@panelHead("Purchases", "Most recent first", iconList())
+		@panelHead("Purchases", "Most recent first")
 		if len(list) == 0 {
 			<p class="panel-body empty">No purchases yet.</p>
 		} else {
@@ -475,18 +481,6 @@ templ purchasesPanel(list []api.Purchase, cardDigits string) {
 			</div>
 		}
 	</section>
-}
-
-templ iconBars() {
-	<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13V8M8 13V3M13 13V6"></path></svg>
-}
-
-templ iconTask() {
-	<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="2.5" width="10" height="11" rx="2"></rect><path d="M5.5 8l1.7 1.7L10.5 6.3"></path></svg>
-}
-
-templ iconPulse() {
-	<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 8h3l1.5-4 3 8L11 8h3"></path></svg>
 }
 
 // minusSign is U+2212: money out is written with a true minus, never a hyphen.

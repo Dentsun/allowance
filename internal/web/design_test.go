@@ -2,8 +2,11 @@ package web
 
 import (
 	"context"
+	"math"
 	"net/http"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -14,8 +17,9 @@ import (
 	"github.com/Dentsun/allowance/internal/api"
 )
 
-// These tests hold the pages to the design handoff (ADR 0052): the theme, the bundled tokens and fonts, nothing from
-// another origin, section header bands, plain-text status, and money out in red with a true minus sign.
+// These tests hold the pages to the design handoff (ADR 0052, amended by ADR 0076): the theme, the bundled tokens and
+// fonts, nothing from another origin, flat panels with a titled head, plain-text status, and money out in red with a
+// true minus sign.
 
 const minus = "−"
 
@@ -42,6 +46,9 @@ func checkFrame(t *testing.T, page, body string) {
 			t.Errorf("%s draws a status as %s: status is plain text", page, bad)
 		}
 	}
+	if strings.Contains(body, `class="chip`) {
+		t.Errorf("%s puts an icon chip beside a panel title (ADR 0076)", page)
+	}
 }
 
 func TestDesign_EveryPageHasTheThemeTokensAndNoOtherOrigin(t *testing.T) {
@@ -50,7 +57,7 @@ func TestDesign_EveryPageHasTheThemeTokensAndNoOtherOrigin(t *testing.T) {
 	for _, tc := range []struct {
 		path   string
 		cookie *http.Cookie
-	}{{"/login", nil}, {"/signup", nil}, {"/agents", c}, {"/connections", c}, {"/profile", c}} {
+	}{{"/login", nil}, {"/signup", nil}, {"/agents", c}, {"/wallets", c}, {"/connections", c}, {"/profile", c}} {
 		rec := g.do(http.MethodGet, tc.path, nil, tc.cookie)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s = %d", tc.path, rec.Code)
@@ -104,6 +111,154 @@ func TestDesign_InputBasisAppliesOnlyInAFormRow(t *testing.T) {
 	}
 }
 
+var cssRule = regexp.MustCompile(`(?m)^([^{\n]+)\{([^}]*)\}`)
+
+// allowanceTokens is the hex colour tokens of the Allowance block of tokens.css, and the block itself.
+func allowanceTokens(t *testing.T, tokens string) (map[string]string, string) {
+	t.Helper()
+	const open = `:root[data-theme="allowance"] {`
+	start := strings.Index(tokens, open)
+	if start < 0 {
+		t.Fatal("tokens.css has no Allowance block")
+	}
+	block := tokens[start+len(open):]
+	block = block[:strings.Index(block, "}")]
+	hex := map[string]string{}
+	for _, m := range regexp.MustCompile(`--([a-z0-9-]+):\s*(#[0-9a-fA-F]{6});`).FindAllStringSubmatch(block, -1) {
+		hex[m[1]] = m[2]
+	}
+	return hex, block
+}
+
+// luminance is the WCAG 2 relative luminance of a #rrggbb colour.
+func luminance(t *testing.T, hex string) float64 {
+	t.Helper()
+	v, err := strconv.ParseUint(strings.TrimPrefix(hex, "#"), 16, 32)
+	if err != nil || len(hex) != 7 {
+		t.Fatalf("%q is not a #rrggbb colour", hex)
+	}
+	linear := func(c uint64) float64 {
+		s := float64(c) / 255
+		if s <= 0.03928 {
+			return s / 12.92
+		}
+		return math.Pow((s+0.055)/1.055, 2.4)
+	}
+	return 0.2126*linear(v>>16&0xff) + 0.7152*linear(v>>8&0xff) + 0.0722*linear(v&0xff)
+}
+
+func contrast(t *testing.T, fg, bg string) float64 {
+	t.Helper()
+	a, b := luminance(t, fg), luminance(t, bg)
+	return (max(a, b) + 0.05) / (min(a, b) + 0.05)
+}
+
+func TestDesign_AllowanceTokensMeetContrast(t *testing.T) {
+	tok, _ := allowanceTokens(t, newRig(t).do(http.MethodGet, "/static/tokens.css", nil, nil).Body.String())
+	for _, c := range []struct {
+		fg, bg string
+		want   float64
+	}{
+		{"ink-muted", "bg", 9.0}, {"ink-muted", "surface", 8.5}, {"ink-muted", "surface-raised", 8.0},
+		{"ink", "bg", 15}, {"accent-ink", "accent", 15},
+		{"highlight", "surface", 4.5}, {"negative", "surface", 4.5}, {"warning", "surface", 4.5}, {"positive", "surface", 4.5},
+	} {
+		if tok[c.fg] == "" || tok[c.bg] == "" {
+			t.Errorf("the Allowance block lacks --%s or --%s as a hex colour", c.fg, c.bg)
+			continue
+		}
+		if got := contrast(t, tok[c.fg], tok[c.bg]); got < c.want {
+			t.Errorf("--%s on --%s is %.2f:1, want at least %.1f:1", c.fg, c.bg, got, c.want)
+		}
+	}
+}
+
+func TestDesign_PanelsAreFlat(t *testing.T) {
+	g := newRig(t)
+	tok, block := allowanceTokens(t, g.do(http.MethodGet, "/static/tokens.css", nil, nil).Body.String())
+	if tok["surface"] != "#0e1015" || tok["line"] != "#1d212b" {
+		t.Errorf("surface %s and line %s, want one flat panel style: #0e1015 with a #1d212b edge", tok["surface"], tok["line"])
+	}
+	for _, line := range strings.Split(block, "\n") {
+		if strings.Contains(line, "rgba(") && !strings.HasPrefix(strings.TrimSpace(line), "--shadow-") {
+			t.Errorf("a translucent token is back in the Allowance block: %s", strings.TrimSpace(line))
+		}
+	}
+	css := g.do(http.MethodGet, "/static/style.css", nil, nil).Body.String()
+	for _, bad := range []string{"var(--veil", "var(--well", "var(--glass", "var(--accent-soft", "rgba(", "color-mix("} {
+		if strings.Contains(css, bad) {
+			t.Errorf("style.css still uses %s: every layer is solid", bad)
+		}
+	}
+	found := false
+	for _, rule := range cssRule.FindAllStringSubmatch(css, -1) {
+		if strings.TrimSpace(rule[1]) == ".panel" {
+			found = true
+			if !strings.Contains(rule[2], "background: var(--surface)") || !strings.Contains(rule[2], "border: 1px solid var(--line)") {
+				t.Errorf(".panel is not a solid surface with a 1px line edge: %s", rule[0])
+			}
+		}
+	}
+	if !found {
+		t.Error("style.css has no .panel rule")
+	}
+}
+
+func TestDesign_OneControlHeight(t *testing.T) {
+	g := newRig(t)
+	css := g.do(http.MethodGet, "/static/style.css", nil, nil).Body.String()
+	height := regexp.MustCompile(`(?:^|[;{\s])height:\s*([^;]+)`)
+	radius := regexp.MustCompile(`border-radius:\s*([^;]+)`)
+	for _, rule := range cssRule.FindAllStringSubmatch(css, -1) {
+		sel, decl := rule[1], rule[2]
+		if !strings.Contains(sel, ".btn") && !strings.Contains(sel, ".input input") && !strings.Contains(sel, ".input select") {
+			continue
+		}
+		if m := height.FindStringSubmatch(decl); m != nil && strings.TrimSpace(m[1]) != "var(--control-height)" {
+			t.Errorf("%s sets its own height %q, want var(--control-height)", strings.TrimSpace(sel), m[1])
+		}
+		if m := radius.FindStringSubmatch(decl); m != nil && strings.TrimSpace(m[1]) != "var(--radius-sm)" {
+			t.Errorf("%s sets its own radius %q, want var(--radius-sm)", strings.TrimSpace(sel), m[1])
+		}
+	}
+	for _, bad := range []string{".btn.small", ".btn.tall"} {
+		if strings.Contains(css, bad) {
+			t.Errorf("style.css still has a %s size", bad)
+		}
+	}
+	c := g.login(t)
+	pages := map[string]string{}
+	for _, path := range []string{"/agents", "/wallets", "/connections", "/profile"} {
+		pages[path] = g.do(http.MethodGet, path, nil, c).Body.String()
+	}
+	a := newAgentRig(t)
+	pages["/agents/{id}"] = a.do(http.MethodGet, "/agents/"+agentID, nil, a.cookie).Body.String()
+	pages["connections with a link"] = renderString(t, connectionsView(connectionsPage{Idem: "k", Connections: []api.IssuerConnection{{Issuer: "drizzle", AccountId: "acct", ClientId: "drz_cl"}}}))
+	for page, body := range pages {
+		if strings.Contains(body, "btn small") || strings.Contains(body, "btn tall") {
+			t.Errorf("%s draws a button in its own size", page)
+		}
+	}
+}
+
+func TestDesign_FontsAreSelfHosted(t *testing.T) {
+	g := newRig(t)
+	tokens := g.do(http.MethodGet, "/static/tokens.css", nil, nil).Body.String()
+	css := g.do(http.MethodGet, "/static/style.css", nil, nil).Body.String()
+	for name, sheet := range map[string]string{"tokens.css": tokens, "style.css": css} {
+		for _, bad := range []string{"@import", "googleapis", "gstatic", "url(http", "url(//"} {
+			if strings.Contains(sheet, bad) {
+				t.Errorf("%s loads from elsewhere: %s", name, bad)
+			}
+		}
+	}
+	for _, rest := range strings.Split(tokens, "url(")[1:] {
+		if !strings.HasPrefix(rest, `"fonts/`) {
+			t.Errorf("tokens.css loads url(%s, want only the bundled fonts/", rest[:min(len(rest), 40)])
+		}
+	}
+}
+
 func renderString(t *testing.T, c templ.Component) string {
 	t.Helper()
 	var b strings.Builder
@@ -126,7 +281,7 @@ func TestDesign_AgentsList(t *testing.T) {
 	for _, want := range []string{
 		`<a class="btn primary" href="#create">Create agent</a>`,
 		`<button class="btn" type="submit">Create agent</button>`, // one filled primary per screen
-		`class="panel-head"><h2><span class="chip"><svg`,
+		`<div class="panel-head"><h2>Agents</h2>`,
 		`<span class="status-warning">Frozen</span>`, // the exception is named, in words
 		`<span class="label">Closed</span>`,          // a settled state is quiet grey
 		`<tr class="quiet">`,                         // and drawn quieter
@@ -165,7 +320,7 @@ func TestDesign_Connections(t *testing.T) {
 	checkFrame(t, "connections", body)
 	for _, want := range []string{
 		"Checked Dec 6, 15:04 UTC", `<dd class="status-warning">Broken</dd>`, "USDC wallets", "No connection needed",
-		"sub-accounts scope", `type="password" name="client_secret"`, `class="chip"><svg`,
+		"sub-accounts scope", `type="password" name="client_secret"`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the connections page lacks %s", want)
@@ -184,7 +339,7 @@ const (
 func TestDesign_Profile(t *testing.T) {
 	body := renderString(t, profileView(profilePage{Idem: "k", Profile: api.Profile{City: "Springfield", Missing: []string{"name", "email"}}}))
 	checkFrame(t, "profile", body)
-	for _, want := range []string{`class="chip"><svg`, `<button class="btn primary" type="submit">Save profile</button>`, `aria-current="page">`} {
+	for _, want := range []string{`<h2>Checkout profile</h2>`, `<button class="btn primary" type="submit">Save profile</button>`, `aria-current="page">`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the profile page lacks %s", want)
 		}
@@ -210,15 +365,15 @@ func TestDesign_AgentPage(t *testing.T) {
 		`<span class="name tabular">45.00 USDC</span>`, `<span class="label negative">Declined</span>`, `<span class="label">Approved</span>`,
 		`title="0x8c1e00000000000000000000000000000000000000000000000000000000b7f2">0x8c1e…b7f2</span>`,
 		"over the per-purchase cap of 40.00 USDC", "amount 45.00, cap 40.00",
-		// Every section sits in a header band with an icon chip.
-		`<h2><span class="chip"><svg`, "Freeze", "Rotate key", "Close agent",
+		// Every section has a titled head with a hairline, and no chip.
+		`<h2>Funding</h2>`, `class="panel kpis"`, "Freeze", "Rotate key", "Close agent",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the agent page lacks %s", want)
 		}
 	}
 	if n := strings.Count(body, `class="panel-head"`); n < 6 {
-		t.Errorf("%d header bands, want Today, Funding, Rules, Edit rules, Task, Activity and Purchases", n)
+		t.Errorf("%d section heads, want Run this agent, Funding, Rules, Edit rules, Task, Activity and Purchases (Today is a strip)", n)
 	}
 	if strings.Contains(body, minus+"45.00") || strings.Contains(body, ">Active<") {
 		t.Error("a declined purchase moved no money, and the active state carries no label")
@@ -262,6 +417,29 @@ func TestDesign_BeforeSetAside(t *testing.T) {
 	} {
 		if got, ok := before(c.available, c.setAside); got != c.want || ok != c.ok {
 			t.Errorf("before(%q, %q) = %q, %v; want %q, %v", c.available, c.setAside, got, ok, c.want, c.ok)
+		}
+	}
+}
+
+func TestShare_WholePercentagesNeverOver100(t *testing.T) {
+	for _, c := range []struct {
+		card, wallet         int64
+		wantCard, wantWallet []string // either is fine where rounding could go both ways
+	}{
+		{3_000_000, 1_500_000, []string{"66", "67"}, []string{"33", "34"}},
+		{5, 0, []string{"100"}, []string{"0"}},
+		{0, 0, []string{"0"}, []string{"0"}},
+		{0, 1_000_000, []string{"0"}, []string{"100"}},
+	} {
+		cardPct, walletPct := splitOf(c.card, c.wallet)
+		cp, errC := strconv.Atoi(cardPct)
+		wp, errW := strconv.Atoi(walletPct)
+		if errC != nil || errW != nil || cp+wp > 100 || cp < 0 || wp < 0 {
+			t.Errorf("splitOf(%d, %d) = %q, %q: want whole numbers adding up to 100 or less", c.card, c.wallet, cardPct, walletPct)
+			continue
+		}
+		if !slices.Contains(c.wantCard, cardPct) || !slices.Contains(c.wantWallet, walletPct) {
+			t.Errorf("splitOf(%d, %d) = %q, %q; want %v, %v", c.card, c.wallet, cardPct, walletPct, c.wantCard, c.wantWallet)
 		}
 	}
 }
