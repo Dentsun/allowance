@@ -4,6 +4,7 @@
 package web
 
 import (
+	"context"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"unicode"
 
 	"github.com/a-h/templ"
@@ -31,20 +33,24 @@ type Deps struct {
 	Tokens *owners.Tokens
 	// Hosted marks the public demo (ADR 0053): Secure cookies, the demo sentences and the MCP client snippet.
 	Hosted bool
-	// PublicURL is the gateway's public address, without a trailing slash; the snippet's MCP URL is built on it.
-	PublicURL string
+	// BaseURL is where an MCP client reaches the gateway, without a trailing slash (config.Config.BaseURL): the run
+	// panel's MCP URL is built on it.
+	BaseURL string
+	// ShopURL is the shop the run panel names for the owner's own MCP client; empty shows no shop line (ADR 0075).
+	ShopURL string
 }
 
 type server struct {
-	api       http.Handler
-	tokens    *owners.Tokens
-	hosted    bool
-	publicURL string
+	api     http.Handler
+	tokens  *owners.Tokens
+	hosted  bool
+	baseURL string
+	shopURL string
 }
 
 // New returns the page routes in front of d.API: what the pages do not serve goes to it unchanged.
 func New(d Deps) http.Handler {
-	s := &server{api: d.API, tokens: d.Tokens, hosted: d.Hosted, publicURL: d.PublicURL}
+	s := &server{api: d.API, tokens: d.Tokens, hosted: d.Hosted, baseURL: d.BaseURL, shopURL: d.ShopURL}
 	mux := http.NewServeMux()
 	mux.Handle("/", d.API)
 	// Every page route goes through the browser cross-origin check; it exempts GET and answers 403 to a POST
@@ -58,6 +64,7 @@ func New(d Deps) http.Handler {
 	page("POST /login", capForm(s.login))
 	page("POST /logout", capForm(s.logout))
 	page("GET /agents", s.agents)
+	page("GET /wallets", s.wallets)
 	page("POST /agents", capForm(s.createAgent))
 	page("GET /agents/{id}", s.agentDetail)
 	page("GET /agents/{id}/activity/stream", s.activityStream)
@@ -69,9 +76,12 @@ func New(d Deps) http.Handler {
 	page("POST /agents/{id}/tasks/{task}/stop", capForm(s.stopTask))
 	page("POST /agents/{id}/card/allocate", capForm(s.allocateCard))
 	page("POST /agents/{id}/card/return", capForm(s.returnCard))
+	page("POST /agents/{id}/card/connect", capForm(s.connectCard))
 	page("GET /connections", s.connections)
 	page("POST /connections", capForm(s.link))
 	page("POST /connections/delete", capForm(s.unlink))
+	page("GET /profile", s.profile)
+	page("POST /profile", capForm(s.saveProfile))
 	assets, _ := fs.Sub(static, "static")
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(assets)))
 	return mux
@@ -80,6 +90,7 @@ func New(d Deps) http.Handler {
 // secure sets the headers every page gets. The key of a new agent is on one of them, so nothing is cached.
 func secure(next http.Handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		r = r.WithContext(context.WithValue(r.Context(), viewerKey{}, &viewer{}))
 		h := w.Header()
 		h.Set("Cache-Control", "no-store")
 		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
@@ -168,7 +179,34 @@ func (s *server) session(w http.ResponseWriter, r *http.Request) (string, bool) 
 		return "", false
 	}
 	s.setSession(w, r, fresh)
+	if v, ok := r.Context().Value(viewerKey{}).(*viewer); ok {
+		v.email = func() string { return s.ownerEmail(r, fresh) }
+	}
 	return fresh, true
+}
+
+// viewer is the signed-in owner of one page request (ADR 0072). session fills it in and the layout reads the email
+// through it when the rail renders, so no page type carries the email and a page that shows no rail never reads it.
+type viewer struct{ email func() string }
+
+type viewerKey struct{}
+
+// viewerEmail is the signed-in owner's email for the rail, or "" when there is no session or the read failed.
+func viewerEmail(ctx context.Context) string {
+	if v, ok := ctx.Value(viewerKey{}).(*viewer); ok && v.email != nil {
+		return v.email()
+	}
+	return ""
+}
+
+// ownerEmail reads the owner's email, or returns "" on any failure: the rail goes without it and the page still renders.
+func (s *server) ownerEmail(r *http.Request, token string) string {
+	status, body := s.call(r, http.MethodGet, "/v1/owners/me", token, "", nil)
+	var me api.Owner
+	if status != http.StatusOK || json.Unmarshal(body, &me) != nil {
+		return ""
+	}
+	return me.Email
 }
 
 func (s *server) signupForm(w http.ResponseWriter, r *http.Request) {
@@ -282,6 +320,26 @@ func (s *server) showAgents(w http.ResponseWriter, r *http.Request, token string
 	render(w, r, agentsView(p))
 }
 
+// wallets is the read-only Wallets page over the same batched read as the agents list.
+func (s *server) wallets(w http.ResponseWriter, r *http.Request) {
+	token, ok := s.session(w, r)
+	if !ok {
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+	agents, err := s.list(r, token)
+	if errors.Is(err, errSession) {
+		s.clearSession(w, r)
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+	p := walletsPage{Agents: agents}
+	if err != nil {
+		p.Error = serverTrouble
+	}
+	render(w, r, walletsView(p))
+}
+
 func (s *server) createAgent(w http.ResponseWriter, r *http.Request) {
 	token, ok := s.session(w, r)
 	if !ok {
@@ -339,8 +397,13 @@ func (s *server) connections(w http.ResponseWriter, r *http.Request) {
 // showConnections renders the page with p's message and typed client ID over a fresh read of the list. The secret
 // is not part of p, so no path puts it back in a page.
 func (s *server) showConnections(w http.ResponseWriter, r *http.Request, token string, p connectionsPage) {
+	var agents []api.Agent
+	var agentsErr error
+	var wg sync.WaitGroup
+	wg.Go(func() { agents, agentsErr = s.list(r, token) }) // the balances can take a few seconds; the connection read should not wait behind them
 	list, err := s.readConnections(r, token)
-	if errors.Is(err, errSession) {
+	wg.Wait()
+	if errors.Is(err, errSession) || errors.Is(agentsErr, errSession) {
 		s.clearSession(w, r)
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
@@ -349,6 +412,7 @@ func (s *server) showConnections(w http.ResponseWriter, r *http.Request, token s
 		p.Error = serverTrouble
 	}
 	p.Connections, p.Idem, p.Hosted = list, newKey(), s.hosted
+	p.Agents, p.AgentsUnread = agents, agentsErr != nil
 	render(w, r, connectionsView(p))
 }
 

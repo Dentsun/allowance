@@ -259,12 +259,51 @@ func TestP4_GetBudget_WalletBalanceReservationsAndRulesShowNoKey(t *testing.T) {
 		"card":   map[string]any{"connected": false},
 		"rules": map[string]any{"per_purchase": "5.00", "daily": "20.00", "spent_today": "1.50", "any_seller": false, "allowed_sellers": []any{"a.example", "b.example"},
 			"blocked_categories": []any{"gambling"}, "expires_at": "2030-01-02T03:04:05Z", "frozen": false},
+		"profile": map[string]any{"on_file": false},
 	}
 	if got := structured(t, res.StructuredContent); !jsonEqual(got, want) {
 		t.Errorf("get_budget = %v\nwant %v", got, want)
 	}
 	if strings.Contains(text(res), key) {
 		t.Error("the agent key is in a tool result")
+	}
+}
+
+func (r *rig) setProfile(p db.UpsertOwnerProfileParams) {
+	r.t.Helper()
+	p.OwnerID = r.owner
+	if _, err := r.q.UpsertOwnerProfile(context.Background(), p); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// ADR 0074: the model learns only whether a profile is on file and the city and region goods ship to.
+func TestGetBudget_ProfileShowsOnlyCityAndRegion(t *testing.T) {
+	r := newRig(t)
+	_, key := r.agent(agentOpts{})
+	r.setProfile(db.UpsertOwnerProfileParams{
+		Name: "Ada Lovelace", Email: "ada@example.com", Phone: "+15551234567", LineOne: "1 Test Street", LineTwo: "Apt 2",
+		City: "Springfield", Region: "OR", PostalCode: "97477", Country: "US",
+	})
+	res := call(t, connect(t, r.srv.URL, key), "get_budget", nil)
+	got := structured(t, res.StructuredContent)
+	if want := map[string]any{"on_file": true, "ships_to": "Springfield, OR"}; !jsonEqual(got["profile"], want) {
+		t.Errorf("profile = %v, want %v", got["profile"], want)
+	}
+	for _, personal := range []string{"Ada Lovelace", "ada@example.com", "+15551234567", "1 Test Street", "Apt 2", "97477"} {
+		if strings.Contains(text(res), personal) {
+			t.Errorf("%q is in the tool result", personal)
+		}
+	}
+}
+
+func TestGetBudget_IncompleteProfileIsNotOnFile(t *testing.T) {
+	r := newRig(t)
+	_, key := r.agent(agentOpts{})
+	r.setProfile(db.UpsertOwnerProfileParams{Name: "Ada", City: "Springfield", Region: "OR"})
+	got := structured(t, call(t, connect(t, r.srv.URL, key), "get_budget", nil).StructuredContent)
+	if want := map[string]any{"on_file": false}; !jsonEqual(got["profile"], want) {
+		t.Errorf("profile = %v, want %v", got["profile"], want)
 	}
 }
 

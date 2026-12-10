@@ -76,7 +76,14 @@ func newRig(t *testing.T, maxConns int) *rig {
 		t.Fatal(err)
 	}
 	f := fake.New(clock.System{})
-	l := links.New(pool, pool, clock.System{}, map[string]issuer.Issuer{issuer.Drizzle: f}, issuerSecrets, cardKeys)
+	// Connecting commits its intent on a pool of its own, as the gateway does; on the request pool a burst of
+	// duplicates would hold every connection while the first one waits for another.
+	intents, err := pgxpool.New(context.Background(), pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(intents.Close)
+	l := links.New(pool, intents, clock.System{}, map[string]issuer.Issuer{issuer.Drizzle: f}, issuerSecrets, cardKeys)
 	balances := budget.NewReader(pool, fixedBalance(12_500_000), l)
 	taskSvc := tasks.New(clock.System{}, tasks.Limits{Steps: 30, Duration: 300 * time.Second, CostMicro: 500_000})
 	router := api.NewRouter(api.Deps{
@@ -172,6 +179,54 @@ func TestWeb_TwentyConcurrentSubmitsOfOneFormCreateOneAgent(t *testing.T) {
 	}
 	if n := count("agents"); n != 1 {
 		t.Errorf("%d agents, want 1", n)
+	}
+}
+
+func profileSubmit(idem string) url.Values {
+	return url.Values{
+		"idem": {idem}, "name": {"Ada Lovelace"}, "email": {"ada@example.com"}, "line_one": {"1 Test Street"}, "city": {"Springfield"},
+		"region": {"OR"}, "postal_code": {"97477"}, "country": {"US"},
+	}
+}
+
+func TestWeb_ProfileFormSubmittedTwiceSavesOnce(t *testing.T) {
+	h, count := newSite(t, 4)
+	cookie := signUp(t, h, "profile-twice@example.com")
+	before := count("idempotency")
+	first, second := post(h, "/profile", profileSubmit("profile-form"), cookie), post(h, "/profile", profileSubmit("profile-form"), cookie)
+	for i, rec := range []*httptest.ResponseRecorder{first, second} {
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Profile saved.") || !strings.Contains(rec.Body.String(), `value="Springfield"`) {
+			t.Errorf("submit %d = %d %s", i+1, rec.Code, rec.Body)
+		}
+	}
+	if n := count("idempotency") - before; n != 1 {
+		t.Errorf("%d stored replies, want 1: the second submit should replay the first", n)
+	}
+	if n := count("owner_profiles"); n != 1 {
+		t.Errorf("%d profiles, want 1", n)
+	}
+}
+
+func TestWeb_TwentyConcurrentProfileSubmitsSaveOnce(t *testing.T) {
+	h, count := newSite(t, 2)
+	cookie := signUp(t, h, "profile-burst@example.com")
+	before := count("idempotency")
+	recs := make([]*httptest.ResponseRecorder, 20)
+	var wg sync.WaitGroup
+	for i := range recs {
+		wg.Go(func() { recs[i] = post(h, "/profile", profileSubmit("profile-burst"), cookie) })
+	}
+	wg.Wait()
+	for i, rec := range recs {
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Profile saved.") {
+			t.Errorf("submit %d = %d %s", i+1, rec.Code, rec.Body)
+		}
+	}
+	if n := count("idempotency") - before; n != 1 {
+		t.Errorf("%d stored replies, want 1", n)
+	}
+	if n := count("owner_profiles"); n != 1 {
+		t.Errorf("%d profiles, want 1", n)
 	}
 }
 

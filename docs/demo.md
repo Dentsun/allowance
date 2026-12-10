@@ -4,7 +4,7 @@ The hosted demo is Allowance running on a public address with testnet money only
 
 ## Walk through it
 
-1. **Sign up** on the public URL (see the README's Hosted demo section). The page says it is a demo. Use any email address; it is never mailed.
+1. **Sign up** on the public URL (see the Hosted demo section of [`development.md`](development.md#hosted-demo)). The page says it is a demo. Use any email address; it is never mailed.
 2. **Create an agent** and set its rules: a per-purchase cap, a daily limit and which sellers it may pay. The agent key and wallet address appear once, so copy them.
 3. **Read the faucet grant.** A new agent gets 2.00 testnet USDC from the faucet pool (ADR 0055), sent within about a minute. The agent page shows it as the wallet balance, with nothing reserved. By default the pool gives at most 50 grants a day.
 4. **Give the agent a task.** Queue one on the agent page, or connect your own MCP client with the URL and header the page shows (see [`docs/clients.md`](clients.md)) and call `start_task`.

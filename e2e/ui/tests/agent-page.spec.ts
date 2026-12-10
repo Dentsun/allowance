@@ -11,7 +11,7 @@ const fakeIssuer = process.env.ALLOWANCE_FAKE_ISSUER_URL ?? 'http://127.0.0.1:80
 // and connects the agent with a 5.00 opening allocation. It leaves the page on the agent and returns the card.
 async function linkedAgent(page: Page, context: BrowserContext, request: APIRequestContext, name: string) {
   await page.goto('/signup');
-  await page.getByLabel('Email').fill(`${name.toLowerCase().replace(/\s+/g, '-')}-${Date.now()}@example.com`);
+  await page.getByLabel('Email').fill(`${name.toLowerCase().replace(/\s+/g, '-')}-${Date.now().toString(36)}@example.com`); // base36: a decimal timestamp trips the PAN check
   await page.getByLabel('Password').fill('correct horse battery');
   await page.getByRole('button', { name: 'Create account' }).click();
   await expect(page).toHaveURL(/\/agents$/);
@@ -80,6 +80,30 @@ test("a new agent's Today band shows no spend and no declined count", async ({ p
   await expect(band.getByText('No payments declined by your rules today')).toBeVisible();
 });
 
+test("the Today band's i opens its explanation", async ({ page }) => {
+  await page.goto('/signup');
+  await page.getByLabel('Email').fill(`today-info-${Date.now()}@example.com`);
+  await page.getByLabel('Password').fill('correct horse battery');
+  await page.getByRole('button', { name: 'Create account' }).click();
+  await expect(page).toHaveURL(/\/agents$/);
+
+  await page.getByLabel('Name', { exact: true }).fill('Today info');
+  await page.getByLabel('Cap per purchase (USD)').fill('1.50');
+  await page.getByLabel('Daily limit (USD)').fill('10.00');
+  await page.getByLabel('Allow any seller').check();
+  await page.getByRole('button', { name: 'Create agent' }).click();
+  await page.getByLabel('I saved the agent key').check();
+  await page.getByRole('button', { name: 'Continue to agent' }).click();
+
+  const note = page.locator('#today-info');
+  await expect(note).toBeHidden();
+  await page.getByRole('button', { name: 'About Left to spend today' }).click();
+  await expect(note).toBeVisible();
+  await expect(note).toContainText('midnight UTC');
+  await page.keyboard.press('Escape');
+  await expect(note).toBeHidden();
+});
+
 test('Add moves money onto the card and Return brings it back', needsFakeIssuer, async ({ page, context, request }) => {
   await linkedAgent(page, context, request, 'Card money');
   const well = page.locator('.well-box', { hasText: 'Drizzle card' });
@@ -94,4 +118,41 @@ test('Add moves money onto the card and Return brings it back', needsFakeIssuer,
   await well.getByRole('button', { name: 'Return' }).click();
   await expect(page.getByText('Returned to your Drizzle main balance.')).toBeVisible();
   await expect(well.locator('.t-figure-lg')).toHaveText('$5.00');
+});
+
+test('the task row shows Spent and Model cost, and each i opens its explanation', async ({ page }) => {
+  await page.goto('/signup');
+  await page.getByLabel('Email').fill(`task-info-${Date.now()}@example.com`);
+  await page.getByLabel('Password').fill('correct horse battery');
+  await page.getByRole('button', { name: 'Create account' }).click();
+  await expect(page).toHaveURL(/\/agents$/);
+
+  await page.getByLabel('Name', { exact: true }).fill('Task info');
+  await page.getByLabel('Cap per purchase (USD)').fill('1.50');
+  await page.getByLabel('Daily limit (USD)').fill('10.00');
+  await page.getByLabel('Allow any seller').check();
+  await page.getByRole('button', { name: 'Create agent' }).click();
+  await page.getByLabel('I saved the agent key').check();
+  await page.getByRole('button', { name: 'Continue to agent' }).click();
+
+  await page.getByLabel('Give the agent a task').fill('Buy nothing');
+  await page.getByLabel('Who runs it').selectOption('outside');
+  await page.getByRole('button', { name: 'Queue task' }).click();
+  await expect(page.getByText('Task queued')).toBeVisible();
+
+  const row = page.locator('table.list tbody tr').first();
+  await expect(row.getByText('nothing', { exact: true })).toBeVisible();
+  await expect(row.getByText(/^0\.00 of \d+\.\d{2} USD$/)).toBeVisible();
+
+  const spent = page.locator('#spent-info');
+  await expect(spent).toBeHidden();
+  await page.getByRole('button', { name: 'About Spent' }).click();
+  await expect(spent).toBeVisible();
+  await expect(spent).toContainText('paid in approved purchases during this task');
+  await page.keyboard.press('Escape');
+  await expect(spent).toBeHidden();
+
+  await page.getByRole('button', { name: 'About Model cost' }).click();
+  await expect(page.locator('#model-cost-info')).toBeVisible();
+  await expect(page.locator('#model-cost-info')).toContainText('a task you drive from your own Claude reports none');
 });

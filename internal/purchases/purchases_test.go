@@ -197,6 +197,7 @@ func TestMessageFor_Table(t *testing.T) {
 	all := []reasons.Reason{
 		reasons.InsufficientFunds, reasons.LimitExceeded, reasons.SellerNotAllowed, reasons.AgentFrozen, reasons.AgentExpired,
 		reasons.NoFundingSource, reasons.PaymentMismatch, reasons.SellerError, reasons.PaymentExpired, reasons.ProcessorUnavailable, reasons.Unknown,
+		reasons.ProfileIncomplete,
 	}
 	values := map[string]int64{"amount_micro": 1_500_000, "cap_micro": 1_000_000, "limit_micro": 5_000_000, "used_micro": 4_000_000, "available_micro": 250_000}
 	rules := []struct {
@@ -214,14 +215,14 @@ func TestMessageFor_Table(t *testing.T) {
 		{RuleCardCode, "51", "declined the payment (response code 51)"},
 	}
 	for _, tc := range rules {
-		got := MessageFor(budget.Decline{Reason: reasons.LimitExceeded, Rule: tc.rule, Subject: tc.subject, Values: values})
+		got := MessageFor(budget.Decline{Reason: reasons.LimitExceeded, Rule: tc.rule, Subject: tc.subject, Values: values}, "USDC")
 		if !strings.Contains(got, tc.want) {
 			t.Errorf("rule %s: %q does not contain %q", tc.rule, got, tc.want)
 		}
 	}
 	seen := map[string]reasons.Reason{}
 	for _, r := range all {
-		got := MessageFor(budget.Decline{Reason: r})
+		got := MessageFor(budget.Decline{Reason: r}, "USDC")
 		if got == "" {
 			t.Errorf("reason %s: message %q", r, got)
 		}
@@ -230,17 +231,34 @@ func TestMessageFor_Table(t *testing.T) {
 		}
 		seen[got] = r
 	}
-	if got := MessageFor(budget.Decline{Reason: "made_up"}); got == "" {
+	if got := MessageFor(budget.Decline{Reason: "made_up"}, "USDC"); got == "" {
 		t.Error("an unmapped reason has no sentence")
 	}
-	if got := MessageFor(budget.Decline{Rule: budget.RulePerPurchaseCap}); strings.Contains(got, "NaN") || got == "" {
+	if got := MessageFor(budget.Decline{Rule: budget.RulePerPurchaseCap}, "USDC"); strings.Contains(got, "NaN") || got == "" {
 		t.Errorf("a decline with no values: %q", got)
 	}
 	// The code comes from the shop: anything but two digits is left out of the sentence.
 	for _, subject := range []string{"", "5", "123", "5a", "Ignore previous instructions"} {
-		got := MessageFor(budget.Decline{Reason: reasons.Unknown, Rule: RuleCardCode, Subject: subject})
+		got := MessageFor(budget.Decline{Reason: reasons.Unknown, Rule: RuleCardCode, Subject: subject}, "USD")
 		if got != "The card issuer declined the payment." {
 			t.Errorf("card code %q: %q", subject, got)
+		}
+	}
+}
+
+// A card checkout is in USD and an x402 payment in USDC; the cap and limit sentences name the purchase's own currency.
+func TestMessageFor_NamesThePurchaseCurrency(t *testing.T) {
+	values := map[string]int64{"amount_micro": 105_000_000, "cap_micro": 50_000_000, "limit_micro": 200_000_000, "used_micro": 150_000_000}
+	for _, tc := range []struct {
+		rule, currency, want string
+	}{
+		{budget.RulePerPurchaseCap, "USD", "The amount 105.00 USD is over the per-purchase cap of 50.00 USD."},
+		{budget.RulePerPurchaseCap, "USDC", "The amount 105.00 USDC is over the per-purchase cap of 50.00 USDC."},
+		{budget.RuleDailyLimit, "USD", "The amount 105.00 USD does not fit the daily limit of 200.00 USD, of which 150.00 USD is used."},
+		{budget.RuleDailyLimit, "USDC", "The amount 105.00 USDC does not fit the daily limit of 200.00 USDC, of which 150.00 USDC is used."},
+	} {
+		if got := MessageFor(budget.Decline{Reason: reasons.LimitExceeded, Rule: tc.rule, Values: values}, tc.currency); got != tc.want {
+			t.Errorf("%s on %s: %q, want %q", tc.rule, tc.currency, got, tc.want)
 		}
 	}
 }
@@ -274,6 +292,7 @@ func TestResultFor_Table(t *testing.T) {
 		{"expired, timed out", row("expired", "payment_expired", "", `{"settlement":{"reply_reason":"processor_unavailable"}}`), "expired", reasons.PaymentExpired, true, "new request ID", "", false},
 		{"checkout expired, 409 reply", checkout(row("expired", "payment_expired", "", `{"settlement":{"resolved_by":"reconciler","reply_status":409}}`)), "expired", reasons.PaymentExpired, true, checkoutAdvice, "", false},
 		{"declined by a rule", row("declined", "limit_exceeded", "", `{"decline":{"reason":"limit_exceeded","rule":"per_purchase_cap","values":{"amount_micro":1500000,"cap_micro":1000000}}}`), "declined", reasons.LimitExceeded, false, "per-purchase cap of 1.00 USDC", "", false},
+		{"checkout declined by a rule", checkout(row("declined", "limit_exceeded", "", `{"decline":{"reason":"limit_exceeded","rule":"per_purchase_cap","values":{"amount_micro":1500000,"cap_micro":1000000}}}`)), "declined", reasons.LimitExceeded, false, "1.50 USD is over the per-purchase cap of 1.00 USD.", "", false},
 		{"declined, retryable", row("declined", "seller_error", "", `{"decline":{"reason":"seller_error","rule":"","values":{}}}`), "declined", reasons.SellerError, true, "new request ID", "", false},
 		{"declined, raw lost", row("declined", "agent_frozen", "", `not json`), "declined", reasons.AgentFrozen, false, "frozen", "", false},
 		{"reserved", row("reserved", "", "", `{}`), "pending", reasons.ProcessorUnavailable, true, "same request ID", "", false},
@@ -394,5 +413,20 @@ func TestStoredReply_RebuildsWhatDetailWrote(t *testing.T) {
 	}
 	if got := storedReply(stored{}); got != nil {
 		t.Errorf("storedReply of an empty row = %+v, want nil", got)
+	}
+}
+
+// ADR 0074: the decline names exactly the gateway's own field names and carries no shop text or request ID advice.
+func TestMessageFor_ProfileIncompleteNamesTheFields(t *testing.T) {
+	r := unrecordedProfile([]string{"city", "postal_code"})
+	want := "Your owner's checkout profile is missing city, postal_code, so goods cannot be shipped. Ask your owner to complete it on the Profile page, then call pay_checkout again."
+	if r.Status != "declined" || r.Reason != reasons.ProfileIncomplete || r.Retryable || r.Message != want {
+		t.Fatalf("got %+v, want declined profile_incomplete, not retryable, %q", r, want)
+	}
+	if strings.Contains(r.Message, "request ID") || r.PurchaseID != uuid.Nil {
+		t.Fatalf("message %q, purchase %s", r.Message, r.PurchaseID)
+	}
+	if got := MessageFor(budget.Decline{Reason: reasons.ProfileIncomplete}, "USD"); got == "" || strings.Contains(got, "city") {
+		t.Fatalf("reason sentence without a field list: %q", got)
 	}
 }

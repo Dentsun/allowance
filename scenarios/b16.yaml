@@ -18,7 +18,7 @@ steps:
     args: {shop_url: "http://shop:8082"}
     expect: {status: approved, source: card, amount: "35.00", order_id: "<nonempty>"}
   - tool: pay_x402
-    args: {url: "http://shop:8082/v1/nfts/stamp-04/purchase", method: POST, request_id: b16-nft}
+    args: {url: "http://shop:8082/v1/nfts/cat-04/purchase", method: POST, request_id: b16-nft}
     expect: {status: approved, amount: "2.00", currency: USDC, source: wallet, payment_ref: "<txhash>"}
   - {tool: get_budget, expect: {wallet: {available: "3.00", reserved: "0.00"}, card: {connected: true, status: active}, rules: {spent_today: "37.00"}}}
   - {agent: a, check: {available: "15.00", held: "35.00", mode: smoke}}

@@ -113,6 +113,20 @@ type Owner struct {
 	CreatedAt       time.Time
 }
 
+type OwnerProfile struct {
+	OwnerID    uuid.UUID
+	Name       string
+	Email      string
+	Phone      string
+	LineOne    string
+	LineTwo    string
+	City       string
+	Region     string
+	PostalCode string
+	Country    string
+	UpdatedAt  time.Time
+}
+
 type Purchase struct {
 	ID            uuid.UUID
 	AgentID       uuid.UUID

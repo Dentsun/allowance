@@ -115,6 +115,27 @@ func TestClient_SetDeliveryAddress(t *testing.T) {
 	}
 }
 
+func TestClient_PutProfile(t *testing.T) {
+	var got api.ProfileInput
+	var key string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut || r.URL.Path != "/v1/profile" {
+			t.Errorf("%s %s, want PUT /v1/profile", r.Method, r.URL.Path)
+		}
+		key = r.Header.Get("Idempotency-Key")
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+	in := api.ProfileInput{Name: "Scenario Owner", Email: "o@example.com", LineOne: "1 Test Street", City: "Springfield", Region: "OR", PostalCode: "97477", Country: "US"}
+	if err := New(srv.URL).PutProfile(context.Background(), in); err != nil {
+		t.Fatal(err)
+	}
+	if got != in || key == "" {
+		t.Errorf("body %+v, idempotency key %q", got, key)
+	}
+}
+
 func TestClient_ListActivity(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/v1/agents/0190a000-0000-7000-8000-000000000001/activity" || r.URL.Query().Get("limit") != "200" {

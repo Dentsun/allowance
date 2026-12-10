@@ -16,6 +16,7 @@ import (
 	"github.com/Dentsun/allowance/internal/db"
 	"github.com/Dentsun/allowance/internal/links"
 	"github.com/Dentsun/allowance/internal/money"
+	"github.com/Dentsun/allowance/internal/owners"
 	"github.com/Dentsun/allowance/internal/purchases"
 	"github.com/Dentsun/allowance/internal/tasks"
 )
@@ -50,7 +51,7 @@ const maxTaskText = 4000
 func addTools(s *sdk.Server, d Deps) {
 	sdk.AddTool(s, &sdk.Tool{
 		Name:        "get_budget",
-		Description: "Show your two balances and your owner's rules. The wallet (USDC) has its address, its balance and how much of it is reserved for payments in progress; it pays x402 sellers. The card, if your owner connected one, has what is available and held; it pays card checkouts, and its status is unavailable when the issuer did not answer. The rules are the per-purchase cap, the daily limit (both balances count against it), what you have spent today, where you may pay (any_seller says whether any seller is allowed; otherwise allowed_sellers lists the hosts) and the blocked categories.",
+		Description: "Show your two balances and your owner's rules. The wallet (USDC) has its address, its balance and how much of it is reserved for payments in progress; it pays x402 sellers. The card, if your owner connected one, has what is available and held; it pays card checkouts, and its status is unavailable when the issuer did not answer. The rules are the per-purchase cap, the daily limit (both balances count against it), what you have spent today, where you may pay (any_seller says whether any seller is allowed; otherwise allowed_sellers lists the hosts) and the blocked categories. profile says whether your owner's checkout profile is on file, which card checkouts need, and the city and region goods ship to; you never see or send the address.",
 	}, d.getBudget)
 	sdk.AddTool(s, &sdk.Tool{
 		Name: "pay_x402",
@@ -196,10 +197,18 @@ type rulesInfo struct {
 	Frozen            bool     `json:"frozen"`
 }
 
+// profileInfo is all the model learns of the owner's checkout profile (ADR 0074): whether it is complete, and where
+// goods ship to by city and region only.
+type profileInfo struct {
+	OnFile  bool   `json:"on_file"`
+	ShipsTo string `json:"ships_to,omitempty"`
+}
+
 type budgetOutput struct {
-	Wallet walletInfo `json:"wallet"`
-	Card   cardInfo   `json:"card"`
-	Rules  rulesInfo  `json:"rules"`
+	Wallet  walletInfo  `json:"wallet"`
+	Card    cardInfo    `json:"card"`
+	Rules   rulesInfo   `json:"rules"`
+	Profile profileInfo `json:"profile"`
 }
 
 func (d Deps) getBudget(ctx context.Context, req *sdk.CallToolRequest, _ budgetInput) (*sdk.CallToolResult, budgetOutput, error) {
@@ -225,6 +234,14 @@ func (d Deps) getBudget(ctx context.Context, req *sdk.CallToolRequest, _ budgetI
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return fail("usage", err)
 	}
+	var profile profileInfo
+	switch row, err := q.GetOwnerProfile(ctx, agent.OwnerID); {
+	case errors.Is(err, pgx.ErrNoRows):
+	case err != nil:
+		return fail("profile", err)
+	case len(owners.ProfileOf(row).Missing()) == 0:
+		profile = profileInfo{OnFile: true, ShipsTo: row.City + ", " + row.Region}
+	}
 	balances, err := d.Reader.Read(ctx, agent)
 	if errors.Is(err, budget.ErrBalanceUnavailable) {
 		slog.ErrorContext(ctx, "mcp: get_budget wallet balance", "agent_id", agent.ID, "error", err)
@@ -244,6 +261,7 @@ func (d Deps) getBudget(ctx context.Context, req *sdk.CallToolRequest, _ budgetI
 			AnySeller: rules.AnySeller, AllowedSellers: nonNil(sellers), BlockedCategories: nonNil(rules.BlockedCategories),
 			Frozen: agent.Status == agents.StatusFrozen,
 		},
+		Profile: profile,
 	}
 	if agent.ExpiresAt != nil {
 		at := agent.ExpiresAt.UTC().Format(time.RFC3339)

@@ -540,6 +540,72 @@ type OwnerUpdate struct {
 	DeliveryAddress string `json:"delivery_address"`
 }
 
+// Profile defines model for Profile.
+type Profile struct {
+	// City Required for a card checkout.
+	City string `json:"city"`
+
+	// Complete Every required field is filled in, so card checkouts can ship goods.
+	Complete bool `json:"complete"`
+
+	// Country Two-letter country code, stored upper-cased (us is stored US). Required for a card checkout.
+	Country string `json:"country"`
+
+	// Email A bare address, stored lowercased. Required for a card checkout.
+	Email string `json:"email"`
+
+	// LineOne Address line 1. Required for a card checkout.
+	LineOne string `json:"line_one"`
+
+	// LineTwo Address line 2. Optional.
+	LineTwo string `json:"line_two"`
+
+	// Missing The required fields that are empty, in the order name, email, line_one, city, region, postal_code, country.
+	Missing []string `json:"missing"`
+
+	// Name Full name; sent as the buyer's name and the address name. Required for a card checkout.
+	Name string `json:"name"`
+
+	// Phone Optional.
+	Phone string `json:"phone"`
+
+	// PostalCode Required for a card checkout.
+	PostalCode string `json:"postal_code"`
+
+	// Region State, province or region; sent as the address state. Required for a card checkout.
+	Region string `json:"region"`
+}
+
+// ProfileInput Send all nine; empty is allowed. Every field is trimmed and must be plain text.
+type ProfileInput struct {
+	// City Required for a card checkout.
+	City string `json:"city"`
+
+	// Country Two-letter country code, stored upper-cased (us is stored US). Required for a card checkout.
+	Country string `json:"country"`
+
+	// Email A bare address, stored lowercased. Required for a card checkout.
+	Email string `json:"email"`
+
+	// LineOne Address line 1. Required for a card checkout.
+	LineOne string `json:"line_one"`
+
+	// LineTwo Address line 2. Optional.
+	LineTwo string `json:"line_two"`
+
+	// Name Full name; sent as the buyer's name and the address name. Required for a card checkout.
+	Name string `json:"name"`
+
+	// Phone Optional.
+	Phone string `json:"phone"`
+
+	// PostalCode Required for a card checkout.
+	PostalCode string `json:"postal_code"`
+
+	// Region State, province or region; sent as the address state. Required for a card checkout.
+	Region string `json:"region"`
+}
+
 // Purchase defines model for Purchase.
 type Purchase struct {
 	AgentId openapi_types.UUID `json:"agent_id"`
@@ -557,7 +623,7 @@ type Purchase struct {
 	PaymentRef string       `json:"payment_ref"`
 	Rail       PurchaseRail `json:"rail"`
 
-	// Reason One of the eleven reasons an agent is given, or empty when the purchase was not declined or failed.
+	// Reason One of the twelve reasons an agent is given, or empty when the purchase was not declined or failed.
 	Reason string `json:"reason"`
 
 	// Rule The rule that declined it (for example per_purchase_cap), or empty.
@@ -638,9 +704,12 @@ type Task struct {
 	MaxSeconds int32              `json:"max_seconds"`
 	MaxSteps   int32              `json:"max_steps"`
 	Prompt     string             `json:"prompt"`
-	StartedAt  *time.Time         `json:"started_at"`
-	Status     TaskStatus         `json:"status"`
-	Steps      int32              `json:"steps"`
+
+	// Spent What the task's approved purchases paid, one entry per currency (USD for the card, USDC for the wallet), never added together. Declined, refunded and unsettled purchases do not count. Empty when the task bought nothing.
+	Spent     []TaskSpend `json:"spent"`
+	StartedAt *time.Time  `json:"started_at"`
+	Status    TaskStatus  `json:"status"`
+	Steps     int32       `json:"steps"`
 
 	// Summary What the agent said it did, set by finish_task.
 	Summary string `json:"summary"`
@@ -672,6 +741,13 @@ type TaskCreate struct {
 
 // TaskCreateBrain A label for who drives the task. Defaults to llm.
 type TaskCreateBrain string
+
+// TaskSpend defines model for TaskSpend.
+type TaskSpend struct {
+	// Amount A decimal string with at least 2 decimals, in the currency below.
+	Amount   string `json:"amount"`
+	Currency string `json:"currency"`
+}
 
 // Today Today's spending by rail (UTC day) and the payments the gateway's own rules declined. The two amounts are the agent's reservations for today that were not released, grouped by source, derived on each read; together they equal spent_today. Amounts are integer micros (1 USD or 1 USDC is 1,000,000).
 type Today struct {
@@ -902,6 +978,12 @@ type UpdateOwnerParams struct {
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
 }
 
+// PutProfileParams defines parameters for PutProfile.
+type PutProfileParams struct {
+	// IdempotencyKey 1 to 255 visible ASCII characters (0x21 to 0x7E, no spaces). Sign-up keys share one namespace, so send a random key such as a UUID. The same key with the same request replays the first reply.
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
 // CreateSessionParams defines parameters for CreateSession.
 type CreateSessionParams struct {
 	// IdempotencyKey Accepted and ignored.
@@ -937,6 +1019,9 @@ type CreateOwnerJSONRequestBody = Credentials
 
 // UpdateOwnerJSONRequestBody defines body for UpdateOwner for application/json ContentType.
 type UpdateOwnerJSONRequestBody = OwnerUpdate
+
+// PutProfileJSONRequestBody defines body for PutProfile for application/json ContentType.
+type PutProfileJSONRequestBody = ProfileInput
 
 // CreateSessionJSONRequestBody defines body for CreateSession for application/json ContentType.
 type CreateSessionJSONRequestBody = Credentials
@@ -1027,6 +1112,12 @@ type ServerInterface interface {
 	// UpdateOwner Change the signed-in owner
 	// (PATCH /v1/owners/me)
 	UpdateOwner(w http.ResponseWriter, r *http.Request, params UpdateOwnerParams)
+	// GetProfile Read the signed-in owner's checkout profile
+	// (GET /v1/profile)
+	GetProfile(w http.ResponseWriter, r *http.Request)
+	// PutProfile Replace the signed-in owner's checkout profile
+	// (PUT /v1/profile)
+	PutProfile(w http.ResponseWriter, r *http.Request, params PutProfileParams)
 	// GetPurchase Read one purchase
 	// (GET /v1/purchases/{id})
 	GetPurchase(w http.ResponseWriter, r *http.Request, id Id)
@@ -1203,6 +1294,18 @@ func (_ Unimplemented) GetOwner(w http.ResponseWriter, r *http.Request) {
 // UpdateOwner Change the signed-in owner
 // (PATCH /v1/owners/me)
 func (_ Unimplemented) UpdateOwner(w http.ResponseWriter, r *http.Request, params UpdateOwnerParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetProfile Read the signed-in owner's checkout profile
+// (GET /v1/profile)
+func (_ Unimplemented) GetProfile(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// PutProfile Replace the signed-in owner's checkout profile
+// (PUT /v1/profile)
+func (_ Unimplemented) PutProfile(w http.ResponseWriter, r *http.Request, params PutProfileParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -2481,6 +2584,65 @@ func (siw *ServerInterfaceWrapper) UpdateOwner(w http.ResponseWriter, r *http.Re
 	handler.ServeHTTP(w, r)
 }
 
+// GetProfile operation middleware
+func (siw *ServerInterfaceWrapper) GetProfile(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetProfile(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PutProfile operation middleware
+func (siw *ServerInterfaceWrapper) PutProfile(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params PutProfileParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = IdempotencyKey
+
+	} else {
+		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutProfile(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // GetPurchase operation middleware
 func (siw *ServerInterfaceWrapper) GetPurchase(w http.ResponseWriter, r *http.Request) {
 
@@ -2673,6 +2835,12 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Patch(options.BaseURL+"/v1/owners/me", wrapper.UpdateOwner)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/v1/profile", wrapper.GetProfile)
+	})
+	r.Group(func(r chi.Router) {
+		r.Put(options.BaseURL+"/v1/profile", wrapper.PutProfile)
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/v1/agents", wrapper.ListAgents)

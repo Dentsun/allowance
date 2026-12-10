@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -26,7 +27,7 @@ const maxFormBytes = 64 << 10
 
 const nilCursor = "00000000-0000-0000-0000-000000000000"
 
-// clientGuideURL is the guide to connecting an MCP client, linked from the hosted agent page.
+// clientGuideURL is the guide to connecting an MCP client, linked from the agent page's run panel.
 const clientGuideURL = "https://github.com/Dentsun/allowance/blob/dev/docs/clients.md"
 
 // agentPage is everything the agent detail page shows, plus the outcome of the action that led to it. Rotated is set
@@ -47,8 +48,16 @@ type agentPage struct {
 	TaskBrain    string
 	RulesForm    rulesForm
 	RulesTouched bool
-	MCPURL       string     // where a visitor's MCP client connects; empty unless the gateway is hosted
+	MCPURL       string     // where the owner's own MCP client connects to this gateway
+	ShopMCPURL   string     // the shop's MCP endpoint for that client; empty when no shop is configured
+	GuideLinked  bool       // the run panel links the client guide (hosted only: the pages link no other origin)
+	TaskQueued   bool       // a task waits for a client to claim it with start_task, so the run panel offers its prompt
 	CardRetry    *cardRetry // a card move whose outcome is unknown, offered again with its key
+
+	DrizzleLinked    bool // the owner has an active Drizzle connection; read only for an agent with no card
+	ConnectionUnread bool // that read failed, so the page cannot tell a linked owner from an unlinked one
+
+	Profile *api.Profile // the owner's checkout profile, nil when the read failed
 }
 
 // cardRetry is a card move the issuer may have applied although the page saw no success. Its form keeps the key, so
@@ -172,9 +181,22 @@ func (s *server) showAgent(w http.ResponseWriter, r *http.Request, token string,
 	wg.Go(func() { haveTasks = read("/tasks?limit=5", &p.Tasks) })
 	wg.Go(func() { haveActivity = read("/activity?limit=50", &p.Activity) })
 	wg.Go(func() { havePurchases = read("/purchases?limit=20", &p.Purchases) })
+	wg.Go(func() {
+		var profile api.Profile
+		if st, b := s.call(r, http.MethodGet, "/v1/profile", token, "", nil); st == http.StatusOK && json.Unmarshal(b, &profile) == nil {
+			p.Profile = &profile
+		}
+	})
 	wg.Wait()
 	if haveBalances {
 		p.Balances = &balances
+		if noCard(balances.Card) && p.Agent.Status == api.AgentStatusActive {
+			conns, err := s.readConnections(r, token)
+			p.ConnectionUnread = err != nil
+			p.DrizzleLinked = err == nil && slices.ContainsFunc(conns, func(c api.IssuerConnection) bool {
+				return c.Issuer == "drizzle" && c.Status == api.IssuerConnectionStatusActive
+			})
+		}
 	}
 	p.TasksUnread = !haveTasks
 	p.Unread = !haveTasks || !haveActivity || !havePurchases
@@ -185,9 +207,12 @@ func (s *server) showAgent(w http.ResponseWriter, r *http.Request, token string,
 	if !p.RulesTouched {
 		p.RulesForm = rulesFormOf(p.Agent)
 	}
-	if s.hosted {
-		p.MCPURL = s.publicURL + "/mcp"
+	p.MCPURL = s.baseURL + "/mcp"
+	if s.shopURL != "" {
+		p.ShopMCPURL = s.shopURL + "/mcp"
 	}
+	p.GuideLinked = s.hosted
+	p.TaskQueued = haveTasks && slices.ContainsFunc(p.Tasks, func(t api.Task) bool { return t.Status == api.TaskStatusQueued })
 	render(w, r, agentView(p))
 }
 
@@ -348,35 +373,68 @@ func (s *server) stopTask(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) allocateCard(w http.ResponseWriter, r *http.Request) {
-	s.moveCard(w, r, "/card/allocate", "/issuer/allocations", "Added to the card.")
+	s.moveCard(w, r, cardAction{route: "/card/allocate", suffix: "/issuer/allocations", notice: "Added to the card.", ok: http.StatusOK, body: amountBody, fallback: moveFallback})
 }
 
 func (s *server) returnCard(w http.ResponseWriter, r *http.Request) {
-	s.moveCard(w, r, "/card/return", "/issuer/returns", "Returned to your Drizzle main balance.")
+	s.moveCard(w, r, cardAction{route: "/card/return", suffix: "/issuer/returns", notice: "Returned to your Drizzle main balance.", ok: http.StatusOK, body: amountBody, fallback: moveFallback})
+}
+
+// connectCard gives an agent its card, with the opening amount the owner typed moved onto it.
+func (s *server) connectCard(w http.ResponseWriter, r *http.Request) {
+	s.moveCard(w, r, cardAction{
+		route: "/card/connect", suffix: "/issuer", notice: "Card connected.", ok: http.StatusCreated, keepAmount: true,
+		body:     func(amount string) any { return api.AgentIssuerCreate{OpeningAllocation: amount} },
+		fallback: "The card was not connected. Enter an opening amount in whole cents, such as 5.00, or 0.00 for none.",
+		done: func(p *agentPage, reply []byte) {
+			var linked api.AgentIssuer
+			if json.Unmarshal(reply, &linked) == nil && linked.OpeningAllocation != nil && *linked.OpeningAllocation == api.Refused {
+				p.Notice = "Card connected, but the opening amount was not added. Add money to the card below."
+			}
+		},
+	})
+}
+
+const moveFallback = "The money was not moved. Enter an amount in whole cents above zero, such as 5.00."
+
+func amountBody(amount string) any { return api.IssuerAmount{Amount: amount} }
+
+// cardAction is one card-well form: where it posts on the page, which API call it makes and how that call is read.
+// keepAmount leaves the typed amount in the form after any refusal; otherwise only an unknown outcome keeps it.
+type cardAction struct {
+	route, suffix, notice, fallback string
+	ok                              int
+	body                            func(amount string) any
+	keepAmount                      bool
+	done                            func(*agentPage, []byte)
 }
 
 // apiSentence in a refusals map shows the API's own message for that reason.
 const apiSentence = ""
 
-// moveCard moves money between the owner's issuer main balance and the agent's card. The form's key goes to the API
-// and from there to the issuer, so a double click or a retried post moves the money once. The API parses the amount.
+// moveCard runs one card-well form: it connects the agent's card with an opening amount, or moves money between the
+// owner's issuer main balance and the card. The form's key goes to the API and from there to the issuer, so a double
+// click or a retried post acts once. The API parses the amount.
 // When the issuer may have moved the money anyway (a 5xx, or the issuer unreachable or in conflict), the API stored no
 // reply for the key, so the form is shown again with the same key and amount: a retry then moves the money at most once.
-func (s *server) moveCard(w http.ResponseWriter, r *http.Request, route, suffix, notice string) {
-	in := api.IssuerAmount{Amount: strings.TrimSpace(r.PostFormValue("amount"))}
+func (s *server) moveCard(w http.ResponseWriter, r *http.Request, c cardAction) {
+	amount := strings.TrimSpace(r.PostFormValue("amount"))
 	key := formKey(r)
 	var status int
 	var body []byte
-	s.act(w, r, []int{http.StatusOK}, notice, func(token string, id uuid.UUID) (int, []byte) {
-		status, body = s.call(r, http.MethodPost, agentPath(id, suffix), token, key, in)
+	s.act(w, r, []int{c.ok}, c.notice, func(token string, id uuid.UUID) (int, []byte) {
+		status, body = s.call(r, http.MethodPost, agentPath(id, c.suffix), token, key, c.body(amount))
 		return status, body
-	}, nil, func(p *agentPage) {
+	}, c.done, func(p *agentPage) {
 		if reason := reasonOf(body); status >= 500 || reason == "issuer_unavailable" || reason == "issuer_conflict" {
-			p.CardRetry = &cardRetry{Route: route, Key: key, Amount: in.Amount}
+			p.CardRetry = &cardRetry{Route: c.route, Key: key, Amount: amount}
+		} else if c.keepAmount {
+			p.CardRetry = &cardRetry{Route: c.route, Key: newKey(), Amount: amount}
 		}
 	}, map[string]string{
 		// invalid_request lands here: the API's own sentence for it is the bare "The request is not valid.".
-		"":                     "The money was not moved. Enter an amount in whole cents above zero, such as 5.00.",
+		"":                     c.fallback,
+		"already_connected":    apiSentence,
 		"insufficient_funds":   apiSentence,
 		"not_connected":        apiSentence,
 		"no_connection":        apiSentence,

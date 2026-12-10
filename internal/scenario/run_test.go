@@ -16,6 +16,8 @@ import (
 	"testing"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/Dentsun/allowance/internal/api"
 )
 
 type payIn struct {
@@ -52,6 +54,8 @@ type fakeGateway struct {
 	issuerCalls []string
 	// traceparents is the traceparent header of every request to /mcp that carried one.
 	traceparents []string
+	// profiles records each PUT /v1/profile body.
+	profiles []api.ProfileInput
 }
 
 func (g *fakeGateway) record(r *http.Request) {
@@ -74,6 +78,14 @@ func newFakeGateway(t *testing.T, opts ...func(*fakeGateway)) *fakeGateway {
 	})
 	mux.HandleFunc("POST /v1/sessions", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"token":"t","expires_at":"2030-01-01T00:00:00Z"}`))
+	})
+	mux.HandleFunc("PUT /v1/profile", func(w http.ResponseWriter, r *http.Request) {
+		var in api.ProfileInput
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		g.mu.Lock()
+		g.profiles = append(g.profiles, in)
+		g.mu.Unlock()
+		_, _ = w.Write([]byte(`{}`))
 	})
 	mux.HandleFunc("POST /v1/agents", func(w http.ResponseWriter, r *http.Request) {
 		var in struct{ Name string }
@@ -224,6 +236,23 @@ func TestRun_ProvisionsAgentsThenRunsEveryStep(t *testing.T) {
 	// The scenario ends with anvil paused: the runner must not leave the stack that way.
 	if strings.Join(faults.calls, ",") != "pause anvil,unpause anvil" {
 		t.Errorf("faults = %v, want a pause then an unpause at the end", faults.calls)
+	}
+}
+
+// ADR 0074: every scenario owner gets a complete checkout profile, so the card scenarios can buy goods.
+func TestRun_ProvisionSetsTheOwnerProfile(t *testing.T) {
+	g := newFakeGateway(t)
+	sc, err := Parse([]byte(runDoc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := runner(g, &out, &recordedFaults{}).Run(context.Background(), sc); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	want := api.ProfileInput{Name: "Scenario Owner", Email: "o@example.com", LineOne: "1 Test Street", City: "Springfield", Region: "OR", PostalCode: "97477", Country: "US"}
+	if len(g.profiles) != 1 || g.profiles[0] != want {
+		t.Fatalf("profiles %+v, want one %+v", g.profiles, want)
 	}
 }
 

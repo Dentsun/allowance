@@ -16,6 +16,7 @@ Some ADRs name working files that are not in this repository: the design spec, `
 - 0066 CI: the fast job runs on pull requests into dev, the Docker jobs on main and by hand
 - 0027 Search before writing a helper, and mark generated code
 - 0039 Agent loop speed: Docker once per stream, no minor-only fix cycles, opt-in task briefs (drizzle ADR 0068)
+- 0077 The README is a product page; the reference moves to `docs/reference.md` and `docs/development.md`
 
 ## Build, services and contracts
 
@@ -38,7 +39,7 @@ Some ADRs name working files that are not in this repository: the design spec, `
 - 0014 Wallet keys, agent keys and sealed replies
 - 0015 Rules live in the gateway; an issuer's limits are a second layer
 - 0016 The x402 v2 exact-scheme client is written here
-- 0017 One small set of decline reasons, and what each result tells the agent to do
+- 0017 One small set of decline reasons, and what each result tells the agent to do (amended by 0074: a twelfth reason)
 - 0018 Amounts, payees and the token come from the seller's offer and the owner's record, never the tool input (amended by 0067 and 0068)
 - 0019 The agent tools are served by the official MCP Go SDK over stateless Streamable HTTP, one agent key per request
 - 0020 Allowance ships an API, a CLI and plain pages (templ, htmx); the combined dashboard lives in Drizzle and Pour
@@ -62,6 +63,7 @@ Some ADRs name working files that are not in this repository: the design spec, `
 - 0037 The Drizzle adapter, a Drizzle-shaped fake server for the gateway check, and three issuer-suite adjustments
 - 0038 make smoke runs Drizzle and Pour as its own Compose project, joined by one network (amends 0031)
 - 0070 An issuer link is written as an intent first, and a recovery job finishes it (amends 0035)
+- 0074 The owner's checkout profile, sent to the shop by the gateway after the reservation (amends 0017)
 
 ## Tasks, the log, refunds and withdrawals
 
@@ -77,8 +79,12 @@ Some ADRs name working files that are not in this repository: the design spec, `
 - 0049 The task gate is one SDK middleware with a conditional step; runners claim and report cost by agent key
 - 0050 A hostile seller as paths on the sample seller, and a secret scan over tool results, activity rows and logs
 - 0051 The agent page: a balances route, a cookie-carried live stream and a form-size cap on its own routes
-- 0052 The design system: shared tokens and bundled fonts, a new stylesheet, server-rendered fragments for the interactions (amends 0020 and 0051)
+- 0052 The design system: shared tokens and bundled fonts, a new stylesheet, server-rendered fragments for the interactions (amends 0020 and 0051; amended by 0076: flat panels without header bands or icon chips, the Allowance tokens edited by hand)
 - 0069 The activity stream re-reads a trailing two-second window (amends 0041)
+- 0072 The rail reads the owner email through the request context, once per page render
+- 0073 The task row shows Spent and Model cost, each with an "i": a grouped query and a `spent` list per currency
+- 0075 The "Run this agent" panel: the owner's own Claude as the runner, with copyable commands and no key (replaces 0053's hosted-only section)
+- 0076 Restyle: flat panels, KPI strips on the Agents and agent pages, one control height, and a read-only Wallets page (amends 0052)
 
 ## Hosted mode, the faucet and the page tests
 

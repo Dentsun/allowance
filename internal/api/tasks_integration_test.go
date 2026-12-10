@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -480,4 +481,78 @@ func TestStreamActivity_NoRepeatsAcrossTheWindow(t *testing.T) {
 		seen[ev.data.Id] = true
 	}
 	expectQuiet(t, events)
+}
+
+// spend stores one purchase of the task, for the Spent figure.
+func (e *env) spend(agent, task uuid.UUID, rail, source, currency, status string, micros int64) {
+	e.t.Helper()
+	_, err := e.pool.Exec(context.Background(),
+		`insert into purchases (agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, status)
+		 values ($1, $2, 'seller.test', $3, $4, $5, $6, $7, $8)`,
+		agent, task, rail, source, uuid.NewString(), micros, currency, status)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func TestTasks_Spent_SumsApprovedPurchasesPerCurrency(t *testing.T) {
+	e := newEnv(t)
+	owner, token := e.signUp("a@example.com")
+	agent := e.insertAgent(owner)
+	var ids []uuid.UUID
+	for range 3 {
+		task := e.createTask(token, agent, `{"prompt":"p"}`)
+		e.stop(token, agent, task.Id)
+		ids = append(ids, task.Id)
+	}
+	// ids[0]: two card purchases and a wallet purchase; the declined, refunded and unsettled ones do not count.
+	e.spend(agent, ids[0], "checkout", "card", "USD", "approved", 10_000_000)
+	e.spend(agent, ids[0], "checkout", "card", "USD", "approved", 8_000_000)
+	e.spend(agent, ids[0], "x402", "wallet", "USDC", "approved", 1_000_000)
+	for _, status := range []string{"declined", "refunded", "reserved", "paying", "expired", "paid_no_delivery"} {
+		e.spend(agent, ids[0], "checkout", "card", "USD", status, 7_000_000)
+	}
+	e.spend(agent, ids[1], "x402", "wallet", "USDC", "approved", 2_500_000)
+	// ids[2] has none.
+	want := map[uuid.UUID][]api.TaskSpend{
+		ids[0]: {{Amount: "18.00", Currency: "USD"}, {Amount: "1.00", Currency: "USDC"}},
+		ids[1]: {{Amount: "2.50", Currency: "USDC"}},
+		ids[2]: {},
+	}
+	var list []api.Task
+	decode(t, e.call(http.MethodGet, tasksPath(agent, ""), token, "", ""), &list)
+	if len(list) != 3 {
+		t.Fatalf("list = %+v", list)
+	}
+	for _, task := range list {
+		if !reflect.DeepEqual(task.Spent, want[task.Id]) {
+			t.Errorf("list: task %s spent = %+v, want %+v", task.Id, task.Spent, want[task.Id])
+		}
+	}
+	for id, spent := range want {
+		var one api.Task
+		decode(t, e.call(http.MethodGet, tasksPath(agent, "/"+id.String()), token, "", ""), &one)
+		if !reflect.DeepEqual(one.Spent, spent) {
+			t.Errorf("get: task %s spent = %+v, want %+v", id, one.Spent, spent)
+		}
+	}
+	// An empty list is [] on the wire, never null.
+	rec := e.call(http.MethodGet, tasksPath(agent, "/"+ids[2].String()), token, "", "")
+	if !strings.Contains(rec.Body.String(), `"spent":[]`) {
+		t.Errorf("a task with no purchases should send \"spent\":[]: %s", rec.Body)
+	}
+}
+
+func TestTasks_Spent_NeverCountsAnotherAgentsPurchase(t *testing.T) {
+	e := newEnv(t)
+	owner, token := e.signUp("a@example.com")
+	mine, other := e.insertAgent(owner), e.insertAgent(owner)
+	task := e.createTask(token, mine, `{"prompt":"p"}`)
+	otherTask := e.insertTask(other)
+	e.spend(other, otherTask, "x402", "wallet", "USDC", "approved", 9_000_000)
+	var got api.Task
+	decode(t, e.call(http.MethodGet, tasksPath(mine, "/"+task.Id.String()), token, "", ""), &got)
+	if len(got.Spent) != 0 {
+		t.Fatalf("spent = %+v, want none", got.Spent)
+	}
 }

@@ -70,7 +70,7 @@ func (s *server) claimTask(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		writeInternal(w, r, "claim task", err)
 	default:
-		writeJSON(w, http.StatusOK, taskBody(t))
+		s.writeTask(w, r, http.StatusOK, t)
 	}
 }
 
@@ -104,6 +104,6 @@ func (s *server) reportStep(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		writeInternal(w, r, "report task cost", err)
 	default:
-		writeJSON(w, http.StatusOK, taskBody(t))
+		s.writeTask(w, r, http.StatusOK, t)
 	}
 }

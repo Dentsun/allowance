@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/Dentsun/allowance/internal/api"
 	"github.com/Dentsun/allowance/internal/clock"
 	"github.com/Dentsun/allowance/internal/owners"
 )
@@ -33,9 +34,23 @@ type fakeAPI struct {
 	origin string   // RemoteAddr and Host of the last agents read
 	linked string   // status of the one connection the fake holds, "" for none
 	// forwarded is every X-Forwarded-For line of the last sign-up
-	forwarded []string
-	agents    string // the body of GET /v1/agents, when a test needs its own list
-	query     string // the query of the last agents read
+	forwarded  []string
+	agents     string           // the body of GET /v1/agents, when a test needs its own list
+	query      string           // the query of the last agents read
+	email      string           // what GET /v1/owners/me answers; "" makes the read fail
+	meReads    int              // how many times /v1/owners/me was read
+	agentsBad  bool             // makes GET /v1/agents fail
+	profile    api.ProfileInput // what GET /v1/profile answers and PUT /v1/profile stores
+	profileBad bool             // makes GET /v1/profile fail
+}
+
+// profileReply is the API's Profile for p.
+func profileReply(p api.ProfileInput) api.Profile {
+	missing := owners.Profile{Name: p.Name, Email: p.Email, LineOne: p.LineOne, City: p.City, Region: p.Region, PostalCode: p.PostalCode, Country: p.Country}.Missing()
+	return api.Profile{
+		Name: p.Name, Email: p.Email, Phone: p.Phone, LineOne: p.LineOne, LineTwo: p.LineTwo, City: p.City, Region: p.Region,
+		PostalCode: p.PostalCode, Country: p.Country, Complete: len(missing) == 0, Missing: append([]string{}, missing...),
+	}
 }
 
 func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -81,10 +96,14 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "GET /v1/agents":
 		f.mu.Lock()
 		f.bearer, f.origin, f.query = r.Header.Get("Authorization"), r.RemoteAddr+" "+r.Host, r.URL.RawQuery
-		list := f.agents
+		list, bad := f.agents, f.agentsBad
 		f.mu.Unlock()
 		if _, err := f.tokens.Verify(strings.TrimPrefix(f.bearer, "Bearer ")); err != nil {
 			fail(http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		if bad {
+			fail(http.StatusBadGateway, "balance_unavailable")
 			return
 		}
 		if list != "" {
@@ -99,6 +118,20 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(`{"id":"0190a000-0000-7000-8000-000000000002","name":"new one","status":"active","wallet_address":"0x70997970C51812dc3A010C7d01b50e0d17dc79C8","key":"` + agentKey + `","key_prefix":"alw_ABCD","rules":{"per_purchase":"1.50","daily":"10.00","any_seller":false,"allowed_sellers":[],"blocked_categories":[],"version":1},"created_at":"2026-12-05T00:00:00Z"}`))
+	case "GET /v1/owners/me":
+		f.mu.Lock()
+		f.meReads++
+		email := f.email
+		f.mu.Unlock()
+		if _, err := f.tokens.Verify(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")); err != nil {
+			fail(http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		if email == "" {
+			fail(http.StatusInternalServerError, "internal_error")
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": owner, "email": email, "delivery_address": "", "created_at": "2026-12-05T00:00:00Z"})
 	case "GET /v1/issuer-connections":
 		if _, err := f.tokens.Verify(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")); err != nil {
 			fail(http.StatusUnauthorized, "unauthorized")
@@ -130,6 +163,27 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			f.mu.Unlock()
 			_, _ = w.Write([]byte(`{}`))
 		}
+	case "GET /v1/profile", "PUT /v1/profile":
+		if _, err := f.tokens.Verify(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")); err != nil {
+			fail(http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		if r.Header.Get("Idempotency-Key") == "reused-key" {
+			fail(http.StatusConflict, "idempotency_conflict")
+			return
+		}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if r.Method == http.MethodGet && f.profileBad {
+			fail(http.StatusInternalServerError, "internal_error")
+			return
+		}
+		if r.Method == http.MethodPut {
+			b, _ := json.Marshal(in)
+			f.profile = api.ProfileInput{}
+			_ = json.Unmarshal(b, &f.profile)
+		}
+		_ = json.NewEncoder(w).Encode(profileReply(f.profile))
 	case "DELETE /v1/issuer-connections/drizzle":
 		if r.Header.Get("Idempotency-Key") == "reused-key" {
 			fail(http.StatusConflict, "idempotency_conflict")
@@ -258,7 +312,7 @@ func TestLogin_SetsAHardenedCookieOrShowsAnError(t *testing.T) {
 // A TLS-terminating proxy hides r.TLS, so a hosted gateway marks every cookie write Secure: set, renew and clear.
 func TestSessionCookie_HostedAlwaysSecure(t *testing.T) {
 	g := newRig(t)
-	g.h = New(Deps{API: g.api, Tokens: g.toks, Hosted: true, PublicURL: "https://demo.example"})
+	g.h = New(Deps{API: g.api, Tokens: g.toks, Hosted: true, BaseURL: "https://demo.example"})
 	if c := g.login(t); !c.Secure {
 		t.Errorf("log-in cookie %+v is not Secure", c)
 	}
@@ -275,7 +329,7 @@ const signupDemo = "This is a demo: wallets hold testnet USDC and card money is 
 
 func TestSignup_Hosted_SaysItIsADemo(t *testing.T) {
 	g := newRig(t)
-	g.h = New(Deps{API: g.api, Tokens: g.toks, Hosted: true, PublicURL: "https://demo.example"})
+	g.h = New(Deps{API: g.api, Tokens: g.toks, Hosted: true, BaseURL: "https://demo.example"})
 	if body := g.do(http.MethodGet, "/signup", nil, nil).Body.String(); !strings.Contains(body, signupDemo) {
 		t.Errorf("hosted sign-up page lacks the demo sentence: %s", body)
 	}
@@ -288,7 +342,7 @@ const connectionsDemo = "Connect your own account on the Drizzle demo; its card 
 
 func TestConnections_Hosted_DrizzleOfferedWithDemoNote(t *testing.T) {
 	g := newRig(t)
-	g.h = New(Deps{API: g.api, Tokens: g.toks, Hosted: true, PublicURL: "https://demo.example"})
+	g.h = New(Deps{API: g.api, Tokens: g.toks, Hosted: true, BaseURL: "https://demo.example"})
 	body := g.do(http.MethodGet, "/connections", nil, g.login(t)).Body.String()
 	for _, want := range []string{connectionsDemo, `action="/connections"`, "Link Drizzle"} {
 		if !strings.Contains(body, want) {

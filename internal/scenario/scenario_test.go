@@ -3,6 +3,7 @@ package scenario
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -101,6 +102,27 @@ func TestShippedScenariosParse(t *testing.T) {
 		}
 		if _, err := Parse(data); err != nil {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// Shop3's catalog replaced the stamp NFTs with cats (cat-01 to cat-32), so a scenario that buys from the shop names a cat.
+func TestShippedScenarios_BuyOnlyCatsFromTheShop(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join("..", "..", "scenarios", "*.yaml"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("scenarios: %v, %d files", err, len(files))
+	}
+	nft := regexp.MustCompile(`/v1/nfts/([^/"\s]+)/purchase`)
+	cat := regexp.MustCompile(`^cat-(0[1-9]|[12][0-9]|3[0-2])$`)
+	for _, f := range files {
+		data, err := os.ReadFile(f) //nolint:gosec // globbed from the repo's scenarios
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range nft.FindAllStringSubmatch(string(data), -1) {
+			if !cat.MatchString(m[1]) {
+				t.Errorf("%s buys %q: not a Shop3 cat", filepath.Base(f), m[1])
+			}
 		}
 	}
 }

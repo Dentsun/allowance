@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"html"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -26,7 +27,10 @@ const (
 	nilUUID      = "00000000-0000-0000-0000-000000000000"
 	agentJSON    = `{"id":"` + agentID + `","name":"<script>alert(1)</script>","status":"active","wallet_address":"0xabc","key_prefix":"alw_ABCD","rules":{"per_purchase":"1.50","daily":"10.00","any_seller":false,"allowed_sellers":["seller.example"],"blocked_categories":[],"version":3},"created_at":"2026-12-05T00:00:00Z"}`
 	bothJSON     = `{"wallet":{"address":"0xabc","available":"12.50","reserved":"0.50","currency":"USDC"},"card":{"connected":true,"status":"active","available":"25.00","held":"1.25","currency":"USD"},"spent_today":"3.50"}`
-	runningJSON  = `{"id":"` + taskID + `","agent_id":"` + agentID + `","prompt":"buy the <b>NFT</b>","brain":"llm","status":"running","steps":3,"max_steps":30,"max_seconds":300,"cost":"0.10","max_cost":"0.50","summary":"","created_at":"2026-12-05T00:00:00Z","started_at":"2026-12-05T00:00:01Z","ended_at":null}`
+	noCardJSON   = `{"wallet":{"address":"0xabc","available":"12.50","reserved":"0.50","currency":"USDC"},"card":{"connected":false},"spent_today":"3.50"}`
+	cardOnJSON   = `{"wallet":{"address":"0xabc","available":"12.50","reserved":"0.50","currency":"USDC"},"card":{"connected":true,"status":"active","available":"5.00","held":"0.00","currency":"USD","last4":"4242"},"spent_today":"3.50"}`
+	drizzleJSON  = `[{"issuer":"drizzle","status":"active","account_id":"acct","base_url":"http://drizzle","client_id":"c","created_at":"2026-12-05T00:00:00Z","checked_at":null}]`
+	runningJSON  = `{"id":"` + taskID + `","agent_id":"` + agentID + `","prompt":"buy the <b>NFT</b>","brain":"llm","status":"running","steps":3,"max_steps":30,"max_seconds":300,"cost":"0.10","max_cost":"0.50","spent":[],"summary":"","created_at":"2026-12-05T00:00:00Z","started_at":"2026-12-05T00:00:01Z","ended_at":null}`
 	activityJSON = `[{"id":"` + newestRow + `","task_id":"` + taskID + `","kind":"tool_call","tool":"pay_x402","input":{"url":"http://seller/x"},"output":{"status":"declined"},"created_at":"2026-12-05T00:00:03Z"},` +
 		`{"id":"0190a000-0000-7000-8000-0000000000c1","task_id":null,"kind":"task","tool":"","input":{"event":"created"},"output":{"status":"queued"},"created_at":"2026-12-05T00:00:02Z"}]`
 	declinedJSON = `[{"id":"0190a000-0000-7000-8000-0000000000d1","agent_id":"` + agentID + `","seller_host":"seller.example","rail":"x402","source":"wallet","amount":"45.00","currency":"USDC","status":"declined","reason":"limit_exceeded","rule":"per_purchase_cap","subject":"","values":{"amount_micro":45000000,"cap_micro":40000000},"payment_ref":"","detail":{},"created_at":"2026-12-05T00:00:04Z","updated_at":"2026-12-05T00:00:04Z"}]`
@@ -48,7 +52,17 @@ type agentAPI struct {
 	moveRefusal                          string // a body allocations and returns answer with, "" for success
 	moveStatus                           int    // the refusal's status, 0 for 422
 	agentStatus                          string // the agent's status in reads, "" for active
+	connections                          string // the owner's issuer connections, "" for none
+	connectionsStatus                    int    // makes the connections read fail with this status, 0 for success
+	opening                              string // what the connect reply says became of the opening allocation, "" for allocated
+	profile                              string // the owner's checkout profile, "" for none saved
+	profileStatus                        int    // makes the profile read fail with this status, 0 for success
 }
+
+const (
+	noProfileJSON       = `{"name":"","email":"","phone":"","line_one":"","line_two":"","city":"","region":"","postal_code":"","country":"","complete":false,"missing":["name","email","line_one","city","region","postal_code","country"]}`
+	completeProfileJSON = `{"name":"Ada","email":"ada@example.com","phone":"","line_one":"1 Test Street","line_two":"","city":"Spring<b>field</b>","region":"OR","postal_code":"97477","country":"US","complete":true,"missing":[]}`
+)
 
 func (f *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	fail := func(status int, reason string) {
@@ -72,6 +86,29 @@ func (f *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Unlock()
 	base := "/v1/agents/" + agentID
 	switch r.Method + " " + strings.TrimPrefix(r.URL.Path, base) {
+	case "GET /v1/profile":
+		if f.profileStatus != 0 {
+			fail(f.profileStatus, "internal_error")
+			return
+		}
+		_, _ = w.Write([]byte(cmp.Or(f.profile, noProfileJSON)))
+	case "GET /v1/issuer-connections":
+		if f.connectionsStatus != 0 {
+			fail(f.connectionsStatus, "internal_error")
+			return
+		}
+		_, _ = w.Write([]byte(cmp.Or(f.connections, "[]")))
+	case "POST /issuer":
+		if f.moveRefusal != "" {
+			w.WriteHeader(cmp.Or(f.moveStatus, http.StatusUnprocessableEntity))
+			_, _ = w.Write([]byte(f.moveRefusal))
+			return
+		}
+		f.mu.Lock()
+		f.balances = cardOnJSON // the next read of the balances shows the new card
+		f.mu.Unlock()
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"issuer":"drizzle","status":"active","card":{"last4":"4242","expiry":"2812"},"opening_allocation":"` + cmp.Or(f.opening, "allocated") + `"}`))
 	case "GET ":
 		if f.agentStatus != "" {
 			_, _ = w.Write([]byte(strings.Replace(agentJSON, `"active"`, `"`+f.agentStatus+`"`, 1)))
@@ -394,7 +431,7 @@ func TestAgentPage_ForwardsOnlyTheKnownBrains(t *testing.T) {
 func TestAgentPage_FormTooLarge_413AndNothingSent(t *testing.T) {
 	g := newAgentRig(t)
 	big := url.Values{"prompt": {strings.Repeat("a", 200_000)}, "idem": {"k"}}
-	for _, path := range []string{"/tasks", "/rules", "/freeze", "/rotate", "/close", "/tasks/" + taskID + "/stop", "/card/allocate", "/card/return"} {
+	for _, path := range []string{"/tasks", "/rules", "/freeze", "/rotate", "/close", "/tasks/" + taskID + "/stop", "/card/allocate", "/card/return", "/card/connect"} {
 		rec := g.do(http.MethodPost, "/agents/"+agentID+path, big, g.cookie)
 		if rec.Code != http.StatusRequestEntityTooLarge {
 			t.Errorf("POST %s with 200 KB = %d, want 413", path, rec.Code)
@@ -409,7 +446,7 @@ func TestAgentPage_FormTooLarge_413AndNothingSent(t *testing.T) {
 
 func TestAgentPage_PostsRefuseACrossSiteOrigin(t *testing.T) {
 	g := newAgentRig(t)
-	for _, path := range []string{"/freeze", "/rules", "/rotate", "/close", "/tasks", "/tasks/" + taskID + "/stop"} {
+	for _, path := range []string{"/freeze", "/rules", "/rotate", "/close", "/tasks", "/tasks/" + taskID + "/stop", "/card/connect", "/card/allocate", "/card/return"} {
 		req := httptest.NewRequest(http.MethodPost, "/agents/"+agentID+path, strings.NewReader("idem=k"))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.Header.Set("Origin", "https://evil.example")
@@ -514,7 +551,7 @@ func TestAgentPage_ClosedAgentOffersNoActions(t *testing.T) {
 	if !strings.Contains(body, `<p class="label">Closed</p>`) {
 		t.Error("a closed agent says Closed, quietly")
 	}
-	for _, form := range []string{"/freeze", "/rotate", "/close", "/rules", `/tasks"`, "/card/allocate", "/card/return"} {
+	for _, form := range []string{"/freeze", "/rotate", "/close", "/rules", `/tasks"`, "/card/allocate", "/card/return", "/card/connect"} {
 		if strings.Contains(body, `action="/agents/`+agentID+form) {
 			t.Errorf("a closed agent still offers the %s form", form)
 		}
@@ -537,7 +574,7 @@ func TestAgentPage_CloseNeedsASessionAndSaysAReusedKey(t *testing.T) {
 	}
 }
 
-// mcpClientSection is the "Connect an MCP client" section of body, or "" when there is none. The page header shows the
+// mcpClientSection is the "Run this agent" section of body, or "" when there is none. The page header shows the
 // key's prefix, so the key checks look at this section only.
 func mcpClientSection(body string) string {
 	i := strings.Index(body, `id="mcp-client"`)
@@ -548,38 +585,119 @@ func mcpClientSection(body string) string {
 	return section
 }
 
-// P4: the hosted snippet tells a visitor how to connect a client, and never holds the agent's key.
-func TestAgentPage_Hosted_SnippetHasNoKey(t *testing.T) {
+// runPanelRig is the agent page rig for a gateway whose MCP address is base and shop is shopURL.
+func runPanelRig(t *testing.T, hosted bool, base, shopURL string) *agentRig {
+	t.Helper()
 	g := newAgentRig(t)
-	g.h = New(Deps{API: g.api, Tokens: g.api.tokens, Hosted: true, PublicURL: "https://demo.example"})
+	g.h = New(Deps{API: g.api, Tokens: g.api.tokens, Hosted: hosted, BaseURL: base, ShopURL: shopURL})
+	return g
+}
+
+// ADR 0075, P4: every agent's page tells its owner how to run it from their own Claude, from the configured addresses,
+// and never holds the agent's key.
+func TestAgentPage_RunPanel_RendersConfiguredURLs_NoKey(t *testing.T) {
+	for _, hosted := range []bool{false, true} {
+		g := runPanelRig(t, hosted, "http://127.0.0.1:8081", "https://shop.example")
+		base := "/agents/" + agentID
+		section := html.UnescapeString(mcpClientSection(g.do(http.MethodGet, base, nil, g.cookie).Body.String()))
+		for _, want := range []string{
+			`claude mcp add --transport http allowance http://127.0.0.1:8081/mcp --header "Authorization: Bearer <your agent key>"`,
+			`claude mcp add --transport http shop3 https://shop.example/mcp`,
+			"shown once", "Rotate key",
+		} {
+			if !strings.Contains(section, want) {
+				t.Errorf("hosted=%v: the run panel lacks %q: %s", hosted, want, section)
+			}
+		}
+		if linked := strings.Contains(section, clientGuideURL); linked != hosted {
+			t.Errorf("hosted=%v: the run panel links the client guide = %v, want only when hosted", hosted, linked)
+		}
+		for _, leak := range []string{agentKey, "alw_"} {
+			if strings.Contains(section, leak) {
+				t.Errorf("hosted=%v: the run panel holds %q", hosted, leak)
+			}
+		}
+
+		rotated := g.do(http.MethodPost, base+"/rotate", url.Values{"idem": {"k-rotate"}}, g.cookie).Body.String()
+		if n := strings.Count(rotated, agentKey); n != 1 {
+			t.Errorf("hosted=%v: the rotate reply shows the key %d times, want once, in the rotated panel", hosted, n)
+		}
+		if section := mcpClientSection(rotated); section == "" || strings.Contains(section, agentKey) {
+			t.Errorf("hosted=%v: after a rotate the run panel is missing or holds the key: %q", hosted, section)
+		}
+
+		g.api.agentStatus = "closed"
+		if mcpClientSection(g.do(http.MethodGet, base, nil, g.cookie).Body.String()) != "" {
+			t.Errorf("hosted=%v: a closed agent shows the run panel", hosted)
+		}
+	}
+}
+
+// With no shop URL configured the panel has no shop line, and it still shows the gateway line.
+func TestAgentPage_RunPanel_NoShopURL_NoShopLine(t *testing.T) {
+	g := runPanelRig(t, false, "https://allowance.example", "")
+	section := html.UnescapeString(mcpClientSection(g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()))
+	if !strings.Contains(section, "https://allowance.example/mcp") || strings.Contains(section, "shop3") {
+		t.Errorf("the run panel should name the gateway and no shop: %s", section)
+	}
+}
+
+// ADR 0075: the prompt to paste shows only while a task is queued for the agent.
+func TestAgentPage_RunPanel_PromptOnlyWithQueuedTask(t *testing.T) {
+	const prompt = "Call start_task, do the task it returns using the shop tools and pay_checkout, then call finish_task with a summary."
+	queued := strings.Replace(runningJSON, `"running"`, `"queued"`, 1)
+	for _, tc := range []struct {
+		name, tasks string
+		want        bool
+	}{
+		{name: "queued", tasks: "[" + queued + "]", want: true},
+		{name: "queued behind a finished one", tasks: "[" + strings.Replace(runningJSON, `"running"`, `"done"`, 1) + "," + queued + "]", want: true},
+		{name: "running", tasks: "[" + runningJSON + "]"},
+		{name: "none", tasks: "[]"},
+		{name: "unreadable", tasks: "not json"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := runPanelRig(t, false, "http://127.0.0.1:8081", "")
+			g.api.tasks = tc.tasks
+			section := html.UnescapeString(mcpClientSection(g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()))
+			if section == "" {
+				t.Fatal("no run panel")
+			}
+			if got := strings.Contains(section, prompt); got != tc.want {
+				t.Errorf("prompt shown = %v, want %v: %s", got, tc.want, section)
+			}
+			if got := strings.Contains(section, `data-copy="run-prompt"`); got != tc.want {
+				t.Errorf("prompt copy button shown = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// Every copy button names an element that exists once, and no two buttons share a target, on the agent page and on the
+// page that shows a rotated key.
+func TestAgentPage_CopyTargetsAreUnique(t *testing.T) {
+	g := runPanelRig(t, false, "http://127.0.0.1:8081", "https://shop.example")
+	g.api.tasks = "[" + strings.Replace(runningJSON, `"running"`, `"queued"`, 1) + "]"
 	base := "/agents/" + agentID
-	section := mcpClientSection(g.do(http.MethodGet, base, nil, g.cookie).Body.String())
-	for _, want := range []string{"https://demo.example/mcp", "ALLOWANCE_AGENT_KEY", clientGuideURL} {
-		if !strings.Contains(section, want) {
-			t.Errorf("the MCP client section lacks %q: %s", want, section)
+	pages := map[string]string{
+		"agent":   g.do(http.MethodGet, base, nil, g.cookie).Body.String(),
+		"rotated": g.do(http.MethodPost, base+"/rotate", url.Values{"idem": {"k-rotate-2"}}, g.cookie).Body.String(),
+	}
+	for name, body := range pages {
+		seen := map[string]bool{}
+		for _, m := range regexp.MustCompile(`data-copy="([^"]+)"`).FindAllStringSubmatch(body, -1) {
+			id := m[1]
+			if seen[id] {
+				t.Errorf("%s page: two copy buttons name %q", name, id)
+			}
+			seen[id] = true
+			if n := strings.Count(body, `id="`+id+`"`); n != 1 {
+				t.Errorf("%s page: copy target %q appears %d times, want once", name, id, n)
+			}
 		}
-	}
-	for _, leak := range []string{agentKey, "alw_"} {
-		if strings.Contains(section, leak) {
-			t.Errorf("the MCP client section holds %q", leak)
+		if len(seen) < 3 {
+			t.Errorf("%s page: only %d copy buttons", name, len(seen))
 		}
-	}
-
-	rotated := g.do(http.MethodPost, base+"/rotate", url.Values{"idem": {"k-rotate"}}, g.cookie).Body.String()
-	if n := strings.Count(rotated, agentKey); n != 1 {
-		t.Errorf("the rotate reply shows the key %d times, want once, in the rotated panel", n)
-	}
-	if section := mcpClientSection(rotated); section == "" || strings.Contains(section, agentKey) {
-		t.Errorf("after a rotate the MCP client section is missing or holds the key: %q", section)
-	}
-
-	g.api.agentStatus = "closed"
-	if mcpClientSection(g.do(http.MethodGet, base, nil, g.cookie).Body.String()) != "" {
-		t.Error("a closed agent shows the MCP client section")
-	}
-	plain := newAgentRig(t)
-	if mcpClientSection(plain.do(http.MethodGet, base, nil, plain.cookie).Body.String()) != "" {
-		t.Error("a gateway that is not hosted shows the MCP client section")
 	}
 }
 
@@ -730,6 +848,230 @@ func TestAgentPage_CardForms_OnlyOnAnActiveLink(t *testing.T) {
 			if strings.Contains(body, f) != tc.shown {
 				t.Errorf("%s: form %s shown = %v, want %v", tc.name, f, !tc.shown, tc.shown)
 			}
+		}
+	}
+}
+
+// The card well offers Connect card only to an active agent with no card whose owner has an active Drizzle link; with
+// no link it says so and points at Connections.
+func TestAgentPage_ConnectCardForm_OnlyWhenLinkedAndNoCard(t *testing.T) {
+	form := `action="/agents/` + agentID + `/card/connect"`
+	const noLinkText = `<a href="/connections">Link Drizzle</a>`
+	for _, tc := range []struct {
+		name, agent, card, connections string
+		shown, linkText                bool
+	}{
+		{"linked, active, no card", "", noCardJSON, drizzleJSON, true, false},
+		{"no connection", "", noCardJSON, "", false, true},
+		{"connection broken", "", noCardJSON, strings.Replace(drizzleJSON, `"active"`, `"broken"`, 1), false, true},
+		{"agent frozen", "frozen", noCardJSON, drizzleJSON, false, false},
+		{"agent closed", "closed", noCardJSON, drizzleJSON, false, false},
+		{"card already connected", "", bothJSON, drizzleJSON, false, false},
+		{"link closing", "", `{"wallet":{"address":"0xabc","available":"1.00","reserved":"0.00","currency":"USDC"},"card":{"connected":false,"status":"closing"}}`, drizzleJSON, false, false},
+	} {
+		g := newAgentRig(t)
+		g.api.agentStatus, g.api.balances, g.api.connections = tc.agent, tc.card, tc.connections
+		body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
+		if got := strings.Contains(body, form); got != tc.shown {
+			t.Errorf("%s: connect form shown = %v, want %v", tc.name, got, tc.shown)
+		}
+		if tc.shown && (!strings.Contains(body, "Opening amount (USD)") || !strings.Contains(body, ">Connect card<")) {
+			t.Errorf("%s: the form lacks its field or button", tc.name)
+		}
+		if got := strings.Contains(body, noLinkText); got != tc.linkText {
+			t.Errorf("%s: link to Connections shown = %v, want %v", tc.name, got, tc.linkText)
+		}
+	}
+}
+
+// A connections read that failed is not "not linked": the well offers neither the form nor the link, and says it could
+// not tell, instead of sending a linked owner to link Drizzle again.
+func TestAgentPage_ConnectCardForm_UnreadConnectionOffersNeitherFormNorLink(t *testing.T) {
+	g := newAgentRig(t)
+	g.api.balances, g.api.connectionsStatus = noCardJSON, http.StatusInternalServerError
+	rec := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie)
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK {
+		t.Fatalf("agent page = %d, want the page to render", rec.Code)
+	}
+	if strings.Contains(body, "/card/connect") || strings.Contains(body, `<a href="/connections">Link Drizzle</a>`) {
+		t.Error("an unread connection must not show the connect form or the Link Drizzle prompt")
+	}
+	if !strings.Contains(body, `<p class="hint">The Drizzle connection could not be read right now. Reload to try again.</p>`) {
+		t.Errorf("the well should say the connection could not be read: %s", body)
+	}
+}
+
+func TestAgentPage_ConnectCard_SendsTheFormsKeyAndShowsTheCard(t *testing.T) {
+	g := newAgentRig(t)
+	g.api.balances, g.api.connections = noCardJSON, drizzleJSON
+	rec := g.do(http.MethodPost, "/agents/"+agentID+"/card/connect", url.Values{"amount": {" 50.00 "}, "idem": {"connect-key"}}, g.cookie)
+	call := "POST /v1/agents/" + agentID + "/issuer"
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.Contains(body, "Card connected.") || g.api.keys[call] != "connect-key" || g.api.bodies[call] != `{"opening_allocation":"50.00"}`+"\n" {
+		t.Errorf("%d key %q body %q", rec.Code, g.api.keys[call], g.api.bodies[call])
+	}
+	if !strings.Contains(body, `<span class="code">•••• 4242</span>`) || strings.Contains(body, `/card/connect"`) {
+		t.Errorf("the page should show the new card and no connect form: %s", body)
+	}
+}
+
+func TestAgentPage_ConnectCard_RefusedOpeningAllocationSaysSo(t *testing.T) {
+	g := newAgentRig(t)
+	g.api.balances, g.api.connections, g.api.opening = noCardJSON, drizzleJSON, "refused"
+	body := g.do(http.MethodPost, "/agents/"+agentID+"/card/connect", url.Values{"amount": {"500.00"}, "idem": {"k"}}, g.cookie).Body.String()
+	if !strings.Contains(body, "Card connected, but the opening amount was not added") {
+		t.Errorf("a connected card without its opening money should say so: %s", body)
+	}
+}
+
+// A refusal shows the API's sentence and leaves the typed amount in the form; an unknown outcome also keeps the key.
+func TestAgentPage_ConnectCard_RefusalShowsTheErrorAndKeepsTheAmount(t *testing.T) {
+	idem := regexp.MustCompile(`name="idem" value="([^"]*)"`)
+	for _, tc := range []struct {
+		name, body string
+		status     int
+		keepKey    bool
+	}{
+		{"insufficient funds", `{"reason":"insufficient_funds","message":"There is not enough money at the issuer for this move."}`, 0, false},
+		{"already connected", `{"reason":"already_connected","message":"This agent already has a card."}`, http.StatusConflict, false},
+		{"invalid amount", `{"reason":"invalid_request","message":"The request is not valid."}`, http.StatusBadRequest, false},
+		{"issuer unavailable", `{"reason":"issuer_unavailable","message":"The issuer could not be reached or answered with an error. Try again."}`, http.StatusBadGateway, true},
+	} {
+		g := newAgentRig(t)
+		g.api.balances, g.api.connections = noCardJSON, drizzleJSON
+		g.api.moveRefusal, g.api.moveStatus = tc.body, tc.status
+		page := g.do(http.MethodPost, "/agents/"+agentID+"/card/connect", url.Values{"amount": {"500.00"}, "idem": {"connect-key"}}, g.cookie).Body.String()
+		if strings.Contains(page, "Card connected") || !strings.Contains(page, `class="error"`) {
+			t.Errorf("%s: want an error and no success notice: %s", tc.name, page)
+		}
+		form := page[strings.Index(page, `action="/agents/`+agentID+`/card/connect"`):]
+		form = form[:strings.Index(form, "</form>")]
+		key := idem.FindStringSubmatch(form)
+		if !strings.Contains(form, `value="500.00"`) || key == nil || (key[1] == "connect-key") != tc.keepKey {
+			t.Errorf("%s: the form should keep the amount (key kept = %v): %s", tc.name, tc.keepKey, form)
+		}
+	}
+	g := newAgentRig(t)
+	g.api.balances, g.api.connections = noCardJSON, drizzleJSON
+	if body := g.do(http.MethodPost, "/agents/"+agentID+"/card/connect", url.Values{"amount": {"1.00"}, "idem": {"reused-key"}}, g.cookie).Body.String(); !strings.Contains(body, "already submitted") {
+		t.Errorf("a reused key should ask for a reload: %s", body)
+	}
+}
+
+func TestAgentPage_RulesRow_SpacesTheCardDigits(t *testing.T) {
+	g := newAgentRig(t)
+	g.api.balances = cardOnJSON
+	body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
+	if !strings.Contains(body, `Card and USDC wallet <span class="code">•••• 4242</span>`) {
+		t.Error("the Rules row runs the card digits into the words before them")
+	}
+}
+
+func TestAgentPage_ShipsToCityAndRegion(t *testing.T) {
+	g := newAgentRig(t)
+	g.api.profile = completeProfileJSON
+	body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
+	if !strings.Contains(body, "Ships to Spring&lt;b&gt;field&lt;/b&gt;, OR") || strings.Contains(body, "No checkout profile") {
+		t.Fatalf("the page should say where goods ship: %s", body)
+	}
+	if strings.Contains(body, "1 Test Street") || strings.Contains(body, "97477") || strings.Contains(body, "ada@example.com") {
+		t.Error("the agent page shows more of the profile than the city and region")
+	}
+}
+
+func TestAgentPage_NoProfileLinksToProfile(t *testing.T) {
+	g := newAgentRig(t)
+	body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
+	for _, want := range []string{"No checkout profile: goods purchases are declined until you add one.", `<a href="/profile">Add a profile</a>`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the page lacks %s", want)
+		}
+	}
+	if strings.Contains(body, "Ships to") {
+		t.Error("an incomplete profile ships nowhere")
+	}
+}
+
+func TestAgentPage_ProfileReadFailsShowsNoLineAndNoUnread(t *testing.T) {
+	g := newAgentRig(t)
+	g.api.profileStatus = http.StatusInternalServerError
+	rec := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie)
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK {
+		t.Fatalf("%d: %s", rec.Code, body)
+	}
+	for _, unwanted := range []string{"Ships to", "No checkout profile", "Some of this page could not be read"} {
+		if strings.Contains(body, unwanted) {
+			t.Errorf("the page says %q after a failed profile read", unwanted)
+		}
+	}
+}
+
+func TestAgentPage_TaskRowShowsSpentAndModelCostEachWithAnInfoControl(t *testing.T) {
+	g := newAgentRig(t)
+	both := strings.Replace(runningJSON, `"spent":[]`, `"spent":[{"amount":"18.00","currency":"USD"},{"amount":"1.00","currency":"USDC"}]`, 1)
+	g.api.tasks = "[" + both + "]"
+	body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
+	for _, want := range []string{
+		"18.00 USD, 1.00 USDC", "0.10 of 0.50 USD",
+		`popovertarget="spent-info"`, `id="spent-info" popover`, `aria-describedby="spent-info"`,
+		`popovertarget="model-cost-info"`, `id="model-cost-info" popover`, `aria-describedby="model-cost-info"`,
+		"paid in approved purchases during this task",
+		"the AI model cost to run this task, as reported by the runner, against the task&#39;s cap; a task you drive from your own Claude reports none",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the task row lacks %q", want)
+		}
+	}
+	if strings.Contains(body, "nothing") {
+		t.Error("a task that spent says what, not nothing")
+	}
+}
+
+func TestAgentPage_TaskRowSpentIsNothingWhenNoPurchase(t *testing.T) {
+	g := newAgentRig(t)
+	body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
+	if !strings.Contains(body, ">nothing<") {
+		t.Errorf("a task with no purchase should say nothing: %s", body)
+	}
+}
+
+func TestAgentPage_TaskRowInfoControlsAreOnePerTable(t *testing.T) {
+	g := newAgentRig(t)
+	g.api.tasks = "[" + runningJSON + "," + strings.Replace(runningJSON, taskID, "0190a000-0000-7000-8000-0000000000a2", 1) + "]"
+	body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
+	if n := strings.Count(body, `id="spent-info"`); n != 1 {
+		t.Errorf("%d spent-info popovers, want 1: a repeated id would open the wrong one", n)
+	}
+}
+
+func TestAgentPage_TodayBandHasAnInfoControl(t *testing.T) {
+	g := newAgentRig(t)
+	body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
+	for _, one := range []string{`popovertarget="today-info"`, `id="today-info"`} {
+		if n := strings.Count(body, one); n != 1 {
+			t.Errorf("%d of %s, want exactly 1: a repeated id opens the wrong note", n, one)
+		}
+	}
+	for _, want := range []string{`id="today-info" popover`, `aria-describedby="today-info"`, `aria-label="About Left to spend today"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the Today band lacks %s", want)
+		}
+	}
+	start := strings.Index(body, `id="today-info"`)
+	if start < 0 {
+		t.Fatal("no Today note")
+	}
+	note := body[start : start+strings.Index(body[start:], "</div>")]
+	for _, want := range []string{"daily limit", "midnight UTC", "card", "USDC wallet"} {
+		if !strings.Contains(note, want) {
+			t.Errorf("the Today note does not name %q: %s", want, note)
+		}
+	}
+	for _, bad := range []string{"Card $", "USDC $", "spent of a"} {
+		if strings.Contains(note, bad) {
+			t.Errorf("the Today note repeats %q, which a text search of the band would then find twice", bad)
 		}
 	}
 }

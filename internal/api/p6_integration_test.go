@@ -152,7 +152,7 @@ func TestV1_MutatingRoutesNeedAnIdempotencyKey(t *testing.T) {
 			}
 		}
 	}
-	if n != 16 {
+	if n != 17 {
 		t.Errorf("checked only %d mutating routes", n)
 	}
 }

@@ -1,4 +1,5 @@
-/* Allowance pages, built on tokens.css (theme "allowance"): translucent white layers over near-black, no blur. */
+/* Allowance pages, built on tokens.css (theme "allowance"): flat solid panels with a 1px edge, no translucency, no
+   blur (ADR 0076). The white filled primary is the only bright object; blue is for links, the bar and focus. */
 
 *, *::before, *::after { box-sizing: border-box; }
 html, body { background: var(--bg); }
@@ -11,26 +12,28 @@ p { margin: 0; }
 
 /* Frame: a left rail on desktop, a top bar on a phone. */
 .shell { display: flex; min-height: 100vh; }
-.rail { flex: 0 0 232px; padding: var(--space-5) var(--space-4); background: rgba(255,255,255,0.02); border-right: 1px solid var(--veil-edge); display: flex; flex-direction: column; gap: var(--space-6); }
+.rail { flex: 0 0 232px; padding: var(--space-5) var(--space-4); background: var(--bg); border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: var(--space-6); }
 .brand { display: flex; align-items: center; gap: 10px; padding: 0 var(--space-2); color: var(--ink); font-weight: 600; font-size: 17px; letter-spacing: -0.01em; }
 .brand::before { content: ""; width: 14px; height: 14px; border-radius: var(--radius-full); border: 3px solid var(--ink); }
 .brand:hover { text-decoration: none; }
 .nav { display: flex; flex-direction: column; gap: 2px; }
 .nav a { display: flex; align-items: center; gap: 10px; padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); font-size: 14px; font-weight: 500; color: var(--ink-muted); }
 .nav a:hover { color: var(--ink); text-decoration: none; }
-.nav a[aria-current="page"] { color: var(--ink); background: rgba(255,255,255,0.07); box-shadow: inset 0 1px 0 rgba(255,255,255,0.05); }
-.account { margin-top: auto; padding: var(--space-3); border-radius: 10px; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.06); }
+.nav a[aria-current="page"] { color: var(--ink); background: var(--surface-raised); }
+.account { margin-top: auto; padding: var(--space-3); border-radius: 10px; background: var(--surface); border: 1px solid var(--line); }
+.account-email { display: block; margin-bottom: var(--space-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; line-height: 16px; color: var(--ink-muted); }
 .main { flex: 1 1 auto; min-width: 0; max-width: 1048px; padding: 40px var(--space-7) var(--space-9); display: flex; flex-direction: column; gap: var(--space-5); }
 
 @media (max-width: 760px) {
   .shell { flex-direction: column; }
-  .rail { flex: none; flex-direction: row; align-items: center; gap: var(--space-4); padding: var(--space-3) var(--space-4); border-right: 0; border-bottom: 1px solid var(--veil-edge); }
-  .nav { flex-direction: row; }
+  .rail { flex: none; flex-direction: row; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); padding: var(--space-3) var(--space-4); border-right: 0; border-bottom: 1px solid var(--line); }
+  .nav { flex-direction: row; flex-wrap: wrap; min-width: 0; }
   .account { margin: 0 0 0 auto; padding: 0; background: none; border: 0; }
+  .account-email { display: none; }
   .main { padding: var(--space-5) var(--space-4) var(--space-8); }
 }
 
-/* Page titles are the only headers without a band. */
+/* Page titles. */
 .page-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: var(--space-4); }
 .page-title { display: flex; flex-direction: column; gap: var(--space-1); }
 h1 { margin: 0; font-size: 28px; line-height: 34px; font-weight: 600; letter-spacing: -0.02em; }
@@ -38,23 +41,26 @@ h1 { margin: 0; font-size: 28px; line-height: 34px; font-weight: 600; letter-spa
 .back { font-size: 13px; line-height: 20px; font-weight: 500; }
 .page { display: flex; flex-direction: column; gap: var(--space-5); }
 .stack { display: flex; flex-direction: column; gap: 10px; }
-.stack.tight { gap: var(--space-2); }
-.divided { border-top: 1px solid var(--veil-edge); padding-top: 20px; gap: var(--space-2); }
+.divided { border-top: 1px solid var(--line); padding-top: 20px; gap: var(--space-2); }
 
-/* Panels: a veil with a header band and an icon chip. */
-.panel { background: var(--veil); border: 1px solid var(--veil-edge); border-radius: var(--radius-md); box-shadow: inset 0 1px 0 rgba(255,255,255,0.04), 0 8px 24px rgba(0,0,0,0.35); overflow: hidden; }
-.panel.once { background: rgba(255,255,255,0.055); border-color: rgba(255,255,255,0.1); box-shadow: inset 0 1px 0 rgba(255,255,255,0.06), var(--shadow-pop); }
+/* Panels: one solid surface with a 1px edge; the head is a title over a hairline, with no fill and no icon. */
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.panel.once { background: var(--surface-raised); border: 1px solid var(--edge); }
 .panel.narrow { max-width: 440px; }
-.panel-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3) 20px; background: var(--veil-band); border-bottom: 1px solid var(--veil-edge); }
-.panel-head h2 { margin: 0; display: flex; align-items: center; gap: 10px; font-size: 14px; line-height: 20px; font-weight: 600; }
-.chip { width: 28px; height: 28px; border-radius: var(--radius-sm); background: rgba(255,255,255,0.07); box-shadow: inset 0 1px 0 rgba(255,255,255,0.06); display: inline-flex; align-items: center; justify-content: center; color: var(--ink); }
+.panel-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3) 20px; border-bottom: 1px solid var(--line); }
+.panel-head h2 { margin: 0; font-size: 15px; line-height: 24px; font-weight: 600; }
 .panel-body { padding: 20px; display: flex; flex-direction: column; gap: 20px; }
 .panel-note { padding: var(--space-3) 20px 0; }
 .meta-link { font-size: 13px; line-height: 20px; font-weight: 500; }
-.divided-top { border-top: 1px solid var(--veil-edge); }
-.panel-foot { border-top: 1px solid var(--veil-edge); padding-top: var(--space-4); display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--space-3); }
+.divided-top { border-top: 1px solid var(--line); }
+.panel-foot { border-top: 1px solid var(--line); padding-top: var(--space-4); display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--space-3); }
 .two-up { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: var(--space-5); align-items: start; }
 .empty { color: var(--ink-muted); }
+
+/* KPI strips: connected cells, the 1px gaps drawn by the line colour behind them. */
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.kpi { padding: var(--space-4) 20px; background: var(--surface); display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
+.kpis > p { grid-column: 1 / -1; padding: var(--space-3) 20px; background: var(--surface); }
 
 /* Text roles. Status is plain text: only exceptions are named, in warning or negative. */
 .meta, .hint { font-size: 12px; line-height: 16px; color: var(--ink-muted); }
@@ -67,13 +73,14 @@ h1 { margin: 0; font-size: 28px; line-height: 34px; font-weight: 600; letter-spa
 .code { font-family: var(--font-mono); font-weight: 500; font-size: 12px; line-height: 16px; color: var(--ink-muted); }
 .mono { font-family: var(--font-mono); font-weight: 500; font-size: 13px; line-height: 20px; word-break: break-all; }
 
-/* Lists: a column-header row in the band fill, hairlines between rows. */
+/* Lists: muted column headers with no fill, hairlines between rows, right-aligned figures, a quiet solid hover. */
 .table-wrap { overflow-x: auto; }
 table.list { width: 100%; min-width: 640px; border-collapse: collapse; }
-.list th { padding: var(--space-2) 20px; background: var(--veil-band); border-bottom: 1px solid var(--veil-edge); font-size: 12px; line-height: 16px; font-weight: 500; color: var(--ink-muted); text-align: left; }
-.list td { padding: var(--space-4) 20px; border-top: 1px solid var(--veil-edge); vertical-align: middle; font-size: 14px; }
+.list th { padding: var(--space-2) 20px; border-bottom: 1px solid var(--line); font-size: 12px; line-height: 16px; font-weight: 500; color: var(--ink-muted); text-align: left; }
+.list td { padding: var(--space-3) 20px; border-top: 1px solid var(--line); vertical-align: middle; font-size: 14px; }
 .list tr:first-child td { border-top: 0; }
-.list tr.quiet td { background: rgba(255,255,255,0.02); color: var(--ink-muted); }
+.list tbody tr:hover td { background: var(--surface-raised); }
+.list tr.quiet td { color: var(--ink-muted); }
 .list .num { text-align: right; }
 .cell { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .cell.end { align-items: flex-end; }
@@ -85,24 +92,21 @@ table.list { width: 100%; min-width: 640px; border-collapse: collapse; }
 .fields dt { font-size: 13px; line-height: 20px; color: var(--ink-muted); }
 .fields dd { margin: 0; }
 .rows { margin: 0; }
-.rows div { display: flex; justify-content: space-between; gap: var(--space-4); padding: var(--space-3) 20px; border-bottom: 1px solid var(--veil-edge); font-size: 14px; }
+.rows div { display: flex; justify-content: space-between; gap: var(--space-4); padding: var(--space-3) 20px; border-bottom: 1px solid var(--line); font-size: 14px; }
 .rows div:last-child { border-bottom: 0; }
 .rows dt { color: var(--ink-muted); }
 .rows dd { margin: 0; text-align: right; }
 
-/* Wells hold one object inside a panel: a key, a wallet. */
-.well { flex: 1 1 320px; min-width: 0; padding: var(--space-3) 14px; background: var(--well); border: 1px solid rgba(255,255,255,0.06); border-radius: 10px; font-family: var(--font-mono); font-weight: 500; font-size: 13px; line-height: 20px; word-break: break-all; }
-.well-box { padding: var(--space-4); background: var(--well); border: 1px solid rgba(255,255,255,0.06); border-radius: 10px; display: flex; flex-direction: column; gap: var(--space-2); }
+/* Wells hold one object inside a panel: a key, a command, a wallet. */
+.well { flex: 1 1 320px; min-width: 0; padding: var(--space-3) 14px; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius-sm); font-family: var(--font-mono); font-weight: 500; font-size: 13px; line-height: 20px; word-break: break-all; }
+.well-box { padding: var(--space-4); background: transparent; border: 1px solid var(--line); border-radius: var(--radius-sm); display: flex; flex-direction: column; gap: var(--space-2); }
 .well-head { display: flex; justify-content: space-between; gap: var(--space-3); font-size: 13px; line-height: 20px; color: var(--ink-muted); }
-.with-icon { display: inline-flex; align-items: center; gap: var(--space-2); }
 
-/* Today: one headline figure, the line it comes from, and a bar of the limit spent. */
-.today { flex-direction: row; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: var(--space-6); padding: 28px var(--space-5); }
+/* Today: a bar of the spend, card then USDC. */
 .bar { width: 100%; height: 6px; }
-.bar-track { fill: rgba(255,255,255,0.1); }
+.bar-track { fill: var(--line); }
 .bar-card { fill: var(--highlight); }
 .bar-wallet { fill: var(--accent); }
-.bar-group { flex: 1 1 300px; max-width: 440px; }
 .legend { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); margin: 0; padding: 0; list-style: none; font-size: 13px; line-height: 20px; color: var(--ink-muted); }
 .swatch { display: inline-block; width: 10px; height: 10px; margin-right: var(--space-2); border-radius: 2px; }
 .swatch-card { background: var(--highlight); }
@@ -110,21 +114,19 @@ table.list { width: 100%; min-width: 640px; border-collapse: collapse; }
 
 /* The live activity log: rows are built as text by activity.js. */
 .activity { list-style: none; margin: var(--space-3) 0 0; padding: 0; }
-.activity li { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-3); align-items: baseline; padding: 10px 20px; border-top: 1px solid var(--veil-edge); font-size: 14px; }
+.activity li { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-3); align-items: baseline; padding: 10px 20px; border-top: 1px solid var(--line); font-size: 14px; }
 .activity:empty::after { content: "No activity yet."; display: block; padding: var(--space-3) 20px var(--space-5); color: var(--ink-muted); font-size: 14px; }
 .activity time { font-size: 12px; color: var(--ink-muted); font-variant-numeric: tabular-nums; }
 code.io { max-width: 24rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 500 12px/16px var(--font-mono); color: var(--ink-muted); }
 .well-box .code { word-break: break-all; }
 .copy-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); }
 
-/* Buttons: one filled primary per screen; the rest are a 6% fill with a 16% edge. */
-.btn { display: inline-flex; align-items: center; height: 40px; padding: 0 var(--space-4); border-radius: var(--radius-sm); background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.16); box-shadow: inset 0 1px 0 rgba(255,255,255,0.05); color: var(--ink); font: 500 14px/1 var(--font-sans); cursor: pointer; white-space: nowrap; }
-.btn:hover { text-decoration: none; background: rgba(255,255,255,0.1); }
-.btn.primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; box-shadow: none; }
-.btn.primary:hover { background: var(--accent); filter: brightness(1.05); }
-.btn.danger { border-color: color-mix(in srgb, var(--negative) 45%, transparent); background: color-mix(in srgb, var(--negative) 7%, transparent); color: var(--negative); }
-.btn.small { height: 36px; padding: 0 14px; }
-.btn.tall { height: 44px; padding: 0 20px; }
+/* Buttons: one height and one radius. One filled primary per screen; the rest are ghosts with an edge. */
+.btn { display: inline-flex; align-items: center; justify-content: center; height: var(--control-height); padding: 0 var(--space-4); border-radius: var(--radius-sm); background: transparent; border: 1px solid var(--edge); color: var(--ink); font: 500 14px/1 var(--font-sans); cursor: pointer; white-space: nowrap; }
+.btn:hover { text-decoration: none; background: var(--surface-raised); }
+.btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.btn.primary:hover { background: var(--accent); filter: brightness(0.9); }
+.btn.danger { background: transparent; border-color: var(--edge); color: var(--negative); }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .link-button { padding: 0; background: none; border: 0; color: var(--highlight); font: 500 13px/16px var(--font-sans); cursor: pointer; }
 .actions { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: flex-start; }
@@ -134,21 +136,26 @@ code.io { max-width: 24rem; overflow: hidden; text-overflow: ellipsis; white-spa
 .confirm-close { position: relative; }
 .confirm-close summary { list-style: none; }
 .confirm-close summary::-webkit-details-marker { display: none; }
-.popover { position: absolute; right: 0; top: 48px; z-index: 1; width: min(280px, calc(100vw - 32px)); padding: var(--space-4); background: var(--surface-raised); border: 1px solid var(--veil-edge); border-radius: 10px; box-shadow: var(--shadow-pop); display: flex; flex-direction: column; gap: var(--space-3); font-size: 13px; line-height: 20px; }
+.popover { position: absolute; right: 0; top: 48px; z-index: 1; width: min(280px, calc(100vw - 32px)); padding: var(--space-4); background: var(--surface-raised); border: 1px solid var(--edge); border-radius: 10px; box-shadow: var(--shadow-pop); display: flex; flex-direction: column; gap: var(--space-3); font-size: 13px; line-height: 20px; }
 
-/* Forms: inputs keep a strong edge. */
+/* The "i" beside a figure's label opens a native popover: no script. */
+.info { width: 18px; height: 18px; margin-left: var(--space-1); padding: 0; border: 1px solid var(--edge); border-radius: var(--radius-full); background: transparent; color: var(--ink-muted); font: italic 600 11px/1 var(--font-sans); cursor: pointer; vertical-align: middle; }
+.info:hover { color: var(--ink); }
+.info-pop { width: min(320px, calc(100vw - 32px)); padding: var(--space-4); background: var(--surface-raised); color: var(--ink); border: 1px solid var(--edge); border-radius: 10px; box-shadow: var(--shadow-pop); font-size: 13px; line-height: 20px; }
+
+/* Forms: inputs keep a strong edge and match the buttons' height, so form rows align. */
 .form-row { display: flex; flex-wrap: wrap; gap: var(--space-4); align-items: flex-end; }
-.input { display: flex; flex-direction: column; gap: 6px; flex: 1 1 220px; font-size: 13px; line-height: 20px; font-weight: 500; }
-.input textarea, .input select { padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); border: 1px solid var(--ink-muted); background: rgba(0,0,0,0.3); color: var(--ink); font: 400 14px/20px var(--font-sans); }
-.input select { height: 44px; }
+.input { display: flex; flex-direction: column; gap: 6px; font-size: 13px; line-height: 20px; font-weight: 500; }
+.form-row > .input { flex: 1 1 220px; }
+.input textarea, .input select { padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); border: 1px solid var(--ink-muted); background: var(--bg); color: var(--ink); font: 400 14px/20px var(--font-sans); }
+.input select { height: var(--control-height); }
 .input textarea:focus, .input select:focus { outline: none; border-color: var(--focus); box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--focus); }
-.input input { height: 44px; padding: 0 var(--space-3); border-radius: var(--radius-sm); border: 1px solid var(--ink-muted); background: rgba(0,0,0,0.3); color: var(--ink); font: 400 14px var(--font-sans); }
+.input input { height: var(--control-height); padding: 0 var(--space-3); border-radius: var(--radius-sm); border: 1px solid var(--ink-muted); background: var(--bg); color: var(--ink); font: 400 14px var(--font-sans); }
 .input input.mono { font: 500 13px var(--font-mono); }
 .input input:focus { outline: none; border-color: var(--focus); box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--focus); }
 .check { display: flex; align-items: center; gap: 10px; font-size: 14px; cursor: pointer; }
 .check input { width: 20px; height: 20px; margin: 0; accent-color: var(--highlight); }
 .confirm { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-4); }
-.confirm .btn { height: 44px; padding: 0 22px; }
 
 @media (prefers-reduced-motion: no-preference) {
   .btn, .nav a { transition: background-color 150ms ease-out, color 150ms ease-out; }
