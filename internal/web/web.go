@@ -33,20 +33,24 @@ type Deps struct {
 	Tokens *owners.Tokens
 	// Hosted marks the public demo (ADR 0053): Secure cookies, the demo sentences and the MCP client snippet.
 	Hosted bool
-	// PublicURL is the gateway's public address, without a trailing slash; the snippet's MCP URL is built on it.
-	PublicURL string
+	// BaseURL is where an MCP client reaches the gateway, without a trailing slash (config.Config.BaseURL): the run
+	// panel's MCP URL is built on it.
+	BaseURL string
+	// ShopURL is the shop the run panel names for the owner's own MCP client; empty shows no shop line (ADR 0075).
+	ShopURL string
 }
 
 type server struct {
-	api       http.Handler
-	tokens    *owners.Tokens
-	hosted    bool
-	publicURL string
+	api     http.Handler
+	tokens  *owners.Tokens
+	hosted  bool
+	baseURL string
+	shopURL string
 }
 
 // New returns the page routes in front of d.API: what the pages do not serve goes to it unchanged.
 func New(d Deps) http.Handler {
-	s := &server{api: d.API, tokens: d.Tokens, hosted: d.Hosted, publicURL: d.PublicURL}
+	s := &server{api: d.API, tokens: d.Tokens, hosted: d.Hosted, baseURL: d.BaseURL, shopURL: d.ShopURL}
 	mux := http.NewServeMux()
 	mux.Handle("/", d.API)
 	// Every page route goes through the browser cross-origin check; it exempts GET and answers 403 to a POST

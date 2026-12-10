@@ -194,7 +194,7 @@ func run() error {
 		MCP: mcp.NewHandler(mcp.Deps{Pool: pool, Pay: pay, Reader: balances, Tasks: taskSvc, Limit: agentLimit})})
 	srv := &http.Server{
 		Addr:              net.JoinHostPort(cfg.HTTPHost, strconv.Itoa(cfg.HTTPPort)),
-		Handler:           web.New(web.Deps{API: router, Tokens: tokens, Hosted: cfg.Hosted, PublicURL: cfg.PublicURL}),
+		Handler:           web.New(web.Deps{API: router, Tokens: tokens, Hosted: cfg.Hosted, BaseURL: cfg.BaseURL(), ShopURL: cfg.ShopURL}),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
