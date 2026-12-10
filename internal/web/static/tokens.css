@@ -1,5 +1,6 @@
-/* Drizzle, Allowance and Shop3 design tokens. Generated from tokens.json.
- Set <html data-theme="drizzle|allowance|shop">. Drizzle is the default.
+/* Drizzle, Allowance and Shop3 design tokens. Generated from tokens.json; the Allowance block was then refreshed by
+ hand for the new design (ADR 0076) and no longer matches tokens.json. The shared palette and the Drizzle and Shop
+ blocks are unchanged. Set <html data-theme="drizzle|allowance|shop">. Drizzle is the default.
  Put this file and the fonts/ folder next to each other in the app static/ folder. */
 
 @font-face { font-family: "Inter"; src: url("fonts/InterVariable.woff2") format("woff2"); font-weight: 100 900; font-style: normal; font-display: swap; }
@@ -59,27 +60,21 @@
 }
 
 :root[data-theme="allowance"] {
-  --bg: #0a0b0f;
-  --surface: #12141a;
-  --surface-raised: #1a1d26;
-  --line: #262a35;
-  --ink: #f4f5f7;
-  --ink-muted: #9aa1b2;
-  --accent: #f4f5f7;
-  --accent-ink: #0a0b0f;
-  --accent-soft: #151b31;
+  --bg: #08090c;
+  --surface: #0e1015;
+  --surface-raised: #14171e;
+  --line: #1d212b;
+  --edge: #2f3544;
+  --ink: #f2f3f6;
+  --ink-muted: #a8afc0;
+  --accent: #f2f3f6;
+  --accent-ink: #08090c;
   --highlight: #7aa2ff;
   --positive: #4ade9a;
   --negative: #ff6b72;
   --warning: #f5b94c;
   --focus: #7aa2ff;
-  --veil: rgba(255,255,255,0.035);
-  --veil-band: rgba(255,255,255,0.03);
-  --veil-edge: rgba(255,255,255,0.08);
-  --well: rgba(0,0,0,0.28);
-  --glass: rgba(255,255,255,0.06);
-  --glass-edge: rgba(255,255,255,0.12);
-  --shadow-card: 0 0 0 1px #262a35;
+  --control-height: 40px;
   --shadow-pop: 0 12px 32px rgba(0,0,0,0.6);
 }
 

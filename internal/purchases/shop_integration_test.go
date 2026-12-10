@@ -27,7 +27,9 @@ const shopMerchant = "shop3"
 // so the card path meets the same wire as the real shop:
 //   - the session follows internal/api/checkout_wire.go SessionBody;
 //   - complete follows internal/api/complete.go completeReply and notReadyBody;
-//   - the token call follows internal/api/acquirer.openapi.yaml PaymentTokenRequest and PaymentToken.
+//   - the token call follows internal/api/acquirer.openapi.yaml PaymentTokenRequest and PaymentToken;
+//   - the update follows internal/checkout/shipto.go: a goods session is not ready for payment until it has an address,
+//     the reply does not echo the buyer or the address, and a key reused with another body is a 422.
 //
 // It models these rules of Shop3's: only a 200 complete is stored, under its key and the fingerprint handler_id plus
 // token; a 409 is answered before any payment is recorded and carries the order once the session has completed; a
@@ -58,21 +60,28 @@ type testShop struct {
 	sessionReads int
 	seq          int
 	traced       map[string]string // "METHOD /path" to the traceparent that request carried
+	updateKeys   []string
+	updateBodies [][]byte
+	updateSeen   map[string][]byte // the update's idempotency key to the body it first came with
+	calls        []string          // read, update, token and complete, in the order the shop saw them
 
-	priceBump   bool                // the total rises by 100 cents after the first read of a session
-	psp         string              // the provider the sessions name; empty means mock
-	code        string              // a response code that overrides the card's own
-	timeouts    int                 // completes left that authorize, keep the payment pending and answer 503
-	drop        int                 // completes left that are cut off mid-reply, unprocessed
-	tokenStatus int                 // a status the token call answers instead of minting; 0 means mint
-	onToken     func(*http.Request) // runs before a 201 token reply is written
-	onPaid      func(*http.Request) // runs after a complete is processed and before its reply is written
+	priceBumpAfter int                 // the total rises by 100 cents after this read of a session; 0 means never
+	updateStatus   int                 // a status the update answers instead of 200; 0 means 200
+	ignoreAddress  bool                // an update's address does not make the session ready
+	psp            string              // the provider the sessions name; empty means mock
+	code           string              // a response code that overrides the card's own
+	timeouts       int                 // completes left that authorize, keep the payment pending and answer 503
+	drop           int                 // completes left that are cut off mid-reply, unprocessed
+	tokenStatus    int                 // a status the token call answers instead of minting; 0 means mint
+	onToken        func(*http.Request) // runs before a 201 token reply is written
+	onPaid         func(*http.Request) // runs after a complete is processed and before its reply is written
 }
 
 type shopSessionState struct {
 	id      string
 	total   int64
 	status  string
+	address map[string]any // the fulfillment address of the last update, never echoed
 	reads   int
 	pending *pendingPayment
 	orderID string
@@ -122,7 +131,7 @@ func newTestShop(t *testing.T, clk *clock.Fake) *testShop {
 	t.Helper()
 	s := &testShop{
 		t: t, clk: clk, descMerchant: shopMerchant, sessions: map[string]*shopSessionState{}, minted: map[string]mintedToken{},
-		tokenReplies: map[string]tokenReplied{}, stored: map[string]storedReply{}, refunded: map[string]bool{},
+		tokenReplies: map[string]tokenReplied{}, stored: map[string]storedReply{}, refunded: map[string]bool{}, updateSeen: map[string][]byte{},
 	}
 	s.srv = httptest.NewServer(s)
 	t.Cleanup(s.srv.Close)
@@ -140,13 +149,24 @@ func (s *testShop) set(fn func(*testShop)) {
 	fn(s)
 }
 
-// newSession opens a session ready for payment with the total in cents.
+// newSession opens a goods session with the total in cents. Like Shop3's, it is not ready for payment until an update
+// brings an address.
 func (s *testShop) newSession(totalCents int64) string {
+	return s.openSession(totalCents, "not_ready_for_payment", nil)
+}
+
+// newReadySession opens a goods session that already holds an address, as when the model set one through the shop's
+// own update tool, so it reads ready for payment.
+func (s *testShop) newReadySession(totalCents int64, address map[string]any) string {
+	return s.openSession(totalCents, "ready_for_payment", address)
+}
+
+func (s *testShop) openSession(totalCents int64, status string, address map[string]any) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.seq++
 	id := fmt.Sprintf("cs_%032x", s.seq)
-	s.sessions[id] = &shopSessionState{id: id, total: totalCents, status: "ready_for_payment"}
+	s.sessions[id] = &shopSessionState{id: id, total: totalCents, status: status, address: address}
 	return id
 }
 
@@ -222,6 +242,47 @@ func (s *testShop) mintedTokens() []string {
 	return out
 }
 
+func (s *testShop) updates() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.updateKeys)
+}
+
+func (s *testShop) seenUpdateKeys() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.updateKeys...)
+}
+
+// seenUpdateBodies is each update's body as parsed JSON.
+func (s *testShop) seenUpdateBodies() []map[string]any {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]map[string]any, 0, len(s.updateBodies))
+	for _, b := range s.updateBodies {
+		var m map[string]any
+		if err := json.Unmarshal(b, &m); err != nil {
+			s.t.Errorf("update body %q: %v", b, err)
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+// addressOf is the address the session holds.
+func (s *testShop) addressOf(id string) map[string]any {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sessions[id].address
+}
+
+// callOrder lists the calls the shop saw: read, update, token and complete.
+func (s *testShop) callOrder() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.calls...)
+}
+
 func (s *testShop) reads() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -259,6 +320,8 @@ func (s *testShop) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.getSession(w, r, strings.TrimPrefix(r.URL.Path, "/checkout_sessions/"))
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/checkout_sessions/") && strings.HasSuffix(r.URL.Path, "/complete"):
 		s.complete(w, r, strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/checkout_sessions/"), "/complete"))
+	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/checkout_sessions/"):
+		s.update(w, r, strings.TrimPrefix(r.URL.Path, "/checkout_sessions/"))
 	default:
 		http.NotFound(w, r)
 	}
@@ -331,9 +394,19 @@ func (s *testShop) sessionBody(sess *shopSessionState) map[string]any {
 		{"type": "subtotal", "display_text": "Subtotal", "amount": sess.total},
 		{"type": "total", "display_text": "Total", "amount": sess.total},
 	}
+	lineItems := []any{map[string]any{
+		"id": "li_1", "item": map[string]any{"id": "tee-black-m", "quantity": 1}, "quantity": 1,
+		"totals": []map[string]any{{"type": "total", "display_text": "Total", "amount": sess.total}},
+	}}
+	messages := []any{}
+	if sess.address == nil {
+		messages = append(messages, map[string]any{
+			"type": "error", "code": "missing", "content": "add a fulfillment address to ship the goods to", "param": "$.fulfillment_details.address",
+		})
+	}
 	return map[string]any{
 		"id": sess.id, "protocol": map[string]string{"version": "2026-04-17"}, "status": sess.status, "currency": "usd",
-		"line_items": []any{}, "totals": totals, "messages": []any{}, "fulfillment_options": []any{}, "links": []any{},
+		"line_items": lineItems, "totals": totals, "messages": messages, "fulfillment_options": []any{}, "links": []any{},
 		"capabilities": map[string]any{"payment": map[string]any{"handlers": []map[string]any{{
 			"id": "card_tokenized", "name": "dev.acp.tokenized.card", "version": "2026-01-22", "spec": "https://acp.dev/handlers/tokenized.card",
 			"requires_delegate_payment": true, "requires_pci_compliance": false, "psp": psp,
@@ -356,11 +429,61 @@ func (s *testShop) getSession(w http.ResponseWriter, r *http.Request, id string)
 		return
 	}
 	s.sessionReads++
+	s.calls = append(s.calls, "read")
 	writeJSON(w, http.StatusOK, s.sessionBody(sess))
 	sess.reads++
-	if s.priceBump && sess.reads == 1 {
+	if s.priceBumpAfter != 0 && sess.reads == s.priceBumpAfter {
 		sess.total += 100
 	}
+}
+
+// update takes the buyer and the address. It is not a read, so it never moves priceBumpAfter's count.
+func (s *testShop) update(w http.ResponseWriter, r *http.Request, id string) {
+	raw := new(bytes.Buffer)
+	_, _ = raw.ReadFrom(r.Body)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := r.Header.Get("Idempotency-Key")
+	s.updateKeys = append(s.updateKeys, key)
+	s.updateBodies = append(s.updateBodies, raw.Bytes())
+	s.calls = append(s.calls, "update")
+	if r.Header.Get("API-Version") != "2026-04-17" || key == "" {
+		acpError(w, http.StatusBadRequest, "invalid_request")
+		return
+	}
+	if s.updateStatus != 0 {
+		acpError(w, s.updateStatus, "update_refused")
+		return
+	}
+	if prev, ok := s.updateSeen[key]; ok && !bytes.Equal(prev, raw.Bytes()) {
+		acpError(w, http.StatusUnprocessableEntity, "idempotency_conflict")
+		return
+	}
+	var req struct {
+		Buyer              map[string]any `json:"buyer"`
+		FulfillmentDetails struct {
+			Address map[string]any `json:"address"`
+		} `json:"fulfillment_details"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw.Bytes()))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&req) != nil {
+		acpError(w, http.StatusBadRequest, "invalid_request")
+		return
+	}
+	sess := s.sessions[id]
+	if sess == nil {
+		acpError(w, http.StatusNotFound, "not_found")
+		return
+	}
+	s.updateSeen[key] = raw.Bytes()
+	if req.FulfillmentDetails.Address != nil {
+		sess.address = req.FulfillmentDetails.Address
+		if !s.ignoreAddress && sess.status == "not_ready_for_payment" {
+			sess.status = "ready_for_payment"
+		}
+	}
+	writeJSON(w, http.StatusOK, s.sessionBody(sess))
 }
 
 func (s *testShop) paymentToken(w http.ResponseWriter, r *http.Request) {
@@ -369,6 +492,7 @@ func (s *testShop) paymentToken(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	key := r.Header.Get("Idempotency-Key")
 	s.tokenKeys = append(s.tokenKeys, key)
+	s.calls = append(s.calls, "token")
 	var req struct {
 		Card struct {
 			Number string `json:"number"`
@@ -457,6 +581,7 @@ func (s *testShop) complete(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	key := r.Header.Get("Idempotency-Key")
 	s.completeKeys = append(s.completeKeys, key)
+	s.calls = append(s.calls, "complete")
 	var req struct {
 		PaymentData struct {
 			HandlerID  string `json:"handler_id"`

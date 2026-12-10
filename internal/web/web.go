@@ -33,20 +33,24 @@ type Deps struct {
 	Tokens *owners.Tokens
 	// Hosted marks the public demo (ADR 0053): Secure cookies, the demo sentences and the MCP client snippet.
 	Hosted bool
-	// PublicURL is the gateway's public address, without a trailing slash; the snippet's MCP URL is built on it.
-	PublicURL string
+	// BaseURL is where an MCP client reaches the gateway, without a trailing slash (config.Config.BaseURL): the run
+	// panel's MCP URL is built on it.
+	BaseURL string
+	// ShopURL is the shop the run panel names for the owner's own MCP client; empty shows no shop line (ADR 0075).
+	ShopURL string
 }
 
 type server struct {
-	api       http.Handler
-	tokens    *owners.Tokens
-	hosted    bool
-	publicURL string
+	api     http.Handler
+	tokens  *owners.Tokens
+	hosted  bool
+	baseURL string
+	shopURL string
 }
 
 // New returns the page routes in front of d.API: what the pages do not serve goes to it unchanged.
 func New(d Deps) http.Handler {
-	s := &server{api: d.API, tokens: d.Tokens, hosted: d.Hosted, publicURL: d.PublicURL}
+	s := &server{api: d.API, tokens: d.Tokens, hosted: d.Hosted, baseURL: d.BaseURL, shopURL: d.ShopURL}
 	mux := http.NewServeMux()
 	mux.Handle("/", d.API)
 	// Every page route goes through the browser cross-origin check; it exempts GET and answers 403 to a POST
@@ -60,6 +64,7 @@ func New(d Deps) http.Handler {
 	page("POST /login", capForm(s.login))
 	page("POST /logout", capForm(s.logout))
 	page("GET /agents", s.agents)
+	page("GET /wallets", s.wallets)
 	page("POST /agents", capForm(s.createAgent))
 	page("GET /agents/{id}", s.agentDetail)
 	page("GET /agents/{id}/activity/stream", s.activityStream)
@@ -75,6 +80,8 @@ func New(d Deps) http.Handler {
 	page("GET /connections", s.connections)
 	page("POST /connections", capForm(s.link))
 	page("POST /connections/delete", capForm(s.unlink))
+	page("GET /profile", s.profile)
+	page("POST /profile", capForm(s.saveProfile))
 	assets, _ := fs.Sub(static, "static")
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(assets)))
 	return mux
@@ -311,6 +318,26 @@ func (s *server) showAgents(w http.ResponseWriter, r *http.Request, token string
 	}
 	p.Agents, p.Idem = agents, newKey()
 	render(w, r, agentsView(p))
+}
+
+// wallets is the read-only Wallets page over the same batched read as the agents list.
+func (s *server) wallets(w http.ResponseWriter, r *http.Request) {
+	token, ok := s.session(w, r)
+	if !ok {
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+	agents, err := s.list(r, token)
+	if errors.Is(err, errSession) {
+		s.clearSession(w, r)
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+	p := walletsPage{Agents: agents}
+	if err != nil {
+		p.Error = serverTrouble
+	}
+	render(w, r, walletsView(p))
 }
 
 func (s *server) createAgent(w http.ResponseWriter, r *http.Request) {

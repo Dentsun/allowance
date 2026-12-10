@@ -22,7 +22,8 @@ import (
 )
 
 // ADR 0043: a card checkout and a call to the issuer, made under one span, carry that span's trace ID to every system
-// they reach: the seller's descriptor and session, the payment provider's token, the shop's complete, and the issuer.
+// they reach: the seller's descriptor, session and profile update, the payment provider's token, the shop's complete,
+// and the issuer.
 // The issuer leg is the adapter's own call, because a checkout opens the card from the database and calls no issuer.
 func TestTrace_PayCheckout_OneTraceAcrossSellerProviderIssuer(t *testing.T) {
 	tp, prop := otel.GetTracerProvider(), otel.GetTextMapPropagator()
@@ -71,13 +72,15 @@ func TestTrace_PayCheckout_OneTraceAcrossSellerProviderIssuer(t *testing.T) {
 	for k, v := range c.shop.traceparents() {
 		seen["shop "+k] = v
 	}
-	legs := map[string]bool{"descriptor": false, "session": false, "provider token": false, "complete": false, "issuer token": false, "issuer account": false}
+	legs := map[string]bool{"descriptor": false, "session": false, "profile update": false, "provider token": false, "complete": false, "issuer token": false, "issuer account": false}
 	for k, v := range seen {
 		switch {
 		case strings.HasSuffix(k, "/v1/merchant"):
 			legs["descriptor"] = true
 		case k == "shop GET /checkout_sessions/"+session:
 			legs["session"] = true
+		case k == "shop POST /checkout_sessions/"+session:
+			legs["profile update"] = true
 		case strings.HasSuffix(k, "/payment_tokens"):
 			legs["provider token"] = true
 		case strings.HasSuffix(k, "/complete"):

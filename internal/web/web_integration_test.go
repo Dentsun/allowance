@@ -182,6 +182,54 @@ func TestWeb_TwentyConcurrentSubmitsOfOneFormCreateOneAgent(t *testing.T) {
 	}
 }
 
+func profileSubmit(idem string) url.Values {
+	return url.Values{
+		"idem": {idem}, "name": {"Ada Lovelace"}, "email": {"ada@example.com"}, "line_one": {"1 Test Street"}, "city": {"Springfield"},
+		"region": {"OR"}, "postal_code": {"97477"}, "country": {"US"},
+	}
+}
+
+func TestWeb_ProfileFormSubmittedTwiceSavesOnce(t *testing.T) {
+	h, count := newSite(t, 4)
+	cookie := signUp(t, h, "profile-twice@example.com")
+	before := count("idempotency")
+	first, second := post(h, "/profile", profileSubmit("profile-form"), cookie), post(h, "/profile", profileSubmit("profile-form"), cookie)
+	for i, rec := range []*httptest.ResponseRecorder{first, second} {
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Profile saved.") || !strings.Contains(rec.Body.String(), `value="Springfield"`) {
+			t.Errorf("submit %d = %d %s", i+1, rec.Code, rec.Body)
+		}
+	}
+	if n := count("idempotency") - before; n != 1 {
+		t.Errorf("%d stored replies, want 1: the second submit should replay the first", n)
+	}
+	if n := count("owner_profiles"); n != 1 {
+		t.Errorf("%d profiles, want 1", n)
+	}
+}
+
+func TestWeb_TwentyConcurrentProfileSubmitsSaveOnce(t *testing.T) {
+	h, count := newSite(t, 2)
+	cookie := signUp(t, h, "profile-burst@example.com")
+	before := count("idempotency")
+	recs := make([]*httptest.ResponseRecorder, 20)
+	var wg sync.WaitGroup
+	for i := range recs {
+		wg.Go(func() { recs[i] = post(h, "/profile", profileSubmit("profile-burst"), cookie) })
+	}
+	wg.Wait()
+	for i, rec := range recs {
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Profile saved.") {
+			t.Errorf("submit %d = %d %s", i+1, rec.Code, rec.Body)
+		}
+	}
+	if n := count("idempotency") - before; n != 1 {
+		t.Errorf("%d stored replies, want 1", n)
+	}
+	if n := count("owner_profiles"); n != 1 {
+		t.Errorf("%d profiles, want 1", n)
+	}
+}
+
 func signupForm(email string) url.Values {
 	return url.Values{"email": {email}, "password": {fakePassword}, "idem": {"signup-form-" + email}}
 }

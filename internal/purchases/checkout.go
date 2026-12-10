@@ -17,6 +17,7 @@ import (
 	"github.com/Dentsun/allowance/internal/budget"
 	"github.com/Dentsun/allowance/internal/db"
 	"github.com/Dentsun/allowance/internal/issuer"
+	"github.com/Dentsun/allowance/internal/owners"
 	"github.com/Dentsun/allowance/internal/reasons"
 )
 
@@ -30,8 +31,9 @@ const (
 	maxCheckoutCents = 999_999_999_999 // the largest amount the card network carries
 	maxTokenBytes    = 512             // the shop accepts at most 512 characters on complete; we count bytes, which is stricter
 
-	readyForPayment = "ready_for_payment"
-	tokenRejected   = "token_rejected"
+	readyForPayment    = "ready_for_payment"
+	notReadyForPayment = "not_ready_for_payment"
+	tokenRejected      = "token_rejected"
 )
 
 var (
@@ -147,7 +149,9 @@ func (s *Service) validateCheckout(in CheckoutInput) (request, error) {
 // Checkout pays a shop's checkout session with the agent's card. It returns an error only for ErrInvalidInput and for
 // internal faults; a decline and a payment still settling are Results. The session plays the part of the request ID:
 // the same session returns the same result while an attempt is open or has ended for good, and after a retryable
-// failure the next call makes a new attempt (ADR 0036).
+// failure the next call makes a new attempt (ADR 0036). Every card checkout ships goods, so the owner's checkout
+// profile must be complete before the session is read, and it goes to the shop only once the purchase is reserved,
+// so every owner rule has run first (ADR 0074).
 func (s *Service) Checkout(ctx context.Context, agent db.Agent, in CheckoutInput) (Result, error) {
 	r, err := s.validateCheckout(in)
 	if err != nil {
@@ -175,7 +179,14 @@ func (s *Service) Checkout(ctx context.Context, agent db.Agent, in CheckoutInput
 	case !ok:
 		return unrecordedCheckout(reasons.NoFundingSource), nil
 	}
-	sess, refusal, err := s.readSession(ctx, r, desc.ApiVersion, in.SessionID)
+	profile, err := s.checkoutProfile(ctx, agent.OwnerID)
+	if err != nil {
+		return Result{}, err
+	}
+	if missing := profile.Missing(); len(missing) > 0 {
+		return unrecordedProfile(missing), nil
+	}
+	sess, refusal, err := s.readSession(ctx, r, desc.ApiVersion, in.SessionID, false)
 	switch {
 	case err != nil:
 		return Result{}, err
@@ -209,6 +220,22 @@ func (s *Service) Checkout(ctx context.Context, agent db.Agent, in CheckoutInput
 	}
 	if desc.MerchantID != "" && desc.MerchantID != sess.merchantID {
 		return s.abandon(ctx, id, budget.Decline{Reason: reasons.PaymentMismatch, Rule: RuleMerchant, Values: values})
+	}
+	refusal = s.sendProfile(ctx, r, desc.ApiVersion, in.SessionID, id, profile)
+	if ctx.Err() != nil {
+		return s.result(ctx, id) // the caller left: as at the token step, the reconciler expires the reserved purchase
+	}
+	if refusal != "" {
+		return s.abandon(ctx, id, budget.Decline{Reason: refusal, Values: values})
+	}
+	again, refusal, err := s.readSession(ctx, r, desc.ApiVersion, in.SessionID, true)
+	switch {
+	case err != nil:
+		return s.abandonOnFault(ctx, id, err)
+	case refusal != "":
+		return s.abandon(ctx, id, budget.Decline{Reason: refusal, Values: values})
+	case again != sess:
+		return s.abandon(ctx, id, budget.Decline{Reason: reasons.PaymentMismatch, Values: values})
 	}
 	card, err := s.cards.OpenCard(link)
 	if err != nil {
@@ -307,9 +334,69 @@ func acpHeader(apiVersion, key string) http.Header {
 	return h
 }
 
-// readSession reads the checkout session and checks it can be paid by card: ready for payment, in US dollars, with a
-// total and a payment handler that names a provider and a merchant. A refusal is the reason to answer with.
-func (s *Service) readSession(ctx context.Context, r request, apiVersion, sessionID string) (shopSession, reasons.Reason, error) {
+// checkoutProfile reads the owner's checkout profile, empty when none is saved.
+func (s *Service) checkoutProfile(ctx context.Context, ownerID uuid.UUID) (owners.Profile, error) {
+	row, err := db.New(s.pool).GetOwnerProfile(ctx, ownerID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return owners.Profile{}, err
+	}
+	return owners.ProfileOf(row), nil
+}
+
+// sendProfile sends the owner's profile to the shop as the session's ACP buyer and fulfillment address, keyed by the
+// purchase ID, so a profile edited before a later attempt never reuses a key with another body. A refusal is the reason
+// to release the purchase with. The body is personal data and the reply carries nothing the gateway needs, so neither
+// is logged or read.
+func (s *Service) sendProfile(ctx context.Context, r request, apiVersion, sessionID string, id uuid.UUID, p owners.Profile) reasons.Reason {
+	type buyer struct {
+		FullName    string `json:"full_name"`
+		Email       string `json:"email"`
+		PhoneNumber string `json:"phone_number,omitempty"`
+	}
+	type address struct {
+		Name       string `json:"name"`
+		LineOne    string `json:"line_one"`
+		LineTwo    string `json:"line_two,omitempty"`
+		City       string `json:"city"`
+		State      string `json:"state"`
+		PostalCode string `json:"postal_code"`
+		Country    string `json:"country"`
+	}
+	var body struct {
+		Buyer              buyer `json:"buyer"`
+		FulfillmentDetails struct {
+			Address address `json:"address"`
+		} `json:"fulfillment_details"`
+	}
+	body.Buyer = buyer{FullName: p.Name, Email: p.Email, PhoneNumber: p.Phone}
+	body.FulfillmentDetails.Address = address{
+		Name: p.Name, LineOne: p.LineOne, LineTwo: p.LineTwo, City: p.City, State: p.Region, PostalCode: p.PostalCode, Country: p.Country,
+	}
+	b, err := json.Marshal(body)
+	if err != nil {
+		return reasons.Unknown
+	}
+	reply, err := s.call(ctx, request{
+		method: http.MethodPost, url: r.origin + "/checkout_sessions/" + sessionID, body: string(b), header: acpHeader(apiVersion, id.String()),
+	}, "", firstCallTimeout)
+	switch {
+	case err != nil:
+		return reasons.FromTransport(err)
+	case reply.status == http.StatusOK:
+		return ""
+	}
+	slog.WarnContext(ctx, "checkout: the shop refused the checkout profile", "purchase_id", id, "status", reply.status)
+	if reason := reasons.FromHTTPStatus(reply.status); reason != reasons.Unknown {
+		return reason
+	}
+	return reasons.SellerError
+}
+
+// readSession reads the checkout session and checks it can be paid by card: in US dollars, with a total and a payment
+// handler that names a provider and a merchant, and ready for payment. With ready false it also accepts a session not
+// ready for payment yet, as a goods session is until the gateway sends the address. A refusal is the reason to answer
+// with.
+func (s *Service) readSession(ctx context.Context, r request, apiVersion, sessionID string, ready bool) (shopSession, reasons.Reason, error) {
 	reply, err := s.call(ctx, request{method: http.MethodGet, url: r.origin + "/checkout_sessions/" + sessionID, header: acpHeader(apiVersion, "")}, "", firstCallTimeout)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -323,17 +410,20 @@ func (s *Service) readSession(ctx context.Context, r request, apiVersion, sessio
 		}
 		return shopSession{}, reasons.SellerError, nil
 	}
-	sess, ok := parseSession(reply.body)
+	sess, ok := parseSession(reply.body, ready)
 	if !ok {
 		return shopSession{}, reasons.SellerError, nil
 	}
 	return sess, "", nil
 }
 
-func parseSession(body []byte) (shopSession, bool) {
+func parseSession(body []byte, ready bool) (shopSession, bool) {
 	var a acpSession
-	if json.Unmarshal(body, &a) != nil || a.Status != readyForPayment || !strings.EqualFold(a.Currency, "usd") ||
-		len(a.Capabilities.Payment.Handlers) == 0 {
+	if json.Unmarshal(body, &a) != nil {
+		return shopSession{}, false
+	}
+	payable := a.Status == readyForPayment || (!ready && a.Status == notReadyForPayment)
+	if !payable || !strings.EqualFold(a.Currency, "usd") || len(a.Capabilities.Payment.Handlers) == 0 {
 		return shopSession{}, false
 	}
 	h := a.Capabilities.Payment.Handlers[0]

@@ -8,6 +8,27 @@ import (
 	"github.com/Dentsun/allowance/internal/money"
 )
 
+// spentText says what a task paid, one figure per currency, or "nothing".
+func spentText(spent []api.TaskSpend) string {
+	parts := make([]string, len(spent))
+	for i, s := range spent {
+		parts[i] = s.Amount + " " + s.Currency
+	}
+	if len(parts) == 0 {
+		return "nothing"
+	}
+	return strings.Join(parts, ", ")
+}
+
+// infoButton is the small "i" that opens the popover with the given id: plain HTML, no script.
+templ infoButton(id, label string) {
+	<button class="info" type="button" popovertarget={ id } aria-describedby={ id } aria-label={ "About " + label }>i</button>
+}
+
+templ infoNote(id, text string) {
+	<div id={ id } popover class="info-pop">{ text }</div>
+}
+
 templ notFoundView() {
 	@layout("Not found", true, "agents") {
 		<a class="back" href="/agents">Agents</a>
@@ -74,7 +95,7 @@ templ agentView(p agentPage) {
 			if p.Rotated != nil {
 				<section class="panel once" hx-history="false" aria-live="polite">
 					<div class="panel-head">
-						<h2><span class="chip">@iconKey()</span>New agent key</h2>
+						<h2>New agent key</h2>
 						<span class="status-warning">Shown once</span>
 					</div>
 					<div class="panel-body">
@@ -94,20 +115,21 @@ templ agentView(p agentPage) {
 				</section>
 			}
 			@todayPanel(p)
-			if p.MCPURL != "" && p.Agent.Status != api.AgentStatusClosed {
-				@mcpClientPanel(p.MCPURL)
+			if p.Agent.Status != api.AgentStatusClosed {
+				@mcpClientPanel(p)
 			}
 			<div class="two-up">
 				@fundingPanel(p)
 				<section class="panel">
 					<div class="panel-head">
-						<h2><span class="chip">@iconSliders()</span>Rules</h2>
+						<h2>Rules</h2>
 						if p.Agent.Status != api.AgentStatusClosed {
 							<a class="meta-link" href="#edit-rules">Edit rules</a>
 						}
 					</div>
 					<dl class="rows">
-						<div><dt>Pays with</dt><dd>{ paysWith(p.Balances) }{ " " }@digits(pageDigits(p.Balances))</dd></div>
+						<div><dt>Pays with</dt><dd>{ paysWith(p.Balances) }{ " " }@digits(pageDigits(p.Balances))
+</dd></div>
 						<div><dt>Per purchase</dt><dd class="tabular">Up to { usd(p.Agent.Rules.PerPurchase) }</dd></div>
 						<div><dt>Per day</dt><dd class="tabular">Up to { usd(p.Agent.Rules.Daily) }, card and USDC together</dd></div>
 						<div><dt>Sellers</dt><dd>{ sellers(p.Agent.Rules) }</dd></div>
@@ -122,7 +144,7 @@ templ agentView(p agentPage) {
 			</div>
 			if p.Agent.Status != api.AgentStatusClosed {
 				<section class="panel" id="edit-rules">
-					@panelHead("Edit rules", "Saving replaces the allowed sellers list", iconSliders())
+					@panelHead("Edit rules", "Saving replaces the allowed sellers list")
 					<form class="panel-body" method="post" action={ templ.URL(agentURL(p.Agent, "/rules")) }>
 						<input type="hidden" name="idem" value={ newKey() }/>
 						<div class="form-row">
@@ -148,7 +170,7 @@ templ agentView(p agentPage) {
 			@taskPanel(p)
 			<section class="panel">
 				<div class="panel-head">
-					<h2><span class="chip">@iconPulse()</span>Activity</h2>
+					<h2>Activity</h2>
 					<span class="meta" id="activity-status" role="status">Waiting for the live log…</span>
 				</div>
 				<p class="panel-note hint">Every tool call the agent makes, newest first, with secrets removed. New calls appear as they happen.</p>
@@ -169,67 +191,102 @@ templ agentView(p agentPage) {
 	}
 }
 
-// mcpClientPanel tells a visitor of the hosted demo how to point an MCP client at this gateway. It names the key's
-// environment variable and never holds the key (P4): the key is shown once, at creation or rotation.
-templ mcpClientPanel(mcpURL string) {
+// mcpClientPanel is the "Run this agent" panel: how the owner points their own Claude at this gateway (ADR 0075). It
+// names where the key goes and never holds the key (P4): the key is shown once, at creation or rotation. The prompt to
+// paste shows only while a task is queued for an outside client to claim.
+templ mcpClientPanel(p agentPage) {
 	<section class="panel" id="mcp-client">
-		@panelHead("Connect an MCP client", "", iconLink())
+		@panelHead("Run this agent", "From your own Claude")
 		<div class="panel-body">
 			<div class="stack">
-				<span class="label">MCP server URL</span>
+				<span class="label">Add this gateway to Claude Code</span>
 				<div class="copy-row">
-					<span class="well" id="mcp-url">{ mcpURL }</span>
+					<code class="well" id="claude-add-gateway">{ claudeAddGateway(p.MCPURL) }</code>
+					<button class="btn" type="button" data-copy="claude-add-gateway">Copy</button>
+				</div>
+				<p class="hint">Replace <code>&lt;your agent key&gt;</code> with this agent's key. The key was shown once, when the agent was created, and cannot be read again; Rotate key makes a new one and stops the old.</p>
+				if p.ShopMCPURL != "" {
+					<span class="label">Add the shop</span>
+					<div class="copy-row">
+						<code class="well" id="claude-add-shop">{ claudeAddShop(p.ShopMCPURL) }</code>
+						<button class="btn" type="button" data-copy="claude-add-shop">Copy</button>
+					</div>
+				}
+				<span class="label">MCP server URL, for other clients</span>
+				<div class="copy-row">
+					<span class="well" id="mcp-url">{ p.MCPURL }</span>
 					<button class="btn" type="button" data-copy="mcp-url">Copy</button>
 				</div>
-				<span class="label">Header</span>
-				<code class="well">Authorization: Bearer $ALLOWANCE_AGENT_KEY</code>
-				<p class="hint">Put this agent's key in ALLOWANCE_AGENT_KEY in your client's environment. <a href={ templ.SafeURL(clientGuideURL) }>The client guide</a> shows the setup in Claude Code and other MCP clients.</p>
+				if p.TaskQueued {
+					<span class="label">A task is queued. Paste this into Claude</span>
+					<div class="copy-row">
+						<span class="well" id="run-prompt">{ runPrompt }</span>
+						<button class="btn" type="button" data-copy="run-prompt">Copy</button>
+					</div>
+				}
+				<p class="hint">
+					if p.GuideLinked {
+						<a href={ templ.SafeURL(clientGuideURL) }>The client guide</a>
+					} else {
+						The client guide (docs/clients.md)
+					}
+					{ " " }shows the setup in Claude Code and other MCP clients. claude.ai connectors need MCP sign-in (OAuth), which this gateway does not offer yet.
+				</p>
 			</div>
 		</div>
 	</section>
 }
 
-// todayPanel is the one headline of the day, what is left, with the one line it comes from.
+// todayPanel is the Today strip: the one headline of the day, what is left, then what was spent and declined. When the
+// counter cannot be read it is a plain panel that says so, with no figures.
 templ todayPanel(p agentPage) {
-	<section class="panel">
-		@panelHead("Today", "Resets at midnight UTC · Per purchase up to "+usd(p.Agent.Rules.PerPurchase), iconBars())
-		<div class="panel-body today">
-			if t, ok := todayOf(p); ok {
-				<div class="stack tight">
-					<span class="label">Left to spend today</span>
-					<span class="t-figure-xl">{ usd(t.Left) }</span>
-					<span class="hint tabular">{ usd(t.Spent) } spent of a { usd(p.Agent.Rules.Daily) } daily limit</span>
-					if p.Agent.Status == api.AgentStatusFrozen {
-						<span class="status-warning">Frozen, so nothing can be spent until you unfreeze it</span>
-					} else if p.Agent.Status == api.AgentStatusClosed {
-						<span class="label">Closed, so nothing more can be spent</span>
-					}
-				</div>
-				<div class="stack tight bar-group">
-					<svg class="bar" viewBox="0 0 100 6" preserveAspectRatio="none" role="img" aria-label={ t.Percent + " percent of the daily limit spent" }>
-						<rect class="bar-track" width="100" height="6" rx="3"></rect>
-						<rect class="bar-card" width={ t.CardPct } height="6"></rect>
-						<rect class="bar-wallet" x={ t.CardPct } width={ t.WalletPct } height="6"></rect>
-					</svg>
-					<ul class="legend tabular">
-						<li><span class="swatch swatch-card"></span>Card { usd(t.Card) }</li>
-						<li><span class="swatch swatch-wallet"></span>USDC { usd(t.Wallet) }</li>
-					</ul>
-					<span class="hint">{ declinedToday(t.Declined) }</span>
-				</div>
-			} else {
-				<p class="empty">Today's spending could not be read right now. Reload to try again.</p>
-			}
-		</div>
-	</section>
+	if t, ok := todayOf(p); ok {
+		<section class="panel kpis" aria-label="Today">
+			<div class="kpi">
+				<span class="label">
+					Left to spend today
+					@infoButton("today-info", "Left to spend today")
+				</span>
+				<span class="t-figure-xl">{ usd(t.Left) }</span>
+				if p.Agent.Status == api.AgentStatusFrozen {
+					<span class="status-warning">Frozen, so nothing can be spent until you unfreeze it</span>
+				} else if p.Agent.Status == api.AgentStatusClosed {
+					<span class="label">Closed, so nothing more can be spent</span>
+				}
+				<span class="hint tabular">Resets at midnight UTC · Per purchase up to { usd(p.Agent.Rules.PerPurchase) }</span>
+				@infoNote("today-info", "What this agent can still spend today: its daily limit minus what its card and USDC wallet payments have used since midnight UTC. The gateway checks it before every payment, a single purchase is still capped at the per-purchase limit, and a declined payment uses none of it.")
+			</div>
+			<div class="kpi">
+				<span class="label">Spent today</span>
+				<span class="tabular">{ usd(t.Spent) } spent of a { usd(p.Agent.Rules.Daily) } daily limit</span>
+				<svg class="bar" viewBox="0 0 100 6" preserveAspectRatio="none" role="img" aria-label={ t.Percent + " percent of the daily limit spent" }>
+					<rect class="bar-track" width="100" height="6" rx="3"></rect>
+					<rect class="bar-card" width={ t.CardPct } height="6"></rect>
+					<rect class="bar-wallet" x={ t.CardPct } width={ t.WalletPct } height="6"></rect>
+				</svg>
+				<ul class="legend tabular">
+					<li><span class="swatch swatch-card"></span>Card { usd(t.Card) }</li>
+					<li><span class="swatch swatch-wallet"></span>USDC { usd(t.Wallet) }</li>
+				</ul>
+			</div>
+			<div class="kpi">
+				<span class="label">Declined</span>
+				<span>{ declinedToday(t.Declined) }</span>
+			</div>
+		</section>
+	} else {
+		<section class="panel">
+			<p class="panel-body empty">Today's spending could not be read right now. Reload to try again.</p>
+		</section>
+	}
 }
 
 templ fundingPanel(p agentPage) {
 	<section class="panel">
-		@panelHead("Funding", fundingMeta(p.Balances), iconWallet())
+		@panelHead("Funding", fundingMeta(p.Balances))
 		<div class="panel-body">
 			<div class="well-box">
-				<div class="well-head"><span class="with-icon">@iconCoin() USDC wallet</span><span>Testnet</span></div>
+				<div class="well-head"><span>USDC wallet</span><span>Testnet</span></div>
 				if p.Balances == nil {
 					<p class="empty">Balances could not be read right now. Reload to try again.</p>
 				} else {
@@ -245,7 +302,10 @@ templ fundingPanel(p agentPage) {
 				<p class="hint">Pays sellers directly. The wallet never needs gas.</p>
 			</div>
 			<div class="well-box">
-				<div class="well-head"><span class="with-icon">@iconCard() Drizzle card</span>@digits(pageDigits(p.Balances))</div>
+				<div class="well-head">
+					<span>Drizzle card</span>
+					@digits(pageDigits(p.Balances))
+				</div>
 				if p.Balances != nil {
 					if c := p.Balances.Card; c.Connected && c.Available != nil && c.Held != nil {
 						<span class="t-figure-lg">{ usd(*c.Available) }</span>
@@ -271,6 +331,11 @@ templ fundingPanel(p agentPage) {
 						}
 					}
 				}
+				if p.Profile != nil && p.Profile.Complete {
+					<p class="hint">Ships to { p.Profile.City }, { p.Profile.Region }</p>
+				} else if p.Profile != nil {
+					<p class="hint">No checkout profile: goods purchases are declined until you add one. <a href="/profile">Add a profile</a></p>
+				}
 			</div>
 		</div>
 	</section>
@@ -287,13 +352,13 @@ templ cardMoveForm(a api.Agent, route, label, button string, retry *cardRetry) {
 			{ label }
 			<input type="text" name="amount" inputmode="decimal" placeholder="5.00" value={ amount } required/>
 		</label>
-		<button class="btn tall" type="submit">{ button }</button>
+		<button class="btn" type="submit">{ button }</button>
 	</form>
 }
 
 templ taskPanel(p agentPage) {
 	<section class="panel">
-		@panelHead("Task", "One open task at a time", iconTask())
+		@panelHead("Task", "One open task at a time")
 		if p.TasksUnread {
 			<p class="panel-body empty">The tasks could not be read right now.</p>
 		} else if len(p.Tasks) == 0 {
@@ -302,7 +367,20 @@ templ taskPanel(p agentPage) {
 			<div class="table-wrap">
 				<table class="list">
 					<thead>
-						<tr><th>Task</th><th>Used</th><th>Summary</th><th></th></tr>
+						<tr>
+							<th>Task</th>
+							<th>Steps</th>
+							<th>
+								Spent
+								@infoButton("spent-info", "Spent")
+							</th>
+							<th>
+								Model cost
+								@infoButton("model-cost-info", "Model cost")
+							</th>
+							<th>Summary</th>
+							<th></th>
+						</tr>
 					</thead>
 					<tbody>
 						for _, t := range p.Tasks {
@@ -314,13 +392,15 @@ templ taskPanel(p agentPage) {
 										<span class={ taskStatusClass(t.Status) }>{ capitalize(strings.ReplaceAll(string(t.Status), "_", " ")) }</span>
 									</div>
 								</td>
-								<td class="tabular">{ strconv.Itoa(int(t.Steps)) } of { strconv.Itoa(int(t.MaxSteps)) } steps<br/><span class="meta">{ t.Cost } of { t.MaxCost } USD</span></td>
+								<td class="tabular">{ strconv.Itoa(int(t.Steps)) } of { strconv.Itoa(int(t.MaxSteps)) } steps</td>
+								<td class="tabular">{ spentText(t.Spent) }</td>
+								<td class="tabular">{ t.Cost } of { t.MaxCost } USD</td>
 								<td>{ t.Summary }</td>
 								<td class="num">
 									if t.Status == api.TaskStatusQueued || t.Status == api.TaskStatusRunning {
 										<form method="post" action={ templ.URL(agentURL(p.Agent, "/tasks/"+t.Id.String()+"/stop")) }>
 											<input type="hidden" name="idem" value={ newKey() }/>
-											<button class="btn small" type="submit">Stop</button>
+											<button class="btn" type="submit">Stop</button>
 										</form>
 									}
 								</td>
@@ -328,6 +408,8 @@ templ taskPanel(p agentPage) {
 						}
 					</tbody>
 				</table>
+				@infoNote("spent-info", "Spent is what the agent paid in approved purchases during this task. A declined or refunded purchase is not counted, and the card (USD) and the wallet (USDC) are never added together.")
+				@infoNote("model-cost-info", "Model cost is what the AI model cost to run this task, as reported by the runner, against the task's cap; a task you drive from your own Claude reports none.")
 			</div>
 		}
 		if p.Agent.Status != api.AgentStatusClosed {
@@ -354,7 +436,7 @@ templ taskPanel(p agentPage) {
 
 templ purchasesPanel(list []api.Purchase, cardDigits string) {
 	<section class="panel">
-		@panelHead("Purchases", "Most recent first", iconList())
+		@panelHead("Purchases", "Most recent first")
 		if len(list) == 0 {
 			<p class="panel-body empty">No purchases yet.</p>
 		} else {
@@ -401,20 +483,21 @@ templ purchasesPanel(list []api.Purchase, cardDigits string) {
 	</section>
 }
 
-templ iconBars() {
-	<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13V8M8 13V3M13 13V6"></path></svg>
-}
-
-templ iconTask() {
-	<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="2.5" width="10" height="11" rx="2"></rect><path d="M5.5 8l1.7 1.7L10.5 6.3"></path></svg>
-}
-
-templ iconPulse() {
-	<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 8h3l1.5-4 3 8L11 8h3"></path></svg>
-}
-
 // minusSign is U+2212: money out is written with a true minus, never a hyphen.
 const minusSign = "−"
+
+// runPrompt is what the owner pastes into their Claude once a task is queued for it.
+const runPrompt = "Call start_task, do the task it returns using the shop tools and pay_checkout, then call finish_task with a summary."
+
+// claudeAddGateway and claudeAddShop are the Claude Code commands the run panel offers. The key is a placeholder: the
+// page never has it.
+func claudeAddGateway(mcpURL string) string {
+	return `claude mcp add --transport http allowance ` + mcpURL + ` --header "Authorization: Bearer <your agent key>"`
+}
+
+func claudeAddShop(shopMCPURL string) string {
+	return "claude mcp add --transport http shop3 " + shopMCPURL
+}
 
 func agentURL(a api.Agent, suffix string) string { return "/agents/" + a.Id.String() + suffix }
 

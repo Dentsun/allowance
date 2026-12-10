@@ -197,6 +197,7 @@ func TestMessageFor_Table(t *testing.T) {
 	all := []reasons.Reason{
 		reasons.InsufficientFunds, reasons.LimitExceeded, reasons.SellerNotAllowed, reasons.AgentFrozen, reasons.AgentExpired,
 		reasons.NoFundingSource, reasons.PaymentMismatch, reasons.SellerError, reasons.PaymentExpired, reasons.ProcessorUnavailable, reasons.Unknown,
+		reasons.ProfileIncomplete,
 	}
 	values := map[string]int64{"amount_micro": 1_500_000, "cap_micro": 1_000_000, "limit_micro": 5_000_000, "used_micro": 4_000_000, "available_micro": 250_000}
 	rules := []struct {
@@ -412,5 +413,20 @@ func TestStoredReply_RebuildsWhatDetailWrote(t *testing.T) {
 	}
 	if got := storedReply(stored{}); got != nil {
 		t.Errorf("storedReply of an empty row = %+v, want nil", got)
+	}
+}
+
+// ADR 0074: the decline names exactly the gateway's own field names and carries no shop text or request ID advice.
+func TestMessageFor_ProfileIncompleteNamesTheFields(t *testing.T) {
+	r := unrecordedProfile([]string{"city", "postal_code"})
+	want := "Your owner's checkout profile is missing city, postal_code, so goods cannot be shipped. Ask your owner to complete it on the Profile page, then call pay_checkout again."
+	if r.Status != "declined" || r.Reason != reasons.ProfileIncomplete || r.Retryable || r.Message != want {
+		t.Fatalf("got %+v, want declined profile_incomplete, not retryable, %q", r, want)
+	}
+	if strings.Contains(r.Message, "request ID") || r.PurchaseID != uuid.Nil {
+		t.Fatalf("message %q, purchase %s", r.Message, r.PurchaseID)
+	}
+	if got := MessageFor(budget.Decline{Reason: reasons.ProfileIncomplete}, "USD"); got == "" || strings.Contains(got, "city") {
+		t.Fatalf("reason sentence without a field list: %q", got)
 	}
 }

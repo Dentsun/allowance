@@ -431,6 +431,46 @@ func (q *Queries) ListTasksForOwner(ctx context.Context, arg ListTasksForOwnerPa
 	return items, nil
 }
 
+const sumTaskSpend = `-- name: SumTaskSpend :many
+select task_id, currency, sum(amount_micro)::bigint as total_micro
+from purchases
+where agent_id = $1 and task_id = any($2::uuid[]) and status = 'approved'
+group by task_id, currency order by task_id, currency
+`
+
+type SumTaskSpendParams struct {
+	AgentID uuid.UUID
+	TaskIds []uuid.UUID
+}
+
+type SumTaskSpendRow struct {
+	TaskID     *uuid.UUID
+	Currency   string
+	TotalMicro int64
+}
+
+// What each of an agent's tasks paid, by currency: approved purchases only, so a declined, refunded or unsettled one never
+// counts, and USD and USDC are never added together. One query for any number of tasks.
+func (q *Queries) SumTaskSpend(ctx context.Context, arg SumTaskSpendParams) ([]SumTaskSpendRow, error) {
+	rows, err := q.db.Query(ctx, sumTaskSpend, arg.AgentID, arg.TaskIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SumTaskSpendRow
+	for rows.Next() {
+		var i SumTaskSpendRow
+		if err := rows.Scan(&i.TaskID, &i.Currency, &i.TotalMicro); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const sweepOverdueTasks = `-- name: SweepOverdueTasks :many
 update tasks set status = 'limit_reached', ended_at = $1::timestamptz
 where status = 'running' and started_at + make_interval(secs => max_seconds) <= $1::timestamptz

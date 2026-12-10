@@ -83,7 +83,7 @@ func TestSchema_Integration_HasEveryTable(t *testing.T) {
 	pool := dbtest.New(t)
 	want := []string{
 		"activity", "agent_issuer_links", "agents", "allowed_sellers", "faucet_days", "faucet_grants", "idempotency", "issuer_connections",
-		"limit_usage", "owners", "purchases", "reservations", "rules", "seller_descriptors", "tasks",
+		"limit_usage", "owner_profiles", "owners", "purchases", "reservations", "rules", "seller_descriptors", "tasks",
 		"wallet_keys", "withdrawals",
 	}
 	rows, err := pool.Query(context.Background(),
@@ -172,6 +172,28 @@ func TestMigrations_LinkStatusAllowsPending(t *testing.T) {
 	}
 	if _, err := pool.Exec(ctx, `update agent_issuer_links set status = 'lost' where agent_id = $1`, agentID); sqlState(err) != "23514" {
 		t.Errorf("an unknown status: %v, want a check violation", err)
+	}
+}
+
+// ADR 0074: the country is empty or two capital letters, the same rule the shop applies.
+func TestMigrations_OwnerProfilesCountryCheck(t *testing.T) {
+	ctx := context.Background()
+	pool := dbtest.New(t)
+	var ownerID string
+	if err := pool.QueryRow(ctx, `insert into owners (email, password_hash) values ('a@b.co', 'x') returning id`).Scan(&ownerID); err != nil {
+		t.Fatal(err)
+	}
+	upsert := `insert into owner_profiles (owner_id, country) values ($1, $2)
+		on conflict (owner_id) do update set country = excluded.country`
+	for _, bad := range []string{"usa", "U", "us", "USA"} {
+		if _, err := pool.Exec(ctx, upsert, ownerID, bad); sqlState(err) != "23514" {
+			t.Errorf("country %q: %v, want a check violation", bad, err)
+		}
+	}
+	for _, good := range []string{"", "US"} {
+		if _, err := pool.Exec(ctx, upsert, ownerID, good); err != nil {
+			t.Errorf("country %q: %v", good, err)
+		}
 	}
 }
 

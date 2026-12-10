@@ -187,6 +187,12 @@ func (x *run) provision(ctx context.Context) error {
 	if err := x.owner.Login(ctx, x.OwnerEmail, x.OwnerPassword); err != nil {
 		return fmt.Errorf("log in: %w", err)
 	}
+	// A made-up checkout profile, so card checkouts can buy goods (ADR 0074).
+	if err := x.owner.PutProfile(ctx, api.ProfileInput{
+		Name: "Scenario Owner", Email: x.OwnerEmail, LineOne: "1 Test Street", City: "Springfield", Region: "OR", PostalCode: "97477", Country: "US",
+	}); err != nil {
+		return fmt.Errorf("profile: %w", err)
+	}
 	if x.sc.Issuer != nil {
 		if err := x.linkIssuer(ctx); err != nil {
 			return fmt.Errorf("issuer setup: %w", err)

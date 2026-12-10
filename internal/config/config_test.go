@@ -45,6 +45,7 @@ func setEnv(t *testing.T, databaseURL, httpPort string) {
 	t.Setenv("ALLOWANCE_RELAYER_KEY", "")
 	t.Setenv("ALLOWANCE_HOSTED", "")
 	t.Setenv("ALLOWANCE_PUBLIC_URL", "")
+	t.Setenv("ALLOWANCE_SHOP_URL", "")
 	t.Setenv("ALLOWANCE_MODEL_API_KEY", "")
 	t.Setenv("ALLOWANCE_TRUSTED_PROXIES", "")
 	t.Setenv("ALLOWANCE_SIGNUP_PER_HOUR", "")
@@ -803,5 +804,55 @@ func TestConfig_FaucetKeyNeverPrinted(t *testing.T) {
 	t.Setenv("ALLOWANCE_FAUCET_KEY", raw[:60]+"zzzz")
 	if _, err := config.Load(); err == nil || strings.Contains(err.Error(), raw[:60]) {
 		t.Fatalf("a bad key's error repeats it: %v", err)
+	}
+}
+
+// ADR 0075: the run panel's MCP URL is the public address, else the local one on the gateway's own port.
+func TestConfig_BaseURL_PublicElseLocal(t *testing.T) {
+	setEnv(t, "", "9090")
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.BaseURL(); got != "http://127.0.0.1:9090" {
+		t.Errorf("BaseURL() = %q, want the local address on port 9090", got)
+	}
+	t.Setenv("ALLOWANCE_PUBLIC_URL", "https://allowance.example/")
+	if cfg, err = config.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.BaseURL(); got != "https://allowance.example" {
+		t.Errorf("BaseURL() = %q, want the public URL without its slash", got)
+	}
+}
+
+// ADR 0075: ALLOWANCE_SHOP_URL is optional, and checked as the other base URLs are.
+func TestConfig_ShopURL_OptionalAndChecked(t *testing.T) {
+	for _, tc := range []struct {
+		name, url, env, want string
+		bad                  bool
+	}{
+		{name: "unset"},
+		{name: "https, slash trimmed", url: "https://shop.example/", want: "https://shop.example"},
+		{name: "http when local", url: "http://127.0.0.1:8090", env: "local", want: "http://127.0.0.1:8090"},
+		{name: "http outside local", url: "http://shop.example", bad: true},
+		{name: "credentials", url: "https://u:p@shop.example", bad: true}, //nolint:gosec // a test URL, not a credential
+		{name: "query", url: "https://shop.example?x=1", bad: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setEnv(t, "", "")
+			t.Setenv("ALLOWANCE_ENV", tc.env)
+			t.Setenv("ALLOWANCE_SHOP_URL", tc.url)
+			cfg, err := config.Load()
+			if tc.bad {
+				if err == nil || !strings.Contains(err.Error(), "ALLOWANCE_SHOP_URL") || strings.Contains(err.Error(), "u:p") {
+					t.Fatalf("Load(%q) error = %v, want one naming ALLOWANCE_SHOP_URL and no credentials", tc.url, err)
+				}
+				return
+			}
+			if err != nil || cfg.ShopURL != tc.want {
+				t.Fatalf("ShopURL = %q, %v, want %q", cfg.ShopURL, err, tc.want)
+			}
+		})
 	}
 }

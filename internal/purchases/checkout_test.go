@@ -221,7 +221,7 @@ func TestParseSession_Table(t *testing.T) {
 	}
 	handler := `[{"id":"card_tokenized","psp":"mock","config":{"merchant_id":"shop3","psp":"mock"}}]`
 	total := func(n string) string { return `[{"type":"subtotal","amount":1},{"type":"total","amount":` + n + `}]` }
-	if got, ok := parseSession(session("ready_for_payment", "USD", total("3500"), handler)); !ok ||
+	if got, ok := parseSession(session("ready_for_payment", "USD", total("3500"), handler), true); !ok ||
 		got != (shopSession{handlerID: "card_tokenized", merchantID: "shop3", provider: "mock", totalCents: 3500}) {
 		t.Fatalf("a good session: %+v %v", got, ok)
 	}
@@ -240,8 +240,30 @@ func TestParseSession_Table(t *testing.T) {
 		"not JSON":           []byte(`<html>`),
 	}
 	for name, body := range bad {
-		if got, ok := parseSession(body); ok {
+		if got, ok := parseSession(body, true); ok {
 			t.Errorf("%s: accepted %+v", name, got)
+		}
+	}
+}
+
+// ADR 0074: the first read accepts a session that still waits for its address; every other status is refused as before.
+func TestParseSession_RelaxedAcceptsNotReadyOnly(t *testing.T) {
+	session := func(status string) []byte {
+		return []byte(`{"status":"` + status + `","currency":"usd","totals":[{"type":"total","amount":3500}],` +
+			`"capabilities":{"payment":{"handlers":[{"id":"card_tokenized","psp":"mock","config":{"merchant_id":"shop3"}}]}}}`)
+	}
+	want := shopSession{handlerID: "card_tokenized", merchantID: "shop3", provider: "mock", totalCents: 3500}
+	for _, status := range []string{"ready_for_payment", "not_ready_for_payment"} {
+		if got, ok := parseSession(session(status), false); !ok || got != want {
+			t.Errorf("relaxed %s: %+v %v", status, got, ok)
+		}
+	}
+	if _, ok := parseSession(session("not_ready_for_payment"), true); ok {
+		t.Error("the strict read accepted not_ready_for_payment")
+	}
+	for _, status := range []string{"canceled", "completed", "in_progress", ""} {
+		if got, ok := parseSession(session(status), false); ok {
+			t.Errorf("relaxed %q: accepted %+v", status, got)
 		}
 	}
 }

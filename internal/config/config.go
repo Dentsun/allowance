@@ -76,6 +76,10 @@ type Config struct {
 	Hosted bool
 	// PublicURL is the address visitors reach the gateway at, without a trailing slash. Required when Hosted.
 	PublicURL string
+	// ShopURL is the shop the run panel names for an owner's own MCP client, without a trailing slash (ADR 0075). Empty
+	// means the panel shows no shop line. The gateway never calls it from this value: the shop a checkout talks to is the
+	// seller's own.
+	ShopURL string
 	// TrustedProxies are the peers whose X-Forwarded-For names the client (ADR 0056). Empty means the peer is the client.
 	TrustedProxies []netip.Prefix
 	// SignupPerHour is how many sign-ups one client address may make an hour, all of them at once at most.
@@ -90,6 +94,14 @@ type Config struct {
 	// FaucetGrantMicro is what each new agent is granted, and FaucetPerDay how many grants a UTC day may make.
 	FaucetGrantMicro int64
 	FaucetPerDay     int32
+}
+
+// BaseURL is where an MCP client reaches this gateway: the public address, else the local one on the gateway's port.
+func (c Config) BaseURL() string {
+	if c.PublicURL != "" {
+		return c.PublicURL
+	}
+	return "http://127.0.0.1:" + strconv.Itoa(c.HTTPPort)
 }
 
 // FaucetOn says whether new agents get a faucet grant: only a hosted gateway with a pool key has a faucet.
@@ -113,6 +125,8 @@ var providerName = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 // shop's orders for refunds. ALLOWANCE_HOSTED (default false) makes the gateway the hosted demo, and
 // ALLOWANCE_PUBLIC_URL (default none) is its public address, checked as the issuer URL is. When hosted, Load refuses
 // to start with ALLOWANCE_MODEL_API_KEY set (only its presence is checked) or with no public URL.
+// ALLOWANCE_SHOP_URL (default none) is the shop the agent page's run panel names for an owner's own MCP client, checked as
+// the public URL is (ADR 0075).
 // ALLOWANCE_TRUSTED_PROXIES (default none) is a comma list of CIDRs whose X-Forwarded-For is believed.
 // ALLOWANCE_SIGNUP_PER_HOUR (default 5), ALLOWANCE_LOGIN_PER_HOUR (default 20), ALLOWANCE_AGENT_RPS (default 5) and
 // ALLOWANCE_AGENT_BURST (default 20), each 1 to 1,000,000, are the rate limits (ADRs 0056 and 0063).
@@ -174,6 +188,9 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	if cfg.PublicURL, err = baseURL("ALLOWANCE_PUBLIC_URL", os.Getenv("ALLOWANCE_PUBLIC_URL"), cfg.Env == "local"); err != nil {
+		return Config{}, err
+	}
+	if cfg.ShopURL, err = baseURL("ALLOWANCE_SHOP_URL", os.Getenv("ALLOWANCE_SHOP_URL"), cfg.Env == "local"); err != nil {
 		return Config{}, err
 	}
 	// The model key's value is never read into a variable, only tested for presence.
