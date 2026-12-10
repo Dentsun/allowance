@@ -80,6 +80,7 @@ Some ADRs name working files that are not in this repository: the design spec, `
 - 0052 The design system: shared tokens and bundled fonts, a new stylesheet, server-rendered fragments for the interactions (amends 0020 and 0051)
 - 0069 The activity stream re-reads a trailing two-second window (amends 0041)
 - 0072 The rail reads the owner email through the request context, once per page render
+- 0073 The task row shows Spent and Model cost, each with an "i": a grouped query and a `spent` list per currency
 
 ## Hosted mode, the faucet and the page tests
 

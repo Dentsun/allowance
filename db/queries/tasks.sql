@@ -54,3 +54,11 @@ where ac.agent_id = $1 and a.owner_id = $2 order by ac.id desc limit $3;
 -- name: ListActivityAfter :many
 select ac.* from activity ac join agents a on a.id = ac.agent_id
 where ac.agent_id = $1 and a.owner_id = $2 and ac.id > sqlc.arg(after) order by ac.id limit $3;
+
+-- What each of an agent's tasks paid, by currency: approved purchases only, so a declined, refunded or unsettled one never
+-- counts, and USD and USDC are never added together. One query for any number of tasks.
+-- name: SumTaskSpend :many
+select task_id, currency, sum(amount_micro)::bigint as total_micro
+from purchases
+where agent_id = $1 and task_id = any(sqlc.arg(task_ids)::uuid[]) and status = 'approved'
+group by task_id, currency order by task_id, currency;

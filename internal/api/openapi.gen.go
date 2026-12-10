@@ -638,9 +638,12 @@ type Task struct {
 	MaxSeconds int32              `json:"max_seconds"`
 	MaxSteps   int32              `json:"max_steps"`
 	Prompt     string             `json:"prompt"`
-	StartedAt  *time.Time         `json:"started_at"`
-	Status     TaskStatus         `json:"status"`
-	Steps      int32              `json:"steps"`
+
+	// Spent What the task's approved purchases paid, one entry per currency (USD for the card, USDC for the wallet), never added together. Declined, refunded and unsettled purchases do not count. Empty when the task bought nothing.
+	Spent     []TaskSpend `json:"spent"`
+	StartedAt *time.Time  `json:"started_at"`
+	Status    TaskStatus  `json:"status"`
+	Steps     int32       `json:"steps"`
 
 	// Summary What the agent said it did, set by finish_task.
 	Summary string `json:"summary"`
@@ -672,6 +675,13 @@ type TaskCreate struct {
 
 // TaskCreateBrain A label for who drives the task. Defaults to llm.
 type TaskCreateBrain string
+
+// TaskSpend defines model for TaskSpend.
+type TaskSpend struct {
+	// Amount A decimal string with at least 2 decimals, in the currency below.
+	Amount   string `json:"amount"`
+	Currency string `json:"currency"`
+}
 
 // Today Today's spending by rail (UTC day) and the payments the gateway's own rules declined. The two amounts are the agent's reservations for today that were not released, grouped by source, derived on each read; together they equal spent_today. Amounts are integer micros (1 USD or 1 USDC is 1,000,000).
 type Today struct {
