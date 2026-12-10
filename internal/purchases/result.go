@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -22,6 +23,7 @@ const (
 // The Decline rules the pay flows add to budget's.
 const (
 	RulePayee    = "payee"     // the seller's payee differs from the one on file
+	RuleProfile  = "profile"   // the owner's checkout profile lacks the fields in Subject (ADR 0074)
 	RuleMerchant = "merchant"  // the shop's merchant ID differs from its descriptor's
 	RuleCardCode = "card_code" // the card issuer declined; Subject is the response code when it is two digits
 )
@@ -152,6 +154,13 @@ func unrecorded(reason reasons.Reason) Result { return unrecordedOn("x402", "USD
 // unrecordedCheckout is unrecorded for a card checkout, whose retry names the session.
 func unrecordedCheckout(reason reasons.Reason) Result { return unrecordedOn("checkout", "USD", reason) }
 
+// unrecordedProfile is the answer to a card checkout refused because the owner's checkout profile lacks the missing
+// fields, named by the gateway's own field names. Only the owner can fix it, so it is not retryable.
+func unrecordedProfile(missing []string) Result {
+	d := budget.Decline{Reason: reasons.ProfileIncomplete, Rule: RuleProfile, Subject: strings.Join(missing, ", ")}
+	return Result{Status: "declined", Reason: reasons.ProfileIncomplete, Message: MessageFor(d, "USD")}
+}
+
 func unrecordedOn(rail, currency string, reason reasons.Reason) Result {
 	r := Result{Status: "declined", Reason: reason, Retryable: reason.Retryable(), Message: MessageFor(budget.Decline{Reason: reason}, currency)}
 	if r.Retryable {
@@ -185,6 +194,8 @@ func MessageFor(d budget.Decline, currency string) string {
 		return "The seller's payee address is not the one on file for this seller."
 	case RuleMerchant:
 		return "The shop's merchant ID is not the one on file for this seller."
+	case RuleProfile:
+		return "Your owner's checkout profile is missing " + d.Subject + ", so goods cannot be shipped. Ask your owner to complete it on the Profile page, then call pay_checkout again."
 	case RuleCardCode:
 		if cardCode.MatchString(d.Subject) {
 			return "The card issuer declined the payment (response code " + d.Subject + ")."
@@ -212,6 +223,8 @@ func MessageFor(d budget.Decline, currency string) string {
 		return "The signed payment was not used in time and has been cancelled."
 	case reasons.ProcessorUnavailable:
 		return "The payment service did not answer in time."
+	case reasons.ProfileIncomplete:
+		return "Your owner's checkout profile is incomplete, so goods cannot be shipped."
 	}
 	return "The payment failed for a reason the gateway does not recognise."
 }

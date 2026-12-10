@@ -12,7 +12,7 @@ import (
 	"github.com/Dentsun/allowance/internal/reasons"
 )
 
-func TestReasons_AllElevenWithRetryFlags(t *testing.T) {
+func TestReasons_AllTwelveWithRetryFlags(t *testing.T) {
 	table := []struct {
 		r     reasons.Reason
 		name  string
@@ -29,9 +29,10 @@ func TestReasons_AllElevenWithRetryFlags(t *testing.T) {
 		{reasons.PaymentExpired, "payment_expired", true},
 		{reasons.ProcessorUnavailable, "processor_unavailable", true},
 		{reasons.Unknown, "unknown", false},
+		{reasons.ProfileIncomplete, "profile_incomplete", false},
 	}
-	if len(table) != 11 {
-		t.Fatalf("table has %d reasons, want 11", len(table))
+	if len(table) != 12 {
+		t.Fatalf("table has %d reasons, want 12", len(table))
 	}
 	seen := map[reasons.Reason]bool{}
 	for _, tc := range table {
@@ -43,8 +44,8 @@ func TestReasons_AllElevenWithRetryFlags(t *testing.T) {
 		}
 		seen[tc.r] = true
 	}
-	if len(seen) != 11 {
-		t.Errorf("%d distinct reasons, want 11", len(seen))
+	if len(seen) != 12 {
+		t.Errorf("%d distinct reasons, want 12", len(seen))
 	}
 }
 

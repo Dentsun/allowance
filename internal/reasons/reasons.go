@@ -1,4 +1,4 @@
-// Package reasons holds the eleven reasons an agent can be given for a declined or failed payment, with their
+// Package reasons holds the twelve reasons an agent can be given for a declined or failed payment, with their
 // retry flags, and the tables that map HTTP replies, transport errors, issuer errors and card response codes onto them.
 package reasons
 
@@ -26,6 +26,7 @@ const (
 	PaymentExpired       Reason = "payment_expired"
 	ProcessorUnavailable Reason = "processor_unavailable"
 	Unknown              Reason = "unknown"
+	ProfileIncomplete    Reason = "profile_incomplete" // the owner's checkout profile lacks a required field (ADR 0074)
 )
 
 // Retryable reports whether the same request may succeed if sent again later.
