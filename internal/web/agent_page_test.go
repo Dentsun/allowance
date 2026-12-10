@@ -29,7 +29,7 @@ const (
 	noCardJSON   = `{"wallet":{"address":"0xabc","available":"12.50","reserved":"0.50","currency":"USDC"},"card":{"connected":false},"spent_today":"3.50"}`
 	cardOnJSON   = `{"wallet":{"address":"0xabc","available":"12.50","reserved":"0.50","currency":"USDC"},"card":{"connected":true,"status":"active","available":"5.00","held":"0.00","currency":"USD","last4":"4242"},"spent_today":"3.50"}`
 	drizzleJSON  = `[{"issuer":"drizzle","status":"active","account_id":"acct","base_url":"http://drizzle","client_id":"c","created_at":"2026-12-05T00:00:00Z","checked_at":null}]`
-	runningJSON  = `{"id":"` + taskID + `","agent_id":"` + agentID + `","prompt":"buy the <b>NFT</b>","brain":"llm","status":"running","steps":3,"max_steps":30,"max_seconds":300,"cost":"0.10","max_cost":"0.50","summary":"","created_at":"2026-12-05T00:00:00Z","started_at":"2026-12-05T00:00:01Z","ended_at":null}`
+	runningJSON  = `{"id":"` + taskID + `","agent_id":"` + agentID + `","prompt":"buy the <b>NFT</b>","brain":"llm","status":"running","steps":3,"max_steps":30,"max_seconds":300,"cost":"0.10","max_cost":"0.50","spent":[],"summary":"","created_at":"2026-12-05T00:00:00Z","started_at":"2026-12-05T00:00:01Z","ended_at":null}`
 	activityJSON = `[{"id":"` + newestRow + `","task_id":"` + taskID + `","kind":"tool_call","tool":"pay_x402","input":{"url":"http://seller/x"},"output":{"status":"declined"},"created_at":"2026-12-05T00:00:03Z"},` +
 		`{"id":"0190a000-0000-7000-8000-0000000000c1","task_id":null,"kind":"task","tool":"","input":{"event":"created"},"output":{"status":"queued"},"created_at":"2026-12-05T00:00:02Z"}]`
 	declinedJSON = `[{"id":"0190a000-0000-7000-8000-0000000000d1","agent_id":"` + agentID + `","seller_host":"seller.example","rail":"x402","source":"wallet","amount":"45.00","currency":"USDC","status":"declined","reason":"limit_exceeded","rule":"per_purchase_cap","subject":"","values":{"amount_micro":45000000,"cap_micro":40000000},"payment_ref":"","detail":{},"created_at":"2026-12-05T00:00:04Z","updated_at":"2026-12-05T00:00:04Z"}]`
@@ -870,5 +870,43 @@ func TestAgentPage_RulesRow_SpacesTheCardDigits(t *testing.T) {
 	body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
 	if !strings.Contains(body, `Card and USDC wallet <span class="code">•••• 4242</span>`) {
 		t.Error("the Rules row runs the card digits into the words before them")
+	}
+}
+
+func TestAgentPage_TaskRowShowsSpentAndModelCostEachWithAnInfoControl(t *testing.T) {
+	g := newAgentRig(t)
+	both := strings.Replace(runningJSON, `"spent":[]`, `"spent":[{"amount":"18.00","currency":"USD"},{"amount":"1.00","currency":"USDC"}]`, 1)
+	g.api.tasks = "[" + both + "]"
+	body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
+	for _, want := range []string{
+		"18.00 USD, 1.00 USDC", "0.10 of 0.50 USD",
+		`popovertarget="spent-info"`, `id="spent-info" popover`, `aria-describedby="spent-info"`,
+		`popovertarget="model-cost-info"`, `id="model-cost-info" popover`, `aria-describedby="model-cost-info"`,
+		"paid in approved purchases during this task",
+		"the AI model cost to run this task, as reported by the runner, against the task&#39;s cap; a task you drive from your own Claude reports none",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the task row lacks %q", want)
+		}
+	}
+	if strings.Contains(body, "nothing") {
+		t.Error("a task that spent says what, not nothing")
+	}
+}
+
+func TestAgentPage_TaskRowSpentIsNothingWhenNoPurchase(t *testing.T) {
+	g := newAgentRig(t)
+	body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
+	if !strings.Contains(body, ">nothing<") {
+		t.Errorf("a task with no purchase should say nothing: %s", body)
+	}
+}
+
+func TestAgentPage_TaskRowInfoControlsAreOnePerTable(t *testing.T) {
+	g := newAgentRig(t)
+	g.api.tasks = "[" + runningJSON + "," + strings.Replace(runningJSON, taskID, "0190a000-0000-7000-8000-0000000000a2", 1) + "]"
+	body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
+	if n := strings.Count(body, `id="spent-info"`); n != 1 {
+		t.Errorf("%d spent-info popovers, want 1: a repeated id would open the wrong one", n)
 	}
 }

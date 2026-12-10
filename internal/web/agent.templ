@@ -8,6 +8,27 @@ import (
 	"github.com/Dentsun/allowance/internal/money"
 )
 
+// spentText says what a task paid, one figure per currency, or "nothing".
+func spentText(spent []api.TaskSpend) string {
+	parts := make([]string, len(spent))
+	for i, s := range spent {
+		parts[i] = s.Amount + " " + s.Currency
+	}
+	if len(parts) == 0 {
+		return "nothing"
+	}
+	return strings.Join(parts, ", ")
+}
+
+// infoButton is the small "i" that opens the popover with the given id: plain HTML, no script.
+templ infoButton(id, label string) {
+	<button class="info" type="button" popovertarget={ id } aria-describedby={ id } aria-label={ "About " + label }>i</button>
+}
+
+templ infoNote(id, text string) {
+	<div id={ id } popover class="info-pop">{ text }</div>
+}
+
 templ notFoundView() {
 	@layout("Not found", true, "agents") {
 		<a class="back" href="/agents">Agents</a>
@@ -302,7 +323,20 @@ templ taskPanel(p agentPage) {
 			<div class="table-wrap">
 				<table class="list">
 					<thead>
-						<tr><th>Task</th><th>Used</th><th>Summary</th><th></th></tr>
+						<tr>
+							<th>Task</th>
+							<th>Steps</th>
+							<th>
+								Spent
+								@infoButton("spent-info", "Spent")
+							</th>
+							<th>
+								Model cost
+								@infoButton("model-cost-info", "Model cost")
+							</th>
+							<th>Summary</th>
+							<th></th>
+						</tr>
 					</thead>
 					<tbody>
 						for _, t := range p.Tasks {
@@ -314,7 +348,9 @@ templ taskPanel(p agentPage) {
 										<span class={ taskStatusClass(t.Status) }>{ capitalize(strings.ReplaceAll(string(t.Status), "_", " ")) }</span>
 									</div>
 								</td>
-								<td class="tabular">{ strconv.Itoa(int(t.Steps)) } of { strconv.Itoa(int(t.MaxSteps)) } steps<br/><span class="meta">{ t.Cost } of { t.MaxCost } USD</span></td>
+								<td class="tabular">{ strconv.Itoa(int(t.Steps)) } of { strconv.Itoa(int(t.MaxSteps)) } steps</td>
+								<td class="tabular">{ spentText(t.Spent) }</td>
+								<td class="tabular">{ t.Cost } of { t.MaxCost } USD</td>
 								<td>{ t.Summary }</td>
 								<td class="num">
 									if t.Status == api.TaskStatusQueued || t.Status == api.TaskStatusRunning {
@@ -328,6 +364,8 @@ templ taskPanel(p agentPage) {
 						}
 					</tbody>
 				</table>
+				@infoNote("spent-info", "Spent is what the agent paid in approved purchases during this task. A declined or refunded purchase is not counted, and the card (USD) and the wallet (USDC) are never added together.")
+				@infoNote("model-cost-info", "Model cost is what the AI model cost to run this task, as reported by the runner, against the task's cap; a task you drive from your own Claude reports none.")
 			</div>
 		}
 		if p.Agent.Status != api.AgentStatusClosed {
