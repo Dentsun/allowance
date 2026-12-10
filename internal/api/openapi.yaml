@@ -128,6 +128,47 @@ paths:
           $ref: '#/components/responses/IdempotencyConflict'
         '413':
           $ref: '#/components/responses/RequestTooLarge'
+  /v1/profile:
+    get:
+      operationId: getProfile
+      summary: Read the signed-in owner's checkout profile
+      description: With no profile saved, every field is empty and complete is false.
+      responses:
+        '200':
+          description: The checkout profile.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Profile'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    put:
+      operationId: putProfile
+      summary: Replace the signed-in owner's checkout profile
+      description: Replaces the whole profile. An empty field is stored empty, so a partial profile can be saved; card checkouts are declined with profile_incomplete until every required field is filled in. The gateway sends it to a shop before a card payment; an agent never sees it.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProfileInput'
+      responses:
+        '200':
+          description: The profile after the change.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Profile'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/IdempotencyConflict'
+        '413':
+          $ref: '#/components/responses/RequestTooLarge'
   /v1/agents:
     post:
       operationId: createAgent
@@ -957,6 +998,95 @@ components:
         delivery_address:
           type: string
           description: Empty, or 0x plus 40 hex digits. All lowercase or all uppercase is accepted and stored checksummed (EIP-55); mixed case must already match the checksum, or the request is a 400.
+    ProfileInput:
+      type: object
+      description: Send all nine; empty is allowed. Every field is trimmed and must be plain text.
+      required: [name, email, phone, line_one, line_two, city, region, postal_code, country]
+      properties:
+        name:
+          type: string
+          maxLength: 100
+          description: Full name; sent as the buyer's name and the address name. Required for a card checkout.
+        email:
+          type: string
+          maxLength: 254
+          description: A bare address, stored lowercased. Required for a card checkout.
+        phone:
+          type: string
+          maxLength: 32
+          description: Optional.
+        line_one:
+          type: string
+          maxLength: 100
+          description: Address line 1. Required for a card checkout.
+        line_two:
+          type: string
+          maxLength: 100
+          description: Address line 2. Optional.
+        city:
+          type: string
+          maxLength: 100
+          description: Required for a card checkout.
+        region:
+          type: string
+          maxLength: 100
+          description: State, province or region; sent as the address state. Required for a card checkout.
+        postal_code:
+          type: string
+          maxLength: 20
+          description: Required for a card checkout.
+        country:
+          type: string
+          maxLength: 2
+          description: Two-letter country code, stored upper-cased (us is stored US). Required for a card checkout.
+    Profile:
+      type: object
+      required: [name, email, phone, line_one, line_two, city, region, postal_code, country, complete, missing]
+      properties:
+        name:
+          type: string
+          maxLength: 100
+          description: Full name; sent as the buyer's name and the address name. Required for a card checkout.
+        email:
+          type: string
+          maxLength: 254
+          description: A bare address, stored lowercased. Required for a card checkout.
+        phone:
+          type: string
+          maxLength: 32
+          description: Optional.
+        line_one:
+          type: string
+          maxLength: 100
+          description: Address line 1. Required for a card checkout.
+        line_two:
+          type: string
+          maxLength: 100
+          description: Address line 2. Optional.
+        city:
+          type: string
+          maxLength: 100
+          description: Required for a card checkout.
+        region:
+          type: string
+          maxLength: 100
+          description: State, province or region; sent as the address state. Required for a card checkout.
+        postal_code:
+          type: string
+          maxLength: 20
+          description: Required for a card checkout.
+        country:
+          type: string
+          maxLength: 2
+          description: Two-letter country code, stored upper-cased (us is stored US). Required for a card checkout.
+        complete:
+          type: boolean
+          description: Every required field is filled in, so card checkouts can ship goods.
+        missing:
+          type: array
+          items:
+            type: string
+          description: The required fields that are empty, in the order name, email, line_one, city, region, postal_code, country.
     Session:
       type: object
       required: [token, expires_at]
@@ -1276,7 +1406,7 @@ components:
           enum: [reserved, paying, approved, declined, expired, paid_no_delivery, refunded]
         reason:
           type: string
-          description: One of the eleven reasons an agent is given, or empty when the purchase was not declined or failed.
+          description: One of the twelve reasons an agent is given, or empty when the purchase was not declined or failed.
         rule:
           type: string
           description: The rule that declined it (for example per_purchase_cap), or empty.
