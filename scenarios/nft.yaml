@@ -2,7 +2,7 @@
 # Each pays 1.00 USDC once, even though the second agent asks twice with the same request ID. The shop delivers
 # the NFT to the owner's delivery address, or to the agent's wallet when the owner has set none.
 name: NFT
-description: Two agents, one allowed any seller (its first payment reads the shop's descriptor) and one with the shop on its allowed list, each buy a stamp NFT
+description: Two agents, one allowed any seller (its first payment reads the shop's descriptor) and one with the shop on its allowed list, each buy a cat NFT
 agents:
   - id: open
     rules: {per_purchase: "2.00", daily: "10.00", any_seller: true}
@@ -13,7 +13,7 @@ agents:
 steps:
   - tool: pay_x402
     agent: open
-    args: {url: "http://shop:8082/v1/nfts/stamp-02/purchase", method: POST, request_id: nft-open}
+    args: {url: "http://shop:8082/v1/nfts/cat-03/purchase", method: POST, request_id: nft-open}
     expect: {status: approved, amount: "1.00", currency: USDC, source: wallet, payment_ref: "<txhash>"}
   - tool: get_budget
     agent: open
@@ -21,7 +21,7 @@ steps:
       wallet: {available: "4.00", reserved: "0.00"}
   - tool: pay_x402
     agent: listed
-    args: {url: "http://shop:8082/v1/nfts/stamp-01/purchase", method: POST, request_id: nft-listed}
+    args: {url: "http://shop:8082/v1/nfts/cat-02/purchase", method: POST, request_id: nft-listed}
     times: 2
     expect: {status: approved, amount: "1.00", currency: USDC, source: wallet, payment_ref: "<txhash>", retryable: "<absent>"}
   - tool: get_budget
