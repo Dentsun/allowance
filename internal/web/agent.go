@@ -27,7 +27,7 @@ const maxFormBytes = 64 << 10
 
 const nilCursor = "00000000-0000-0000-0000-000000000000"
 
-// clientGuideURL is the guide to connecting an MCP client, linked from the hosted agent page.
+// clientGuideURL is the guide to connecting an MCP client, linked from the agent page's run panel.
 const clientGuideURL = "https://github.com/Dentsun/allowance/blob/dev/docs/clients.md"
 
 // agentPage is everything the agent detail page shows, plus the outcome of the action that led to it. Rotated is set
@@ -48,7 +48,10 @@ type agentPage struct {
 	TaskBrain    string
 	RulesForm    rulesForm
 	RulesTouched bool
-	MCPURL       string     // where a visitor's MCP client connects; empty unless the gateway is hosted
+	MCPURL       string     // where the owner's own MCP client connects to this gateway
+	ShopMCPURL   string     // the shop's MCP endpoint for that client; empty when no shop is configured
+	GuideLinked  bool       // the run panel links the client guide (hosted only: the pages link no other origin)
+	TaskQueued   bool       // a task waits for a client to claim it with start_task, so the run panel offers its prompt
 	CardRetry    *cardRetry // a card move whose outcome is unknown, offered again with its key
 
 	DrizzleLinked    bool // the owner has an active Drizzle connection; read only for an agent with no card
@@ -204,9 +207,12 @@ func (s *server) showAgent(w http.ResponseWriter, r *http.Request, token string,
 	if !p.RulesTouched {
 		p.RulesForm = rulesFormOf(p.Agent)
 	}
-	if s.hosted {
-		p.MCPURL = s.publicURL + "/mcp"
+	p.MCPURL = s.baseURL + "/mcp"
+	if s.shopURL != "" {
+		p.ShopMCPURL = s.shopURL + "/mcp"
 	}
+	p.GuideLinked = s.hosted
+	p.TaskQueued = haveTasks && slices.ContainsFunc(p.Tasks, func(t api.Task) bool { return t.Status == api.TaskStatusQueued })
 	render(w, r, agentView(p))
 }
 

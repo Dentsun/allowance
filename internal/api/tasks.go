@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -35,12 +36,44 @@ const (
 	streamLifetime = 5 * time.Minute
 )
 
-func taskBody(t db.Task) Task {
+func taskBody(t db.Task, spent []TaskSpend) Task {
+	if spent == nil {
+		spent = []TaskSpend{}
+	}
 	return Task{
 		Id: t.ID, AgentId: t.AgentID, Prompt: t.Prompt, Brain: TaskBrain(t.Brain), Status: TaskStatus(t.Status), Steps: t.Steps,
-		MaxSteps: t.MaxSteps, MaxSeconds: t.MaxSeconds, Cost: money.Format(t.CostMicro), MaxCost: money.Format(t.MaxCostMicro),
+		MaxSteps: t.MaxSteps, MaxSeconds: t.MaxSeconds, Cost: money.Format(t.CostMicro), MaxCost: money.Format(t.MaxCostMicro), Spent: spent,
 		Summary: t.Summary, CreatedAt: t.CreatedAt.UTC(), StartedAt: utcOrNil(t.StartedAt), EndedAt: utcOrNil(t.EndedAt),
 	}
+}
+
+// spentByTask sums what each task paid, in one query. A task that bought nothing has no entry.
+func spentByTask(ctx context.Context, q *db.Queries, agent uuid.UUID, ts ...db.Task) (map[uuid.UUID][]TaskSpend, error) {
+	ids := make([]uuid.UUID, len(ts))
+	for i, t := range ts {
+		ids[i] = t.ID
+	}
+	rows, err := q.SumTaskSpend(ctx, db.SumTaskSpendParams{AgentID: agent, TaskIds: ids})
+	if err != nil {
+		return nil, err
+	}
+	out := map[uuid.UUID][]TaskSpend{}
+	for _, r := range rows {
+		if r.TaskID != nil {
+			out[*r.TaskID] = append(out[*r.TaskID], TaskSpend{Amount: money.Format(r.TotalMicro), Currency: r.Currency})
+		}
+	}
+	return out, nil
+}
+
+// writeTask answers with the task and what it has spent.
+func (s *server) writeTask(w http.ResponseWriter, r *http.Request, status int, t db.Task) {
+	spent, err := spentByTask(r.Context(), s.q(r), t.AgentID, t)
+	if err != nil {
+		writeInternal(w, r, "sum task spend", err)
+		return
+	}
+	writeJSON(w, status, taskBody(t, spent[t.ID]))
 }
 
 func utcOrNil(t *time.Time) *time.Time {
@@ -117,7 +150,7 @@ func (s *server) CreateTask(w http.ResponseWriter, r *http.Request, id Id, _ Cre
 	case err != nil:
 		writeInternal(w, r, "create task", err)
 	default:
-		writeJSON(w, http.StatusCreated, taskBody(t))
+		s.writeTask(w, r, http.StatusCreated, t)
 	}
 }
 
@@ -134,9 +167,14 @@ func (s *server) ListTasks(w http.ResponseWriter, r *http.Request, id Id, params
 		writeInternal(w, r, "list tasks", err)
 		return
 	}
+	spent, err := spentByTask(r.Context(), s.q(r), id, rows...)
+	if err != nil {
+		writeInternal(w, r, "sum task spend", err)
+		return
+	}
 	out := make([]Task, 0, len(rows))
 	for _, t := range rows {
-		out = append(out, taskBody(t))
+		out = append(out, taskBody(t, spent[t.ID]))
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -145,7 +183,7 @@ func (s *server) ListTasks(w http.ResponseWriter, r *http.Request, id Id, params
 func (s *server) GetTask(w http.ResponseWriter, r *http.Request, id Id, task TaskId) {
 	t, ok := s.ownedTask(w, r, id, task)
 	if ok {
-		writeJSON(w, http.StatusOK, taskBody(t))
+		s.writeTask(w, r, http.StatusOK, t)
 	}
 }
 
@@ -162,7 +200,7 @@ func (s *server) StopTask(w http.ResponseWriter, r *http.Request, id Id, task Ta
 	case err != nil:
 		writeInternal(w, r, "stop task", err)
 	default:
-		writeJSON(w, http.StatusOK, taskBody(stopped))
+		s.writeTask(w, r, http.StatusOK, stopped)
 	}
 }
 

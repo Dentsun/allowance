@@ -7,3 +7,24 @@ test('an agent with no card link says the card is not connected', async ({ page 
   await continueToAgent(page, 'ui no card');
   await expect(page.getByText('No card is connected.')).toBeVisible();
 });
+
+// ADR 0075: the run panel has copy buttons (no clipboard assertion), the prompt to paste only once a task is queued,
+// and never the key.
+test('the run panel offers copy buttons and shows the prompt once a task is queued', async ({ page }) => {
+  await signUp(page);
+  const key = await createAgent(page, 'ui run panel');
+  await continueToAgent(page, 'ui run panel');
+
+  const panel = page.locator('#mcp-client');
+  await expect(panel.getByRole('heading', { name: 'Run this agent' })).toBeVisible();
+  await expect(panel.locator('[data-copy="claude-add-gateway"]')).toBeVisible();
+  await expect(panel.locator('[data-copy="mcp-url"]')).toBeVisible();
+  await expect(panel.locator('[data-copy="run-prompt"]')).toHaveCount(0);
+
+  await page.getByLabel('Give the agent a task').fill('buy one NFT');
+  await page.getByLabel('Who runs it').selectOption('outside');
+  await page.getByRole('button', { name: 'Queue task' }).click();
+  await expect(panel.locator('[data-copy="run-prompt"]')).toBeVisible();
+  await expect(panel.locator('#run-prompt')).toContainText('start_task');
+  expect((await panel.innerHTML()).includes(key), 'the run panel shows the key').toBe(false);
+});

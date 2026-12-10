@@ -1493,7 +1493,7 @@ components:
           description: Model cost in USD, a decimal string above zero and at most the gateway's maximum (the default).
     Task:
       type: object
-      required: [id, agent_id, prompt, brain, status, steps, max_steps, max_seconds, cost, max_cost, summary, created_at, started_at, ended_at]
+      required: [id, agent_id, prompt, brain, status, steps, max_steps, max_seconds, cost, max_cost, spent, summary, created_at, started_at, ended_at]
       properties:
         id:
           type: string
@@ -1523,6 +1523,13 @@ components:
           description: Model cost the runner reported, in USD.
         max_cost:
           type: string
+        spent:
+          type: array
+          description: >-
+            What the task's approved purchases paid, one entry per currency (USD for the card, USDC for the wallet), never
+            added together. Declined, refunded and unsettled purchases do not count. Empty when the task bought nothing.
+          items:
+            $ref: '#/components/schemas/TaskSpend'
         summary:
           type: string
           description: What the agent said it did, set by finish_task.
@@ -1537,6 +1544,15 @@ components:
           type: string
           format: date-time
           nullable: true
+    TaskSpend:
+      type: object
+      required: [amount, currency]
+      properties:
+        amount:
+          type: string
+          description: A decimal string with at least 2 decimals, in the currency below.
+        currency:
+          type: string
     Activity:
       type: object
       required: [id, task_id, kind, tool, input, output, created_at]

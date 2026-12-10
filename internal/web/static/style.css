@@ -138,6 +138,11 @@ code.io { max-width: 24rem; overflow: hidden; text-overflow: ellipsis; white-spa
 .confirm-close summary::-webkit-details-marker { display: none; }
 .popover { position: absolute; right: 0; top: 48px; z-index: 1; width: min(280px, calc(100vw - 32px)); padding: var(--space-4); background: var(--surface-raised); border: 1px solid var(--veil-edge); border-radius: 10px; box-shadow: var(--shadow-pop); display: flex; flex-direction: column; gap: var(--space-3); font-size: 13px; line-height: 20px; }
 
+/* The "i" beside a figure's label opens a native popover: no script. */
+.info { width: 18px; height: 18px; margin-left: var(--space-1); padding: 0; border: 1px solid var(--veil-edge); border-radius: var(--radius-full); background: transparent; color: var(--ink-muted); font: italic 600 11px/1 var(--font-sans); cursor: pointer; vertical-align: middle; }
+.info:hover { color: var(--ink); }
+.info-pop { width: min(320px, calc(100vw - 32px)); padding: var(--space-4); background: var(--surface-raised); color: var(--ink); border: 1px solid var(--veil-edge); border-radius: 10px; box-shadow: var(--shadow-pop); font-size: 13px; line-height: 20px; }
+
 /* Forms: inputs keep a strong edge. */
 .form-row { display: flex; flex-wrap: wrap; gap: var(--space-4); align-items: flex-end; }
 .input { display: flex; flex-direction: column; gap: 6px; font-size: 13px; line-height: 20px; font-weight: 500; }

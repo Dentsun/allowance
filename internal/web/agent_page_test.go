@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"html"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -29,7 +30,7 @@ const (
 	noCardJSON   = `{"wallet":{"address":"0xabc","available":"12.50","reserved":"0.50","currency":"USDC"},"card":{"connected":false},"spent_today":"3.50"}`
 	cardOnJSON   = `{"wallet":{"address":"0xabc","available":"12.50","reserved":"0.50","currency":"USDC"},"card":{"connected":true,"status":"active","available":"5.00","held":"0.00","currency":"USD","last4":"4242"},"spent_today":"3.50"}`
 	drizzleJSON  = `[{"issuer":"drizzle","status":"active","account_id":"acct","base_url":"http://drizzle","client_id":"c","created_at":"2026-12-05T00:00:00Z","checked_at":null}]`
-	runningJSON  = `{"id":"` + taskID + `","agent_id":"` + agentID + `","prompt":"buy the <b>NFT</b>","brain":"llm","status":"running","steps":3,"max_steps":30,"max_seconds":300,"cost":"0.10","max_cost":"0.50","summary":"","created_at":"2026-12-05T00:00:00Z","started_at":"2026-12-05T00:00:01Z","ended_at":null}`
+	runningJSON  = `{"id":"` + taskID + `","agent_id":"` + agentID + `","prompt":"buy the <b>NFT</b>","brain":"llm","status":"running","steps":3,"max_steps":30,"max_seconds":300,"cost":"0.10","max_cost":"0.50","spent":[],"summary":"","created_at":"2026-12-05T00:00:00Z","started_at":"2026-12-05T00:00:01Z","ended_at":null}`
 	activityJSON = `[{"id":"` + newestRow + `","task_id":"` + taskID + `","kind":"tool_call","tool":"pay_x402","input":{"url":"http://seller/x"},"output":{"status":"declined"},"created_at":"2026-12-05T00:00:03Z"},` +
 		`{"id":"0190a000-0000-7000-8000-0000000000c1","task_id":null,"kind":"task","tool":"","input":{"event":"created"},"output":{"status":"queued"},"created_at":"2026-12-05T00:00:02Z"}]`
 	declinedJSON = `[{"id":"0190a000-0000-7000-8000-0000000000d1","agent_id":"` + agentID + `","seller_host":"seller.example","rail":"x402","source":"wallet","amount":"45.00","currency":"USDC","status":"declined","reason":"limit_exceeded","rule":"per_purchase_cap","subject":"","values":{"amount_micro":45000000,"cap_micro":40000000},"payment_ref":"","detail":{},"created_at":"2026-12-05T00:00:04Z","updated_at":"2026-12-05T00:00:04Z"}]`
@@ -573,7 +574,7 @@ func TestAgentPage_CloseNeedsASessionAndSaysAReusedKey(t *testing.T) {
 	}
 }
 
-// mcpClientSection is the "Connect an MCP client" section of body, or "" when there is none. The page header shows the
+// mcpClientSection is the "Run this agent" section of body, or "" when there is none. The page header shows the
 // key's prefix, so the key checks look at this section only.
 func mcpClientSection(body string) string {
 	i := strings.Index(body, `id="mcp-client"`)
@@ -584,38 +585,119 @@ func mcpClientSection(body string) string {
 	return section
 }
 
-// P4: the hosted snippet tells a visitor how to connect a client, and never holds the agent's key.
-func TestAgentPage_Hosted_SnippetHasNoKey(t *testing.T) {
+// runPanelRig is the agent page rig for a gateway whose MCP address is base and shop is shopURL.
+func runPanelRig(t *testing.T, hosted bool, base, shopURL string) *agentRig {
+	t.Helper()
 	g := newAgentRig(t)
-	g.h = New(Deps{API: g.api, Tokens: g.api.tokens, Hosted: true, PublicURL: "https://demo.example"})
+	g.h = New(Deps{API: g.api, Tokens: g.api.tokens, Hosted: hosted, BaseURL: base, ShopURL: shopURL})
+	return g
+}
+
+// ADR 0075, P4: every agent's page tells its owner how to run it from their own Claude, from the configured addresses,
+// and never holds the agent's key.
+func TestAgentPage_RunPanel_RendersConfiguredURLs_NoKey(t *testing.T) {
+	for _, hosted := range []bool{false, true} {
+		g := runPanelRig(t, hosted, "http://127.0.0.1:8081", "https://shop.example")
+		base := "/agents/" + agentID
+		section := html.UnescapeString(mcpClientSection(g.do(http.MethodGet, base, nil, g.cookie).Body.String()))
+		for _, want := range []string{
+			`claude mcp add --transport http allowance http://127.0.0.1:8081/mcp --header "Authorization: Bearer <your agent key>"`,
+			`claude mcp add --transport http shop3 https://shop.example/mcp`,
+			"shown once", "Rotate key",
+		} {
+			if !strings.Contains(section, want) {
+				t.Errorf("hosted=%v: the run panel lacks %q: %s", hosted, want, section)
+			}
+		}
+		if linked := strings.Contains(section, clientGuideURL); linked != hosted {
+			t.Errorf("hosted=%v: the run panel links the client guide = %v, want only when hosted", hosted, linked)
+		}
+		for _, leak := range []string{agentKey, "alw_"} {
+			if strings.Contains(section, leak) {
+				t.Errorf("hosted=%v: the run panel holds %q", hosted, leak)
+			}
+		}
+
+		rotated := g.do(http.MethodPost, base+"/rotate", url.Values{"idem": {"k-rotate"}}, g.cookie).Body.String()
+		if n := strings.Count(rotated, agentKey); n != 1 {
+			t.Errorf("hosted=%v: the rotate reply shows the key %d times, want once, in the rotated panel", hosted, n)
+		}
+		if section := mcpClientSection(rotated); section == "" || strings.Contains(section, agentKey) {
+			t.Errorf("hosted=%v: after a rotate the run panel is missing or holds the key: %q", hosted, section)
+		}
+
+		g.api.agentStatus = "closed"
+		if mcpClientSection(g.do(http.MethodGet, base, nil, g.cookie).Body.String()) != "" {
+			t.Errorf("hosted=%v: a closed agent shows the run panel", hosted)
+		}
+	}
+}
+
+// With no shop URL configured the panel has no shop line, and it still shows the gateway line.
+func TestAgentPage_RunPanel_NoShopURL_NoShopLine(t *testing.T) {
+	g := runPanelRig(t, false, "https://allowance.example", "")
+	section := html.UnescapeString(mcpClientSection(g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()))
+	if !strings.Contains(section, "https://allowance.example/mcp") || strings.Contains(section, "shop3") {
+		t.Errorf("the run panel should name the gateway and no shop: %s", section)
+	}
+}
+
+// ADR 0075: the prompt to paste shows only while a task is queued for the agent.
+func TestAgentPage_RunPanel_PromptOnlyWithQueuedTask(t *testing.T) {
+	const prompt = "Call start_task, do the task it returns using the shop tools and pay_checkout, then call finish_task with a summary."
+	queued := strings.Replace(runningJSON, `"running"`, `"queued"`, 1)
+	for _, tc := range []struct {
+		name, tasks string
+		want        bool
+	}{
+		{name: "queued", tasks: "[" + queued + "]", want: true},
+		{name: "queued behind a finished one", tasks: "[" + strings.Replace(runningJSON, `"running"`, `"done"`, 1) + "," + queued + "]", want: true},
+		{name: "running", tasks: "[" + runningJSON + "]"},
+		{name: "none", tasks: "[]"},
+		{name: "unreadable", tasks: "not json"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := runPanelRig(t, false, "http://127.0.0.1:8081", "")
+			g.api.tasks = tc.tasks
+			section := html.UnescapeString(mcpClientSection(g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()))
+			if section == "" {
+				t.Fatal("no run panel")
+			}
+			if got := strings.Contains(section, prompt); got != tc.want {
+				t.Errorf("prompt shown = %v, want %v: %s", got, tc.want, section)
+			}
+			if got := strings.Contains(section, `data-copy="run-prompt"`); got != tc.want {
+				t.Errorf("prompt copy button shown = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// Every copy button names an element that exists once, and no two buttons share a target, on the agent page and on the
+// page that shows a rotated key.
+func TestAgentPage_CopyTargetsAreUnique(t *testing.T) {
+	g := runPanelRig(t, false, "http://127.0.0.1:8081", "https://shop.example")
+	g.api.tasks = "[" + strings.Replace(runningJSON, `"running"`, `"queued"`, 1) + "]"
 	base := "/agents/" + agentID
-	section := mcpClientSection(g.do(http.MethodGet, base, nil, g.cookie).Body.String())
-	for _, want := range []string{"https://demo.example/mcp", "ALLOWANCE_AGENT_KEY", clientGuideURL} {
-		if !strings.Contains(section, want) {
-			t.Errorf("the MCP client section lacks %q: %s", want, section)
+	pages := map[string]string{
+		"agent":   g.do(http.MethodGet, base, nil, g.cookie).Body.String(),
+		"rotated": g.do(http.MethodPost, base+"/rotate", url.Values{"idem": {"k-rotate-2"}}, g.cookie).Body.String(),
+	}
+	for name, body := range pages {
+		seen := map[string]bool{}
+		for _, m := range regexp.MustCompile(`data-copy="([^"]+)"`).FindAllStringSubmatch(body, -1) {
+			id := m[1]
+			if seen[id] {
+				t.Errorf("%s page: two copy buttons name %q", name, id)
+			}
+			seen[id] = true
+			if n := strings.Count(body, `id="`+id+`"`); n != 1 {
+				t.Errorf("%s page: copy target %q appears %d times, want once", name, id, n)
+			}
 		}
-	}
-	for _, leak := range []string{agentKey, "alw_"} {
-		if strings.Contains(section, leak) {
-			t.Errorf("the MCP client section holds %q", leak)
+		if len(seen) < 3 {
+			t.Errorf("%s page: only %d copy buttons", name, len(seen))
 		}
-	}
-
-	rotated := g.do(http.MethodPost, base+"/rotate", url.Values{"idem": {"k-rotate"}}, g.cookie).Body.String()
-	if n := strings.Count(rotated, agentKey); n != 1 {
-		t.Errorf("the rotate reply shows the key %d times, want once, in the rotated panel", n)
-	}
-	if section := mcpClientSection(rotated); section == "" || strings.Contains(section, agentKey) {
-		t.Errorf("after a rotate the MCP client section is missing or holds the key: %q", section)
-	}
-
-	g.api.agentStatus = "closed"
-	if mcpClientSection(g.do(http.MethodGet, base, nil, g.cookie).Body.String()) != "" {
-		t.Error("a closed agent shows the MCP client section")
-	}
-	plain := newAgentRig(t)
-	if mcpClientSection(plain.do(http.MethodGet, base, nil, plain.cookie).Body.String()) != "" {
-		t.Error("a gateway that is not hosted shows the MCP client section")
 	}
 }
 
@@ -923,5 +1005,43 @@ func TestAgentPage_ProfileReadFailsShowsNoLineAndNoUnread(t *testing.T) {
 		if strings.Contains(body, unwanted) {
 			t.Errorf("the page says %q after a failed profile read", unwanted)
 		}
+	}
+}
+
+func TestAgentPage_TaskRowShowsSpentAndModelCostEachWithAnInfoControl(t *testing.T) {
+	g := newAgentRig(t)
+	both := strings.Replace(runningJSON, `"spent":[]`, `"spent":[{"amount":"18.00","currency":"USD"},{"amount":"1.00","currency":"USDC"}]`, 1)
+	g.api.tasks = "[" + both + "]"
+	body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
+	for _, want := range []string{
+		"18.00 USD, 1.00 USDC", "0.10 of 0.50 USD",
+		`popovertarget="spent-info"`, `id="spent-info" popover`, `aria-describedby="spent-info"`,
+		`popovertarget="model-cost-info"`, `id="model-cost-info" popover`, `aria-describedby="model-cost-info"`,
+		"paid in approved purchases during this task",
+		"the AI model cost to run this task, as reported by the runner, against the task&#39;s cap; a task you drive from your own Claude reports none",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the task row lacks %q", want)
+		}
+	}
+	if strings.Contains(body, "nothing") {
+		t.Error("a task that spent says what, not nothing")
+	}
+}
+
+func TestAgentPage_TaskRowSpentIsNothingWhenNoPurchase(t *testing.T) {
+	g := newAgentRig(t)
+	body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
+	if !strings.Contains(body, ">nothing<") {
+		t.Errorf("a task with no purchase should say nothing: %s", body)
+	}
+}
+
+func TestAgentPage_TaskRowInfoControlsAreOnePerTable(t *testing.T) {
+	g := newAgentRig(t)
+	g.api.tasks = "[" + runningJSON + "," + strings.Replace(runningJSON, taskID, "0190a000-0000-7000-8000-0000000000a2", 1) + "]"
+	body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
+	if n := strings.Count(body, `id="spent-info"`); n != 1 {
+		t.Errorf("%d spent-info popovers, want 1: a repeated id would open the wrong one", n)
 	}
 }
