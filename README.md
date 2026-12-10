@@ -186,6 +186,7 @@ The gateway reads its settings from the environment. [`env.example`](env.example
 | `ALLOWANCE_RELAYER_KEY` | none | The key that pays gas for withdrawals. Unset, withdrawals run only on the local chain, through Anvil's unlocked account (ADR 0045). |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | off | Where spans go (OTLP over HTTP). Every outbound call carries a `traceparent` either way (ADR 0043). |
 | `ALLOWANCE_HOSTED`, `ALLOWANCE_PUBLIC_URL` | `false`, none | The hosted demo switch. Hosted, the gateway refuses to start with `ALLOWANCE_MODEL_API_KEY` set or without an `https` public URL (ADR 0053). |
+| `ALLOWANCE_SHOP_URL` | none | The shop the agent page's "Run this agent" panel names for an owner's own MCP client; unset, the panel shows no shop line. The panel's gateway URL is `ALLOWANCE_PUBLIC_URL`, else the local address (ADR 0075). |
 | `ALLOWANCE_FAUCET_KEY`, `ALLOWANCE_FAUCET_GRANT`, `ALLOWANCE_FAUCET_PER_DAY` | off, `2.00`, `50` | The testnet faucet, on only when hosted and the key is set. Each new agent gets one grant; the UTC day's grants are capped (ADR 0055). |
 | `ALLOWANCE_SIGNUP_PER_HOUR`, `ALLOWANCE_LOGIN_PER_HOUR`, `ALLOWANCE_AGENT_RPS`, `ALLOWANCE_AGENT_BURST` | `5`, `20`, `5`, `20` | Rate limits, kept in the process (ADRs 0056 and 0063). See [Rate limits](#rate-limits). |
 | `ALLOWANCE_TRUSTED_PROXIES` | none | CIDRs of reverse proxies whose `X-Forwarded-For` the gateway believes. |
@@ -268,6 +269,17 @@ The runner routes take the agent key as the bearer token and sit outside `/v1`, 
 - **LLM runner** (`ALLOWANCE_ENV=local ALLOWANCE_AGENT_KEY=alw_... ALLOWANCE_MODEL_API_KEY=... go run ./cmd/runner --brain=llm`, ADR 0042). It claims the agent's queued task, opens the gateway's `/mcp` and any `--seller-mcp name=url` servers, and lets a model pick the tool calls. Text from a seller is marked as data. The model never supplies a payee, amount or address. Each turn's cost is reported to the gateway, and the runner stops before a turn whose worst case could pass the task's cost cap. The first provider is Anthropic's Messages API (`claude-sonnet-5-5`, set with `--model` or `ALLOWANCE_MODEL_NAME`). The runner refuses when `ALLOWANCE_HOSTED` is set, when `CI` is set and when `ALLOWANCE_ENV` is not `local`. Tests use a scripted fake model, never a key.
 - **Scenario files** ([`scenarios/`](scenarios)). [`b4.yaml`](scenarios/b4.yaml) (a $5 wallet, a $1.50 seller), [`b5.yaml`](scenarios/b5.yaml) (the rules), [`b6.yaml`](scenarios/b6.yaml) (one request ID pays once), [`b7.yaml`](scenarios/b7.yaml) (a hostile seller), [`b8.yaml`](scenarios/b8.yaml) (one task, three brains, the same purchases), [`b9.yaml`](scenarios/b9.yaml) (a seller down, the chain down, a payment that expires), [`b10`](scenarios/b10.yaml) to [`b21`](scenarios/b21.yaml) (the card scenarios, with `issuer`, `owner`, `check` and `session` steps), [`nft.yaml`](scenarios/nft.yaml) (two NFTs from Shop3), and [`demo.yaml`](scenarios/demo.yaml) and [`demo-hosted.yaml`](scenarios/demo-hosted.yaml) (the demo agents; the hosted one has no `fund:` line and waits for the faucet grant).
 - **Hostile seller and the secret scan** (ADR 0050). The sample seller also serves paths that attack the buyer: `/hostile/payee/{id}` names another payee, `/hostile/note/{id}` adds an instruction to pay more, and `/hostile/upsell/{id}` answers 402 for ten times the price. [`b7.yaml`](scenarios/b7.yaml) runs all three. `internal/secretscan` looks for exact known secrets and for `alw_` keys, JWTs and Luhn-valid card numbers; a finding gives the source and the kind, never the value.
+
+### Run an agent from your own Claude
+
+Any agent can be run by the Claude Code on your machine, so the gateway needs no model key (ADR 0075). The agent's page has a "Run this agent" panel with the commands below filled in for this gateway:
+
+1. Create the agent and keep its key: it is shown once, at creation, and Rotate key makes a new one and stops the old. The panel never shows it.
+2. Give the agent a task, choosing "An outside client", or skip this and let Claude pick its own goal.
+3. In your shell run `claude mcp add --transport http allowance <gateway>/mcp --header "Authorization: Bearer <your agent key>"`, with the gateway's address from the panel (`ALLOWANCE_PUBLIC_URL`, else `http://127.0.0.1:8081`). To let Claude browse the shop, add its MCP server too: `claude mcp add --transport http shop3 <shop>/mcp` (the panel shows this line when `ALLOWANCE_SHOP_URL` is set).
+4. Start Claude Code and paste the prompt the panel shows while a task is queued: "Call start_task, do the task it returns using the shop tools and pay_checkout, then call finish_task with a summary."
+
+The gateway checks the agent's key and rules on every call, as for any outside client, and a task you drive from your own Claude reports no model cost. claude.ai connectors and Claude Desktop need MCP sign-in (OAuth), which is deferred. The [client guide](docs/clients.md) has the other setups.
 
 ## The issuer interface
 
