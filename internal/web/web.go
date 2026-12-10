@@ -75,6 +75,8 @@ func New(d Deps) http.Handler {
 	page("GET /connections", s.connections)
 	page("POST /connections", capForm(s.link))
 	page("POST /connections/delete", capForm(s.unlink))
+	page("GET /profile", s.profile)
+	page("POST /profile", capForm(s.saveProfile))
 	assets, _ := fs.Sub(static, "static")
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(assets)))
 	return mux

@@ -271,6 +271,11 @@ templ fundingPanel(p agentPage) {
 						}
 					}
 				}
+				if p.Profile != nil && p.Profile.Complete {
+					<p class="hint">Ships to { p.Profile.City }, { p.Profile.Region }</p>
+				} else if p.Profile != nil {
+					<p class="hint">No checkout profile: goods purchases are declined until you add one. <a href="/profile">Add a profile</a></p>
+				}
 			</div>
 		</div>
 	</section>

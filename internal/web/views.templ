@@ -51,6 +51,13 @@ type connectionsPage struct {
 	AgentsUnread bool // the agent list could not be read, so nothing is said about either
 }
 
+// profilePage is the owner's checkout profile with its form. Unread means the saved profile could not be read.
+type profilePage struct {
+	Profile             api.Profile
+	Idem, Notice, Error string
+	Unread              bool
+}
+
 // layout is the page frame. active names the nav entry of the page.
 templ layout(title string, signedIn bool, active string) {
 	<!DOCTYPE html>
@@ -78,6 +85,10 @@ templ layout(title string, signedIn bool, active string) {
 							<a href="/connections" if active == "connections" { aria-current="page" }>
 								@iconLink()
 								Connections
+							</a>
+							<a href="/profile" if active == "profile" { aria-current="page" }>
+								@iconProfile()
+								Profile
 							</a>
 						} else {
 							<a href="/login" if active == "login" { aria-current="page" }>Log in</a>
@@ -453,6 +464,10 @@ templ iconLink() {
 	<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 9.5l3-3"></path><path d="M7 4.5l1-1a2.5 2.5 0 013.5 3.5l-1 1"></path><path d="M9 11.5l-1 1A2.5 2.5 0 014.5 9l1-1"></path></svg>
 }
 
+templ iconProfile() {
+	<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 14s4.5-4 4.5-7.5a4.5 4.5 0 00-9 0C3.5 10 8 14 8 14z"></path><circle cx="8" cy="6.5" r="1.5"></circle></svg>
+}
+
 templ iconKey() {
 	<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5.5" cy="10.5" r="2.5"></circle><path d="M7.3 8.7L13 3M11 5l1.5 1.5"></path></svg>
 }
@@ -629,4 +644,64 @@ func purchaseMeta(p api.Purchase) string {
 		return day(p.CreatedAt) + " · " + why
 	}
 	return day(p.CreatedAt)
+}
+
+// profileView is the owner's checkout profile. The gateway sends it to a shop before a card payment; agents see only
+// the city and region.
+templ profileView(p profilePage) {
+	@layout("Profile", true, "profile") {
+		@pageHead("Profile", "Where goods your agents buy by card are shipped. The gateway sends it to the shop; agents never see the address.")
+		@message(p.Error, p.Notice)
+		<section class="panel">
+			@panelHead("Checkout profile", "One for all your agents", iconProfile())
+			<form class="panel-body" method="post" action="/profile">
+				<input type="hidden" name="idem" value={ p.Idem }/>
+				if !p.Unread && !p.Profile.Complete {
+					<p class="hint">Goods purchases are declined until these are filled in: { missingLabels(p.Profile.Missing) }.</p>
+				}
+				<div class="form-row">
+					<label class="input">
+						Full name
+						<input type="text" name="name" value={ p.Profile.Name } maxlength="100" autocomplete="name"/>
+					</label>
+					<label class="input">
+						Email
+						<input type="email" name="email" value={ p.Profile.Email } maxlength="254" autocomplete="email"/>
+					</label>
+					<label class="input">
+						Phone (optional)
+						<input type="tel" name="phone" value={ p.Profile.Phone } maxlength="32" autocomplete="tel"/>
+					</label>
+				</div>
+				<label class="input">
+					Address line 1
+					<input type="text" name="line_one" value={ p.Profile.LineOne } maxlength="100" autocomplete="address-line1"/>
+				</label>
+				<label class="input">
+					Address line 2 (optional)
+					<input type="text" name="line_two" value={ p.Profile.LineTwo } maxlength="100" autocomplete="address-line2"/>
+				</label>
+				<div class="form-row">
+					<label class="input">
+						City
+						<input type="text" name="city" value={ p.Profile.City } maxlength="100" autocomplete="address-level2"/>
+					</label>
+					<label class="input">
+						Region
+						<input type="text" name="region" value={ p.Profile.Region } maxlength="100" autocomplete="address-level1"/>
+					</label>
+					<label class="input">
+						Postal code
+						<input type="text" name="postal_code" value={ p.Profile.PostalCode } maxlength="20" autocomplete="postal-code"/>
+					</label>
+					<label class="input">
+						Country
+						<input type="text" name="country" value={ p.Profile.Country } maxlength="2" autocomplete="country" placeholder="US"/>
+					</label>
+				</div>
+				<p class="hint">Country is a two-letter code. Saving replaces the whole profile; a field left empty is saved empty.</p>
+				<div><button class="btn primary" type="submit">Save profile</button></div>
+			</form>
+		</section>
+	}
 }

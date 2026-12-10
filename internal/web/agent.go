@@ -53,6 +53,8 @@ type agentPage struct {
 
 	DrizzleLinked    bool // the owner has an active Drizzle connection; read only for an agent with no card
 	ConnectionUnread bool // that read failed, so the page cannot tell a linked owner from an unlinked one
+
+	Profile *api.Profile // the owner's checkout profile, nil when the read failed
 }
 
 // cardRetry is a card move the issuer may have applied although the page saw no success. Its form keeps the key, so
@@ -176,6 +178,12 @@ func (s *server) showAgent(w http.ResponseWriter, r *http.Request, token string,
 	wg.Go(func() { haveTasks = read("/tasks?limit=5", &p.Tasks) })
 	wg.Go(func() { haveActivity = read("/activity?limit=50", &p.Activity) })
 	wg.Go(func() { havePurchases = read("/purchases?limit=20", &p.Purchases) })
+	wg.Go(func() {
+		var profile api.Profile
+		if st, b := s.call(r, http.MethodGet, "/v1/profile", token, "", nil); st == http.StatusOK && json.Unmarshal(b, &profile) == nil {
+			p.Profile = &profile
+		}
+	})
 	wg.Wait()
 	if haveBalances {
 		p.Balances = &balances

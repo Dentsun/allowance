@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/Dentsun/allowance/internal/api"
 	"github.com/Dentsun/allowance/internal/clock"
 	"github.com/Dentsun/allowance/internal/owners"
 )
@@ -34,11 +35,21 @@ type fakeAPI struct {
 	linked string   // status of the one connection the fake holds, "" for none
 	// forwarded is every X-Forwarded-For line of the last sign-up
 	forwarded []string
-	agents    string // the body of GET /v1/agents, when a test needs its own list
-	query     string // the query of the last agents read
-	email     string // what GET /v1/owners/me answers; "" makes the read fail
-	meReads   int    // how many times /v1/owners/me was read
-	agentsBad bool   // makes GET /v1/agents fail
+	agents    string           // the body of GET /v1/agents, when a test needs its own list
+	query     string           // the query of the last agents read
+	email     string           // what GET /v1/owners/me answers; "" makes the read fail
+	meReads   int              // how many times /v1/owners/me was read
+	agentsBad bool             // makes GET /v1/agents fail
+	profile   api.ProfileInput // what GET /v1/profile answers and PUT /v1/profile stores
+}
+
+// profileReply is the API's Profile for p.
+func profileReply(p api.ProfileInput) api.Profile {
+	missing := owners.Profile{Name: p.Name, Email: p.Email, LineOne: p.LineOne, City: p.City, Region: p.Region, PostalCode: p.PostalCode, Country: p.Country}.Missing()
+	return api.Profile{
+		Name: p.Name, Email: p.Email, Phone: p.Phone, LineOne: p.LineOne, LineTwo: p.LineTwo, City: p.City, Region: p.Region,
+		PostalCode: p.PostalCode, Country: p.Country, Complete: len(missing) == 0, Missing: append([]string{}, missing...),
+	}
 }
 
 func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -151,6 +162,23 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			f.mu.Unlock()
 			_, _ = w.Write([]byte(`{}`))
 		}
+	case "GET /v1/profile", "PUT /v1/profile":
+		if _, err := f.tokens.Verify(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")); err != nil {
+			fail(http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		if r.Header.Get("Idempotency-Key") == "reused-key" {
+			fail(http.StatusConflict, "idempotency_conflict")
+			return
+		}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if r.Method == http.MethodPut {
+			b, _ := json.Marshal(in)
+			f.profile = api.ProfileInput{}
+			_ = json.Unmarshal(b, &f.profile)
+		}
+		_ = json.NewEncoder(w).Encode(profileReply(f.profile))
 	case "DELETE /v1/issuer-connections/drizzle":
 		if r.Header.Get("Idempotency-Key") == "reused-key" {
 			fail(http.StatusConflict, "idempotency_conflict")

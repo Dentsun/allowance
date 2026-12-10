@@ -50,7 +50,7 @@ func TestDesign_EveryPageHasTheThemeTokensAndNoOtherOrigin(t *testing.T) {
 	for _, tc := range []struct {
 		path   string
 		cookie *http.Cookie
-	}{{"/login", nil}, {"/signup", nil}, {"/agents", c}, {"/connections", c}} {
+	}{{"/login", nil}, {"/signup", nil}, {"/agents", c}, {"/connections", c}, {"/profile", c}} {
 		rec := g.do(http.MethodGet, tc.path, nil, tc.cookie)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s = %d", tc.path, rec.Code)
@@ -180,6 +180,16 @@ const (
 	cardBuyJSON = `{"id":"0190a000-0000-7000-8000-0000000000d2","agent_id":"` + agentID + `","seller_host":"shop3.local","rail":"checkout","source":"card","amount":"35.00","currency":"USD","status":"approved","reason":"","rule":"","subject":"","values":{},"payment_ref":"","detail":{},"created_at":"2026-12-05T17:02:00Z","updated_at":"2026-12-05T17:02:00Z"}`
 	nftBuyJSON  = `{"id":"0190a000-0000-7000-8000-0000000000d3","agent_id":"` + agentID + `","seller_host":"nft.example","rail":"x402","source":"wallet","amount":"1.50","currency":"USDC","status":"approved","reason":"","rule":"","subject":"","values":{},"payment_ref":"0x8c1e00000000000000000000000000000000000000000000000000000000b7f2","detail":{},"created_at":"2026-12-05T11:20:00Z","updated_at":"2026-12-05T11:20:00Z"}`
 )
+
+func TestDesign_Profile(t *testing.T) {
+	body := renderString(t, profileView(profilePage{Idem: "k", Profile: api.Profile{City: "Springfield", Missing: []string{"name", "email"}}}))
+	checkFrame(t, "profile", body)
+	for _, want := range []string{`class="chip"><svg`, `<button class="btn primary" type="submit">Save profile</button>`, `aria-current="page">`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the profile page lacks %s", want)
+		}
+	}
+}
 
 func TestDesign_AgentPage(t *testing.T) {
 	g := newAgentRig(t)

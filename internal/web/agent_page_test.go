@@ -54,7 +54,14 @@ type agentAPI struct {
 	connections                          string // the owner's issuer connections, "" for none
 	connectionsStatus                    int    // makes the connections read fail with this status, 0 for success
 	opening                              string // what the connect reply says became of the opening allocation, "" for allocated
+	profile                              string // the owner's checkout profile, "" for none saved
+	profileStatus                        int    // makes the profile read fail with this status, 0 for success
 }
+
+const (
+	noProfileJSON       = `{"name":"","email":"","phone":"","line_one":"","line_two":"","city":"","region":"","postal_code":"","country":"","complete":false,"missing":["name","email","line_one","city","region","postal_code","country"]}`
+	completeProfileJSON = `{"name":"Ada","email":"ada@example.com","phone":"","line_one":"1 Test Street","line_two":"","city":"Spring<b>field</b>","region":"OR","postal_code":"97477","country":"US","complete":true,"missing":[]}`
+)
 
 func (f *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	fail := func(status int, reason string) {
@@ -78,6 +85,12 @@ func (f *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Unlock()
 	base := "/v1/agents/" + agentID
 	switch r.Method + " " + strings.TrimPrefix(r.URL.Path, base) {
+	case "GET /v1/profile":
+		if f.profileStatus != 0 {
+			fail(f.profileStatus, "internal_error")
+			return
+		}
+		_, _ = w.Write([]byte(cmp.Or(f.profile, noProfileJSON)))
 	case "GET /v1/issuer-connections":
 		if f.connectionsStatus != 0 {
 			fail(f.connectionsStatus, "internal_error")
@@ -870,5 +883,45 @@ func TestAgentPage_RulesRow_SpacesTheCardDigits(t *testing.T) {
 	body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
 	if !strings.Contains(body, `Card and USDC wallet <span class="code">•••• 4242</span>`) {
 		t.Error("the Rules row runs the card digits into the words before them")
+	}
+}
+
+func TestAgentPage_ShipsToCityAndRegion(t *testing.T) {
+	g := newAgentRig(t)
+	g.api.profile = completeProfileJSON
+	body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
+	if !strings.Contains(body, "Ships to Spring&lt;b&gt;field&lt;/b&gt;, OR") || strings.Contains(body, "No checkout profile") {
+		t.Fatalf("the page should say where goods ship: %s", body)
+	}
+	if strings.Contains(body, "1 Test Street") || strings.Contains(body, "97477") || strings.Contains(body, "ada@example.com") {
+		t.Error("the agent page shows more of the profile than the city and region")
+	}
+}
+
+func TestAgentPage_NoProfileLinksToProfile(t *testing.T) {
+	g := newAgentRig(t)
+	body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
+	for _, want := range []string{"No checkout profile: goods purchases are declined until you add one.", `<a href="/profile">Add a profile</a>`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the page lacks %s", want)
+		}
+	}
+	if strings.Contains(body, "Ships to") {
+		t.Error("an incomplete profile ships nowhere")
+	}
+}
+
+func TestAgentPage_ProfileReadFailsShowsNoLineAndNoUnread(t *testing.T) {
+	g := newAgentRig(t)
+	g.api.profileStatus = http.StatusInternalServerError
+	rec := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie)
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK {
+		t.Fatalf("%d: %s", rec.Code, body)
+	}
+	for _, unwanted := range []string{"Ships to", "No checkout profile", "Some of this page could not be read"} {
+		if strings.Contains(body, unwanted) {
+			t.Errorf("the page says %q after a failed profile read", unwanted)
+		}
 	}
 }
