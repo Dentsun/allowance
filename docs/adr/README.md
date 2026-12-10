@@ -78,11 +78,12 @@ Some ADRs name working files that are not in this repository: the design spec, `
 - 0049 The task gate is one SDK middleware with a conditional step; runners claim and report cost by agent key
 - 0050 A hostile seller as paths on the sample seller, and a secret scan over tool results, activity rows and logs
 - 0051 The agent page: a balances route, a cookie-carried live stream and a form-size cap on its own routes
-- 0052 The design system: shared tokens and bundled fonts, a new stylesheet, server-rendered fragments for the interactions (amends 0020 and 0051)
+- 0052 The design system: shared tokens and bundled fonts, a new stylesheet, server-rendered fragments for the interactions (amends 0020 and 0051; amended by 0076: flat panels without header bands or icon chips, the Allowance tokens edited by hand)
 - 0069 The activity stream re-reads a trailing two-second window (amends 0041)
 - 0072 The rail reads the owner email through the request context, once per page render
 - 0073 The task row shows Spent and Model cost, each with an "i": a grouped query and a `spent` list per currency
 - 0075 The "Run this agent" panel: the owner's own Claude as the runner, with copyable commands and no key (replaces 0053's hosted-only section)
+- 0076 Restyle: flat panels, KPI strips on the Agents and agent pages, one control height, and a read-only Wallets page (amends 0052)
 
 ## Hosted mode, the faucet and the page tests
 
