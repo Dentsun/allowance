@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Dentsun/allowance/internal/chaintest"
@@ -24,6 +25,7 @@ import (
 	"github.com/Dentsun/allowance/internal/issuer"
 	"github.com/Dentsun/allowance/internal/issuer/fake"
 	"github.com/Dentsun/allowance/internal/links"
+	"github.com/Dentsun/allowance/internal/owners"
 	"github.com/Dentsun/allowance/internal/purchases"
 	"github.com/Dentsun/allowance/internal/reasons"
 	"github.com/Dentsun/allowance/internal/wallet"
@@ -35,6 +37,26 @@ const (
 	// pastTokenLife moves the clock past a token's 4 m 30 s life and the reconciler's minute of slack.
 	pastTokenLife = 4*time.Minute + 30*time.Second + time.Minute + time.Second
 )
+
+// The checkout profile every rig's owner starts with (ADR 0074).
+const (
+	profileName       = "Ada Lovelace"
+	profileEmail      = "ada@example.com"
+	profilePhone      = "+15551234567"
+	profileLineOne    = "1 Test Street"
+	profileLineTwo    = "Apt 2"
+	profileCity       = "Springfield"
+	profileRegion     = "OR"
+	profilePostalCode = "97477"
+	profileCountry    = "US"
+)
+
+func testProfile() owners.Profile {
+	return owners.Profile{
+		Name: profileName, Email: profileEmail, Phone: profilePhone, LineOne: profileLineOne, LineTwo: profileLineTwo,
+		City: profileCity, Region: profileRegion, PostalCode: profilePostalCode, Country: profileCountry,
+	}
+}
 
 // countingCards counts how often a card number is opened.
 type countingCards struct {
@@ -92,7 +114,28 @@ func newCheckoutRigOn(t *testing.T, pool *pgxpool.Pool) *checkoutRig {
 		PaymentProviders: map[string]string{"mock": shop.url("/mock-acquirer")}, Cards: cards,
 	})
 	co.PollEvery = 20 * time.Millisecond
-	return &checkoutRig{rig: r, shop: shop, issuer: f, links: ls, cards: cards, co: co, connRow: row}
+	c := &checkoutRig{rig: r, shop: shop, issuer: f, links: ls, cards: cards, co: co, connRow: row}
+	c.setProfile(testProfile())
+	return c
+}
+
+// setProfile replaces the owner's checkout profile.
+func (c *checkoutRig) setProfile(p owners.Profile) {
+	c.t.Helper()
+	if _, err := c.q.UpsertOwnerProfile(context.Background(), db.UpsertOwnerProfileParams{
+		OwnerID: c.owner, Name: p.Name, Email: p.Email, Phone: p.Phone, LineOne: p.LineOne, LineTwo: p.LineTwo,
+		City: p.City, Region: p.Region, PostalCode: p.PostalCode, Country: p.Country,
+	}); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// clearProfile removes the owner's checkout profile.
+func (c *checkoutRig) clearProfile() {
+	c.t.Helper()
+	if _, err := c.pool.Exec(context.Background(), "delete from owner_profiles where owner_id = $1", c.owner); err != nil {
+		c.t.Fatal(err)
+	}
 }
 
 // cardAgent stores an agent and connects it to the issuer. Onboarding comes after the agent's last clock sync, so a
@@ -315,11 +358,11 @@ func TestPayCheckout_IssuerRules_B13(t *testing.T) {
 	}
 }
 
-// The shop's total rises between the gateway's read and its complete: the token's maximum stops the charge, and the
-// purchase is a payment mismatch, released.
+// The shop's total rises after the gateway's re-read and before its complete: the token's maximum stops the charge, and
+// the purchase is a payment mismatch, released.
 func TestPayCheckout_PriceBump_PaymentMismatch(t *testing.T) {
 	c := newCheckoutRig(t)
-	c.shop.set(func(s *testShop) { s.priceBump = true })
+	c.shop.set(func(s *testShop) { s.priceBumpAfter = 2 })
 	a := c.cardAgent(agentOpts{})
 	session := c.shop.newSession(sessionCents)
 	res := c.checkout(a, session)
@@ -658,6 +701,9 @@ func TestPayCheckout_Concurrent(t *testing.T) {
 		t.Errorf("%d purchases, want 1", n)
 	}
 	wantCounts(t, c.shop, 1, 1, 1)
+	if n := c.shop.updates(); n != 1 {
+		t.Errorf("%d profile updates, want 1", n)
+	}
 }
 
 // Every outside effect is written down before the next one, so a crash at either point settles once and the session
@@ -836,7 +882,7 @@ func TestPayCheckout_CardNumberAndTokenNeverStoredOrLogged_P4(t *testing.T) {
 	approved := c.checkout(a, c.shop.newSession(sessionCents))
 	c.shop.set(func(s *testShop) { s.timeouts = 2 })
 	pending := c.checkout(a, c.shop.newSession(sessionCents))
-	c.shop.set(func(s *testShop) { s.priceBump = true })
+	c.shop.set(func(s *testShop) { s.priceBumpAfter = 2 })
 	mismatch := c.checkout(a, c.shop.newSession(sessionCents))
 	if approved.Status != "approved" || pending.Status != purchases.StatusPending || mismatch.Reason != reasons.PaymentMismatch {
 		t.Fatalf("results %s, %s, %s", approved.Status, pending.Status, mismatch.Reason)
@@ -885,6 +931,248 @@ func TestPayCheckout_CardNumberAndTokenNeverStoredOrLogged_P4(t *testing.T) {
 		}
 		if _, err := c.sealer.Open(s.signed, []byte("purchases:"+uuid.NewString())); err == nil {
 			t.Errorf("purchase %s: the sealed token opens under another purchase", s.id)
+		}
+	}
+}
+
+// The address the testProfile sends, in the shop's shape.
+func wantAddress() map[string]any {
+	return map[string]any{
+		"name": profileName, "line_one": profileLineOne, "line_two": profileLineTwo, "city": profileCity, "state": profileRegion,
+		"postal_code": profilePostalCode, "country": profileCountry,
+	}
+}
+
+// ADR 0074: with no profile, a card checkout is refused before the session is read and before any card, token or
+// update. Only the shop's descriptor (GET /v1/merchant, cached for an hour) may already have been read.
+func TestPayCheckout_NoProfile_ProfileIncompleteBeforeAnyShopOrCardCall(t *testing.T) {
+	c := newCheckoutRig(t)
+	c.clearProfile()
+	a := c.cardAgent(agentOpts{})
+	res := c.checkout(a, c.shop.newSession(sessionCents))
+	wantDeclined(t, res, reasons.ProfileIncomplete, false)
+	if !strings.Contains(res.Message, "name, email, line_one, city, region, postal_code, country") {
+		t.Errorf("message %q does not name all seven fields", res.Message)
+	}
+	if res.PurchaseID != uuid.Nil || c.purchaseCount(a) != 0 || c.reservationCount(a) != 0 {
+		t.Errorf("purchase %v, %d rows, %d reservations", res.PurchaseID, c.purchaseCount(a), c.reservationCount(a))
+	}
+	if c.shop.reads() != 0 || c.shop.updates() != 0 || c.cards.n.Load() != 0 {
+		t.Errorf("%d session reads, %d updates, card opened %d times", c.shop.reads(), c.shop.updates(), c.cards.n.Load())
+	}
+	wantCounts(t, c.shop, 0, 0, 0)
+}
+
+func TestPayCheckout_PartialProfile_MessageNamesOnlyTheMissingFields(t *testing.T) {
+	c := newCheckoutRig(t)
+	p := testProfile()
+	p.City, p.PostalCode = "", ""
+	c.setProfile(p)
+	a := c.cardAgent(agentOpts{})
+	res := c.checkout(a, c.shop.newSession(sessionCents))
+	wantDeclined(t, res, reasons.ProfileIncomplete, false)
+	if !strings.Contains(res.Message, "missing city, postal_code, so") || strings.Contains(res.Message, "line_one") {
+		t.Errorf("message %q", res.Message)
+	}
+	wantCounts(t, c.shop, 0, 0, 0)
+}
+
+// ADR 0074: the gateway sends the buyer and the address from the owner's profile, keyed by the purchase, after the
+// reservation and before the token.
+func TestPayCheckout_SendsTheExactBuyerAndAddressBeforeTheToken(t *testing.T) {
+	c := newCheckoutRig(t)
+	a := c.cardAgent(agentOpts{})
+	session := c.shop.newSession(sessionCents)
+	res := c.checkout(a, session)
+	if res.Status != "approved" {
+		t.Fatalf("result = %+v", res)
+	}
+	want := map[string]any{
+		"buyer":               map[string]any{"full_name": profileName, "email": profileEmail, "phone_number": profilePhone},
+		"fulfillment_details": map[string]any{"address": wantAddress()},
+	}
+	bodies, keys := c.shop.seenUpdateBodies(), c.shop.seenUpdateKeys()
+	if len(bodies) != 1 || !reflect.DeepEqual(bodies[0], want) {
+		t.Fatalf("update bodies %v, want %v", bodies, want)
+	}
+	if keys[0] != res.PurchaseID.String() {
+		t.Errorf("update key %q, want the purchase ID %s", keys[0], res.PurchaseID)
+	}
+	if got := c.shop.callOrder(); !reflect.DeepEqual(got, []string{"read", "update", "read", "token", "complete"}) {
+		t.Errorf("calls %v, want read, update, read, token, complete", got)
+	}
+	if got := c.shop.addressOf(session); !reflect.DeepEqual(got, wantAddress()) {
+		t.Errorf("the shop holds %v", got)
+	}
+}
+
+// An empty phone or line two is left out of the body, never sent as "".
+func TestPayCheckout_OptionalFieldsAreLeftOut(t *testing.T) {
+	c := newCheckoutRig(t)
+	p := testProfile()
+	p.Phone, p.LineTwo = "", ""
+	c.setProfile(p)
+	a := c.cardAgent(agentOpts{})
+	if res := c.checkout(a, c.shop.newSession(sessionCents)); res.Status != "approved" {
+		t.Fatalf("result = %+v", res)
+	}
+	body := c.shop.seenUpdateBodies()[0]
+	buyer := body["buyer"].(map[string]any)
+	address := body["fulfillment_details"].(map[string]any)["address"].(map[string]any)
+	if _, ok := buyer["phone_number"]; ok {
+		t.Errorf("buyer %v carries phone_number", buyer)
+	}
+	if _, ok := address["line_two"]; ok {
+		t.Errorf("address %v carries line_two", address)
+	}
+}
+
+// ADR 0074: a session already ready for payment may hold an address the model set through the shop's own tools, which
+// the shop never echoes, so the gateway always overwrites it.
+func TestPayCheckout_ReadySessionWithAnotherAddress_IsOverwritten(t *testing.T) {
+	c := newCheckoutRig(t)
+	a := c.cardAgent(agentOpts{})
+	other := map[string]any{"name": "Mallory", "line_one": "9 Elsewhere", "city": "Nowhere", "state": "NV", "postal_code": "00000", "country": "US"}
+	session := c.shop.newReadySession(sessionCents, other)
+	if res := c.checkout(a, session); res.Status != "approved" {
+		t.Fatalf("result = %+v", res)
+	}
+	if c.shop.updates() != 1 || !reflect.DeepEqual(c.shop.addressOf(session), wantAddress()) {
+		t.Fatalf("%d updates; the shop holds %v", c.shop.updates(), c.shop.addressOf(session))
+	}
+}
+
+// ADR 0074: a rule decline comes from the reservation, before the update, so the owner's personal data never goes to a
+// seller the owner did not allow, or for an agent that may not pay.
+func TestPayCheckout_RulesDeclineSendsNoProfile(t *testing.T) {
+	for name, tc := range map[string]struct {
+		opts agentOpts
+		want reasons.Reason
+	}{
+		"seller not on the allowed list": {agentOpts{sellers: []string{"other.example"}}, reasons.SellerNotAllowed},
+		"frozen agent":                   {agentOpts{status: "frozen"}, reasons.AgentFrozen},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newCheckoutRig(t)
+			a := c.cardAgent(tc.opts)
+			res := c.checkout(a, c.shop.newSession(sessionCents))
+			wantDeclined(t, res, tc.want, false)
+			if res.PurchaseID == uuid.Nil || c.purchaseCount(a) != 1 {
+				t.Errorf("purchase %v, %d rows: want one recorded decline", res.PurchaseID, c.purchaseCount(a))
+			}
+			if c.shop.updates() != 0 {
+				t.Errorf("%d profile updates, want none", c.shop.updates())
+			}
+			wantCounts(t, c.shop, 0, 0, 0)
+		})
+	}
+}
+
+// The shop refuses the update: the purchase is released as seller_error, retryable, and no token is minted.
+func TestPayCheckout_ProfileUpdateRefused_ReleasedRetryable(t *testing.T) {
+	c := newCheckoutRig(t)
+	c.shop.set(func(s *testShop) { s.updateStatus = http.StatusBadRequest })
+	a := c.cardAgent(agentOpts{})
+	session := c.shop.newSession(sessionCents)
+	wantDeclined(t, c.checkout(a, session), reasons.SellerError, true)
+	if p := c.attempt(a, session, 1); p.ReservationStatus != "released" || c.used(a) != 0 {
+		t.Errorf("purchase %+v, counter %d", p, c.used(a))
+	}
+	wantCounts(t, c.shop, 0, 0, 0)
+	if c.cards.n.Load() != 0 {
+		t.Errorf("card opened %d times", c.cards.n.Load())
+	}
+}
+
+// The session still needs something after the update (here the shop ignored the address): seller_error, released, no
+// token.
+func TestPayCheckout_StillNotReadyAfterTheUpdate_ReleasedSellerError(t *testing.T) {
+	c := newCheckoutRig(t)
+	c.shop.set(func(s *testShop) { s.ignoreAddress = true })
+	a := c.cardAgent(agentOpts{})
+	session := c.shop.newSession(sessionCents)
+	wantDeclined(t, c.checkout(a, session), reasons.SellerError, true)
+	if p := c.attempt(a, session, 1); p.ReservationStatus != "released" {
+		t.Errorf("purchase %+v", p)
+	}
+	if c.shop.updates() != 1 {
+		t.Errorf("%d updates, want 1", c.shop.updates())
+	}
+	wantCounts(t, c.shop, 0, 0, 0)
+}
+
+// The total moves between the first read and the re-read after the update: payment_mismatch, released, no token.
+func TestPayCheckout_TotalChangesAfterTheProfileUpdate_PaymentMismatchNoToken(t *testing.T) {
+	c := newCheckoutRig(t)
+	c.shop.set(func(s *testShop) { s.priceBumpAfter = 1 })
+	a := c.cardAgent(agentOpts{})
+	session := c.shop.newSession(sessionCents)
+	wantDeclined(t, c.checkout(a, session), reasons.PaymentMismatch, false)
+	if p := c.attempt(a, session, 1); p.ReservationStatus != "released" {
+		t.Errorf("purchase %+v", p)
+	}
+	wantCounts(t, c.shop, 0, 0, 0)
+	if c.cards.n.Load() != 0 {
+		t.Errorf("card opened %d times", c.cards.n.Load())
+	}
+}
+
+// ADR 0074: the update is keyed by the purchase, so after a retryable decline and a profile edit the next attempt sends
+// the new body under a new key, and the shop accepts it.
+func TestPayCheckout_ProfileEditedBetweenAttempts_NewKeyAccepted(t *testing.T) {
+	c := newCheckoutRig(t)
+	c.shop.set(func(s *testShop) { s.updateStatus = http.StatusServiceUnavailable })
+	a := c.cardAgent(agentOpts{})
+	session := c.shop.newSession(sessionCents)
+	wantDeclined(t, c.checkout(a, session), reasons.SellerError, true)
+	p := testProfile()
+	p.City = "Portland"
+	c.setProfile(p)
+	c.shop.set(func(s *testShop) { s.updateStatus = 0 })
+	res := c.checkout(a, session)
+	if res.Status != "approved" || res.PurchaseID != c.attempt(a, session, 2).ID {
+		t.Fatalf("attempt 2 = %+v", res)
+	}
+	keys, bodies := c.shop.seenUpdateKeys(), c.shop.seenUpdateBodies()
+	if len(keys) != 2 || keys[0] == keys[1] || keys[1] != res.PurchaseID.String() {
+		t.Fatalf("update keys %v, want two, the second the purchase ID", keys)
+	}
+	if city := bodies[1]["fulfillment_details"].(map[string]any)["address"].(map[string]any)["city"]; city != "Portland" {
+		t.Errorf("second update city %v, want Portland", city)
+	}
+}
+
+// ADR 0074: the profile reaches only the shop. It is never in a log line, a result or a purchase's raw detail.
+func TestPayCheckout_ProfileNeverLoggedOrStored(t *testing.T) {
+	logs := captureLogs(t)
+	c := newCheckoutRig(t)
+	a := c.cardAgent(agentOpts{})
+	approved := c.checkout(a, c.shop.newSession(sessionCents))
+	c.shop.set(func(s *testShop) { s.updateStatus = http.StatusBadRequest })
+	refused := c.checkout(a, c.shop.newSession(sessionCents))
+	if approved.Status != "approved" || refused.Reason != reasons.SellerError {
+		t.Fatalf("results %+v and %+v", approved, refused)
+	}
+	var seen strings.Builder
+	seen.WriteString(logs.String())
+	for _, res := range []purchases.Result{approved, refused} {
+		b, _ := json.Marshal(res)
+		seen.Write(b)
+	}
+	rows, err := c.pool.Query(context.Background(), "select raw::text from purchases where agent_id = $1", a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raws, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(raws) != 2 {
+		t.Fatalf("%d purchases, %v", len(raws), err)
+	}
+	for _, r := range raws {
+		seen.WriteString(r)
+	}
+	for _, v := range []string{profileEmail, profilePhone, profileLineOne, profilePostalCode} {
+		if strings.Contains(seen.String(), v) {
+			t.Errorf("%q appears in a log, a result or a stored purchase", v)
 		}
 	}
 }
