@@ -121,6 +121,11 @@ func (c *Client) SetDeliveryAddress(ctx context.Context, address string) error {
 	return c.do(ctx, http.MethodPatch, "/v1/owners/me", api.OwnerUpdate{DeliveryAddress: address}, nil)
 }
 
+// PutProfile replaces the owner's checkout profile, which the gateway sends to a shop before a card payment.
+func (c *Client) PutProfile(ctx context.Context, in api.ProfileInput) error {
+	return c.do(ctx, http.MethodPut, "/v1/profile", in, nil)
+}
+
 // CreateAgent creates an agent. The reply holds the agent key, which the gateway shows only once.
 func (c *Client) CreateAgent(ctx context.Context, in api.AgentCreate) (api.AgentWithKey, error) {
 	var out api.AgentWithKey
