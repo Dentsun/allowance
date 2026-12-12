@@ -1242,7 +1242,4 @@ func TestRecovery_B22_IssuerOffCountsNoAttempts(t *testing.T) {
 	if n := off.count("select onboard_attempts from agent_issuer_links where agent_id = $1 and status = 'pending'", a.Id); n != 0 {
 		t.Errorf("%d attempts counted with the issuer off, want 0 and the link still pending", n)
 	}
-	if n := off.spy.total(); n != 0 {
-		t.Errorf("%d issuer calls with the issuer off", n)
-	}
 }

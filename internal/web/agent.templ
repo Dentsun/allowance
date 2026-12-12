@@ -31,11 +31,11 @@ templ infoNote(id, text string) {
 	<div id={ id } popover class="info-pop">{ text }</div>
 }
 
-templ notFoundView() {
+templ notFoundView(message string) {
 	@layout("Not found", true, "agents") {
 		<a class="back" href="/agents">Agents</a>
 		@pageHead("Not found", "")
-		<p>There is no such agent on this account. <a href="/agents">Back to the agents</a>.</p>
+		<p>{ message } <a href="/agents">Back to the agents</a>.</p>
 	}
 }
 
@@ -222,7 +222,7 @@ templ mcpClientPanel(p agentPage) {
 				if p.TaskQueued {
 					<span class="label">A task is queued. Paste this into Claude</span>
 					<div class="copy-row">
-						<span class="well" id="run-prompt">{ runPrompt(ctx) }</span>
+						<span class="well" id="run-prompt">{ runPrompt(ctx, p.ShopMCPURL != "") }</span>
 						<button class="btn" type="button" data-copy="run-prompt">Copy</button>
 					</div>
 				}
@@ -294,7 +294,7 @@ templ fundingPanel(p agentPage) {
 			<div class="well-box">
 				<div class="well-head">
 					<span>USDC wallet</span>
-					if !realMoney(ctx) {
+					if !realMoneyOn(ctx, "wallet") {
 						<span>Testnet</span>
 					}
 				</div>
@@ -506,10 +506,13 @@ templ purchasesPanel(list []api.Purchase, cardDigits string) {
 const minusSign = "−"
 
 // runPrompt is what the owner pastes into their Claude once a task is queued for it. A gateway with no card issuer
-// offers no pay_checkout, so the prompt names the wallet tool instead.
-func runPrompt(ctx context.Context) string {
+// offers no pay_checkout, so the prompt names the wallet tool instead; it names the shop tools when the panel offers the shop.
+func runPrompt(ctx context.Context, shop bool) string {
 	if cardsOn(ctx) {
 		return "Call start_task, do the task it returns using the shop tools and pay_checkout, then call finish_task with a summary."
+	}
+	if shop {
+		return "Call start_task, do the task it returns using the shop tools and pay_x402, then call finish_task with a summary."
 	}
 	return "Call start_task, do the task it returns with pay_x402, then call finish_task with a summary."
 }

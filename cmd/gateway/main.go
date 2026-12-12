@@ -85,6 +85,26 @@ func checkCardMoney(cfg config.Config, name string, kind issuerKind) error {
 	return nil
 }
 
+// chainChecker is the part of a wallet.Chain that checks the node's chain ID.
+type chainChecker interface {
+	CheckChainID(context.Context) error
+}
+
+// checkNodeChain asks the node once, bounded at five seconds, which chain it is on. A node on another chain than
+// ALLOWANCE_CHAIN_ID stops the gateway; one that cannot be reached only warns, so a brief RPC outage does not stop it.
+func checkNodeChain(ctx context.Context, c chainChecker) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	err := c.CheckChainID(ctx)
+	switch {
+	case errors.Is(err, wallet.ErrWrongChain):
+		return fmt.Errorf("the chain RPC does not match ALLOWANCE_CHAIN_ID: %w", err)
+	case err != nil:
+		slog.Warn("the chain RPC could not be reached at start-up; the chain ID is checked again at the first payment", "error", err)
+	}
+	return nil
+}
+
 // version is set at build time (-ldflags "-X main.version=...").
 var version = "dev"
 
@@ -112,11 +132,6 @@ func run() error {
 	}
 	if err := checkCardMoney(cfg, offeredName, kind); err != nil {
 		return err
-	}
-	if methods := cfg.RealMoneyMethods(); len(methods) > 0 {
-		slog.Warn("real money on", "methods", methods)
-	} else {
-		slog.Info("test money only")
 	}
 	tokens, err := owners.NewTokens(cfg.JWTKey, clock.System{})
 	if err != nil {
@@ -178,6 +193,16 @@ func run() error {
 		return db.New(pool).GetWalletKey(ctx, ref)
 	})
 	chain := wallet.NewChain(eth, cfg.ChainID, cfg.TokenAddress, clock.System{}, signer)
+	// Before the mode line: "test money only" is false when the node is on a chain that holds real money.
+	if err := checkNodeChain(context.Background(), chain); err != nil {
+		return err
+	}
+	methods := cfg.RealMoneyMethods()
+	if len(methods) > 0 {
+		slog.Warn("real money on", "methods", methods)
+	} else {
+		slog.Info("test money only")
+	}
 
 	// With no ALLOWANCE_ISSUER_<NAME>_URL no issuer is offered: linking and the agent issuer routes answer 404, no check
 	// runs, no agent pays by card and there is no pay_checkout tool. A connection saved earlier stays readable, and removable
@@ -251,7 +276,7 @@ func run() error {
 		MCP: mcp.NewHandler(mcp.Deps{Pool: pool, Pay: pay, Reader: balances, Tasks: taskSvc, Limit: agentLimit, Cards: offeredName != ""})})
 	srv := &http.Server{
 		Addr:              net.JoinHostPort(cfg.HTTPHost, strconv.Itoa(cfg.HTTPPort)),
-		Handler:           web.New(web.Deps{API: router, Tokens: tokens, Hosted: cfg.Hosted, BaseURL: cfg.BaseURL(), ShopURL: cfg.ShopURL, Issuer: offeredName, IssuerLabel: kind.Label, RealMoney: len(cfg.RealMoney) > 0}),
+		Handler:           web.New(web.Deps{API: router, Tokens: tokens, Hosted: cfg.Hosted, BaseURL: cfg.BaseURL(), ShopURL: cfg.ShopURL, Issuer: offeredName, IssuerLabel: kind.Label, RealMoney: methods}),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 

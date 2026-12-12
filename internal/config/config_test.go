@@ -310,9 +310,9 @@ func TestLoad_B23_RealMoney(t *testing.T) {
 	}{
 		"local chain, unset":                       {chain: "31337"},
 		"base sepolia, unset":                      {chain: "84532"},
-		"mainnet, unset":                           {chain: "8453", wantErr: "config: chain 8453 is not a test chain; set ALLOWANCE_REAL_MONEY=wallet to pay with real money"},
+		"mainnet, unset":                           {chain: "8453", wantErr: "config: chain 8453 is not a known test chain"},
 		"mainnet, wallet":                          {chain: "8453", money: "wallet", wantOn: []string{"wallet"}},
-		"mainnet, card only":                       {chain: "8453", money: "card", wantErr: "config: chain 8453 is not a test chain"},
+		"mainnet, card only":                       {chain: "8453", money: "card", wantErr: "config: chain 8453 is not a known test chain"},
 		"mainnet, spaces trimmed":                  {chain: "8453", money: "wallet, card", wantOn: []string{"wallet", "card"}},
 		"base sepolia, wallet":                     {chain: "84532", money: "wallet", wantErr: "chain 84532 is a test chain"},
 		"local chain, wallet":                      {chain: "31337", money: "wallet", wantErr: "chain 31337 is a test chain"},
@@ -323,6 +323,7 @@ func TestLoad_B23_RealMoney(t *testing.T) {
 		"hosted, wallet on mainnet":                {chain: "8453", money: "wallet", hosted: true, wantErr: "hosted"},
 		"hosted, card":                             {chain: "84532", money: "card", hosted: true, wantErr: "hosted"},
 		"hosted, test money":                       {chain: "84532", hosted: true},
+		"hosted, mainnet, unset":                   {chain: "8453", hosted: true, wantErr: "a hosted gateway runs only on a test chain"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if tc.hosted {
@@ -358,7 +359,7 @@ func TestLoad_B23_RefusalTextIsExact(t *testing.T) {
 	setEnv(t, "", "")
 	t.Setenv("ALLOWANCE_CHAIN_ID", "8453")
 	_, err := config.Load()
-	if want := "config: chain 8453 is not a test chain; set ALLOWANCE_REAL_MONEY=wallet to pay with real money"; err == nil || err.Error() != want {
+	if want := "config: chain 8453 is not a known test chain (31337, 84532); if it holds real money, set ALLOWANCE_REAL_MONEY=wallet"; err == nil || err.Error() != want {
 		t.Fatalf("Load = %v, want %q", err, want)
 	}
 }

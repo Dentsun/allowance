@@ -118,8 +118,8 @@ templ layout(title string, signedIn bool, active string) {
 					}
 				</aside>
 				<main class="main">
-					if realMoney(ctx) {
-						<p class="status-warning" role="status">Real money is on. Payments from this gateway spend real money.</p>
+					if banner := realMoneyBanner(ctx); banner != "" {
+						<p class="status-warning">{ banner }</p>
 					}
 					{ children... }
 				</main>
@@ -307,8 +307,8 @@ templ agentsView(p agentsPage) {
 				<div><button class="btn" type="submit">Create agent</button></div>
 			</form>
 		</section>
-		if !realMoney(ctx) {
-			<p class="hint">Testnet only. No real { whenCards(ctx, "cards or ") }money.</p>
+		if hint := moneyHint(ctx); hint != "" {
+			<p class="hint">{ hint }</p>
 		}
 	}
 }
@@ -347,7 +347,7 @@ templ overviewBand(o overview) {
 			<div class="kpi">
 				<span class="label">USDC balance</span>
 				<span class="t-figure-lg">{ o.USDC } USDC</span>
-				if !realMoney(ctx) {
+				if !realMoneyOn(ctx, "wallet") {
 					<span class="hint">Testnet</span>
 				}
 			</div>

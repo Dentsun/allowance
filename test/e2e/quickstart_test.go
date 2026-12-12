@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,7 +18,7 @@ import (
 var quickstartKeyLine = regexp.MustCompile(`(?m)^Agent key \(shown once\): (alw_[0-9A-Za-z]{43})\r?$`)
 
 // compose runs docker compose from the repository root, where the quickstart's compose.yaml is, and returns what the
-// command wrote to stdout. The agent key is on stdout only, so a failure reports stderr and no stdout.
+// command wrote to stdout. The agent key is on stdout only, so a failure reports stderr and never stdout.
 func compose(t *testing.T, args ...string) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute) // a cold run builds four images
@@ -27,9 +28,22 @@ func compose(t *testing.T, args ...string) string {
 	cmd.Dir = "../.."
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
-		t.Fatalf("docker compose %v: %v\nstdout:\n%s\nstderr:\n%s", args, err, stdout.String(), stderr.String())
+		t.Fatalf("docker compose %v: %v\nstderr:\n%s", args, err, stderr.String())
 	}
 	return stdout.String()
+}
+
+// pgdataVolume is the quickstart stack's database volume: the project name, allowance, and the volume's name in compose.
+const pgdataVolume = "allowance_pgdata"
+
+// volumeExists says whether a Docker volume called name exists.
+func volumeExists(t *testing.T, name string) bool {
+	t.Helper()
+	out, err := exec.Command("docker", "volume", "ls", "--format", "{{.Name}}").Output() //nolint:gosec // fixed arguments
+	if err != nil {
+		t.Fatalf("docker volume ls: %v", err)
+	}
+	return slices.Contains(strings.Fields(string(out)), name)
 }
 
 // quickstartKey runs the one command the README gives and returns the agent key it prints.
@@ -51,11 +65,16 @@ func quickstartKey(t *testing.T) string {
 // With the stack already up from make up (so under make test-e2e) it reuses that stack and is quick, though --build
 // rebuilds the images: make test-e2e sets no -timeout, so the suite runs under go test's default 10 minutes. Cold, it
 // builds every image: run it alone with a long timeout, go test -tags e2e -timeout 30m -run B24 ./test/e2e/.
-// It runs `docker compose down -v` afterwards only when the Compose project had no containers at all before it
-// started, so it never deletes the database of a stack that was merely stopped.
+// It stops the stack afterwards only when the Compose project had no containers at all before it started, and it
+// deletes the database (`down -v`) only when the volume did not exist either, so it never deletes the database of a
+// stack that was merely stopped.
 func TestQuickstart_B24_FirstPurchase(t *testing.T) {
 	if strings.TrimSpace(compose(t, "ps", "-a", "-q")) == "" {
-		t.Cleanup(func() { compose(t, "down", "-v") })
+		down := []string{"down"}
+		if !volumeExists(t, pgdataVolume) {
+			down = append(down, "-v")
+		}
+		t.Cleanup(func() { compose(t, down...) })
 	}
 
 	key := quickstartKey(t)

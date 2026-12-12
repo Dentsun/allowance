@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"unicode"
@@ -42,9 +43,9 @@ type Deps struct {
 	// Issuer is the name of the card issuer the gateway offers, and IssuerLabel what the pages call it (ADR 0086). With
 	// no issuer the pages are wallet-only: no card, connection or profile element, and no route for them.
 	Issuer, IssuerLabel string
-	// RealMoney is true when any payment method may spend real money (ADR 0087): every page shows a banner and none
-	// calls the money test money.
-	RealMoney bool
+	// RealMoney names the payment methods ("wallet", "card") that may spend real money (config.Config.RealMoneyMethods,
+	// ADR 0087): every page shows a banner naming them, and the test-money wording goes for each method that is on.
+	RealMoney []string
 }
 
 type server struct {
@@ -55,7 +56,7 @@ type server struct {
 	shopURL     string
 	issuer      string
 	issuerLabel string
-	realMoney   bool
+	realMoney   []string
 }
 
 // New returns the page routes in front of d.API: what the pages do not serve goes to it unchanged.
@@ -87,10 +88,10 @@ func New(d Deps) http.Handler {
 	page("POST /agents/{id}/tasks", capForm(s.giveTask))
 	page("POST /agents/{id}/close", capForm(s.closeAgent))
 	page("POST /agents/{id}/tasks/{task}/stop", capForm(s.stopTask))
-	// The card, connection and profile routes exist only when an issuer is offered; without one they are the page layout's 404.
+	// The card, connection and profile routes exist only when an issuer is offered; without one they are the page layout's 404, or the log-in page for a visitor with no session.
 	cardPage := func(pattern string, h http.HandlerFunc) {
 		if s.issuer == "" {
-			h = s.notFound
+			h = s.unavailable
 		}
 		page(pattern, h)
 	}
@@ -207,20 +208,50 @@ func (s *server) session(w http.ResponseWriter, r *http.Request) (string, bool) 
 
 // viewer is the signed-in owner of one page request (ADR 0072). session fills it in and the layout reads the email
 // through it when the rail renders, so no page type carries the email and a page that shows no rail never reads it.
-// issuer is the offered card issuer's label, "" when none is offered: the templates read it to draw card features.
-// realMoney is Deps.RealMoney: the templates read it to show the banner and drop the test-money wording.
+// The other fields are the gateway's settings, set for every page.
 type viewer struct {
-	email     func() string
-	issuer    string
-	realMoney bool
+	email func() string
+	// issuer is the offered card issuer's label, "" when none is offered: the templates read it to draw card features.
+	issuer string
+	// realMoney is Deps.RealMoney: the templates read it to show the banner and drop the test-money wording.
+	realMoney []string
 }
 
 type viewerKey struct{}
 
-// realMoney is true when the gateway may spend real money.
-func realMoney(ctx context.Context) bool {
+// realMoneyOn is true when method ("wallet" or "card") may spend real money.
+func realMoneyOn(ctx context.Context, method string) bool {
 	v, ok := ctx.Value(viewerKey{}).(*viewer)
-	return ok && v.realMoney
+	return ok && slices.Contains(v.realMoney, method)
+}
+
+// realMoneyBanner is the sentence every page opens with when a method may spend real money, or "" when none may.
+func realMoneyBanner(ctx context.Context) string {
+	var on []string
+	for _, m := range []string{"wallet", "card"} {
+		if realMoneyOn(ctx, m) {
+			on = append(on, m)
+		}
+	}
+	if len(on) == 0 {
+		return ""
+	}
+	return "Real money is on for " + strings.Join(on, " and ") + " payments."
+}
+
+// moneyHint is the note under the agent form about what is test money, or "" when nothing is: the wallet's Testnet
+// labels go with wallet, the word about simulated cards with card.
+func moneyHint(ctx context.Context) string {
+	wallet, card := realMoneyOn(ctx, "wallet"), realMoneyOn(ctx, "card")
+	switch {
+	case !wallet && card:
+		return "The wallet holds testnet USDC."
+	case !wallet:
+		return "Testnet only. No real " + whenCards(ctx, "cards or ") + "money."
+	case !card && cardsOn(ctx):
+		return "Card money is simulated. No real cards."
+	}
+	return ""
 }
 
 // issuerLabel is the offered card issuer's label, or "" when the gateway offers none.

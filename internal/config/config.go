@@ -102,9 +102,9 @@ type Config struct {
 	RealMoney map[string]bool
 }
 
-// TestChains are the chain IDs that hold test money: the local chain and Base Sepolia (ADR 0087). Any other chain needs
-// ALLOWANCE_REAL_MONEY=wallet.
-var TestChains = map[int64]bool{31337: true, 84532: true}
+// testChains are the chain IDs that hold test money: the local chain and Base Sepolia (ADR 0087). Any other chain needs
+// ALLOWANCE_REAL_MONEY=wallet. The refusal texts in Load name the same IDs and must change with this list.
+var testChains = map[int64]bool{31337: true, 84532: true}
 
 // BaseURL is where an MCP client reaches this gateway: the public address, else the local one on the gateway's port.
 func (c Config) BaseURL() string {
@@ -119,6 +119,7 @@ func (c Config) FaucetOn() bool { return c.Hosted && c.FaucetKey != nil }
 
 var providerName = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 
+// Names of the form ALLOWANCE_ISSUER_*_URL are reserved for issuers: another setting must not use that shape.
 var issuerVar = regexp.MustCompile(`^ALLOWANCE_ISSUER_(.+)_URL$`)
 
 // issuers reads every set, non-empty ALLOWANCE_ISSUER_<NAME>_URL, whatever NAME is, so a mistyped name reaches the
@@ -169,7 +170,7 @@ func issuers(local bool) (map[string]string, error) {
 // ALLOWANCE_FAUCET_KEY (default none, parsed as the relayer key), ALLOWANCE_FAUCET_GRANT (default 2.00, 0.10-10.00) and
 // ALLOWANCE_FAUCET_PER_DAY (default 50, 1-10000) set the testnet faucet pool, which is on only when hosted.
 // ALLOWANCE_REAL_MONEY (default none) is a comma list of wallet and card, the payment methods allowed to spend real
-// money (ADR 0087). A chain that is not in TestChains needs wallet; wallet on a test chain, an unknown or repeated
+// money (ADR 0087). A chain that is not in testChains needs wallet; wallet on a test chain, an unknown or repeated
 // word, and any word when hosted are refused. The gateway's start-up check holds card to the offered issuer.
 func Load() (Config, error) {
 	cfg := Config{
@@ -232,9 +233,11 @@ func Load() (Config, error) {
 	switch {
 	case cfg.Hosted && len(cfg.RealMoney) > 0:
 		return Config{}, errors.New("config: ALLOWANCE_REAL_MONEY must not be set when ALLOWANCE_HOSTED is true; a hosted gateway is a testnet demo")
-	case !TestChains[cfg.ChainID] && !cfg.RealMoney["wallet"]:
-		return Config{}, fmt.Errorf("config: chain %d is not a test chain; set ALLOWANCE_REAL_MONEY=wallet to pay with real money", cfg.ChainID)
-	case TestChains[cfg.ChainID] && cfg.RealMoney["wallet"]:
+	case cfg.Hosted && !testChains[cfg.ChainID]:
+		return Config{}, fmt.Errorf("config: chain %d is not a test chain; a hosted gateway runs only on a test chain (31337, 84532)", cfg.ChainID)
+	case !testChains[cfg.ChainID] && !cfg.RealMoney["wallet"]:
+		return Config{}, fmt.Errorf("config: chain %d is not a known test chain (31337, 84532); if it holds real money, set ALLOWANCE_REAL_MONEY=wallet", cfg.ChainID)
+	case testChains[cfg.ChainID] && cfg.RealMoney["wallet"]:
 		return Config{}, fmt.Errorf("config: chain %d is a test chain; remove wallet from ALLOWANCE_REAL_MONEY", cfg.ChainID)
 	}
 	if cfg.PublicURL, err = baseURL("ALLOWANCE_PUBLIC_URL", os.Getenv("ALLOWANCE_PUBLIC_URL"), cfg.Env == "local"); err != nil {

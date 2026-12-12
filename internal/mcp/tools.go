@@ -53,15 +53,15 @@ const (
 	budgetWallet  = "The wallet (USDC) has its address, its balance and how much of it is reserved for payments in progress; it pays x402 sellers. "
 	budgetCard    = "The card, if your owner connected one, has what is available and held; it pays card checkouts, and its status is unavailable when the issuer did not answer. "
 	budgetRules   = "The rules are the per-purchase cap, the daily limit"
-	budgetRules2  = ", what you have spent today, where you may pay (any_seller says whether any seller is allowed; otherwise allowed_sellers lists the hosts) and the blocked categories."
+	budgetRuleEnd = ", what you have spent today, where you may pay (any_seller says whether any seller is allowed; otherwise allowed_sellers lists the hosts) and the blocked categories."
 	budgetProfile = " profile says whether your owner's checkout profile is on file, which card checkouts need, and the city and region goods ship to; you never see or send the address."
 )
 
 func budgetDescription(cards bool) string {
 	if !cards {
-		return "Show your wallet balance and your owner's rules. " + budgetWallet + budgetRules + budgetRules2
+		return "Show your wallet balance and your owner's rules. " + budgetWallet + budgetRules + budgetRuleEnd
 	}
-	return "Show your two balances and your owner's rules. " + budgetWallet + budgetCard + budgetRules + " (both balances count against it)" + budgetRules2 + budgetProfile
+	return "Show your two balances and your owner's rules. " + budgetWallet + budgetCard + budgetRules + " (both balances count against it)" + budgetRuleEnd + budgetProfile
 }
 
 func addTools(s *sdk.Server, d Deps) {

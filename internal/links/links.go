@@ -62,7 +62,7 @@ type Service struct {
 	cards   wallet.Keystore
 }
 
-// New returns a Service. intents is a small pool of its own that Intend writes through, secrets opens the sealed client
+// New returns a Service. At most one issuer is offered, and Offered relies on that. intents is a small pool of its own that Intend writes through, secrets opens the sealed client
 // secrets, and cards seals the card numbers.
 func New(pool, intents *pgxpool.Pool, clk clock.Clock, issuers map[string]issuer.Issuer, secrets, cards wallet.Keystore) *Service {
 	return &Service{pool: pool, intents: intents, clock: clk, issuers: issuers, secrets: secrets, cards: cards}

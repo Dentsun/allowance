@@ -1,7 +1,6 @@
 package web
 
 import (
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -109,6 +108,30 @@ func TestPages_B22_WalletOnly(t *testing.T) {
 		if !strings.Contains(rec.Body.String(), `class="rail"`) {
 			t.Errorf("%s %s answers 404 outside the page layout", c.method, c.path)
 		}
+		if body := rec.Body.String(); !strings.Contains(body, "This page is not available on this gateway.") || strings.Contains(body, "no such agent") {
+			t.Errorf("%s %s does not say the page is unavailable: %s", c.method, c.path, body)
+		}
+		// A visitor with no session gets what every owner page gives: the log-in page, not the owner's menu.
+		out := g.do(c.method, c.path, form, nil)
+		if out.Code != http.StatusSeeOther || out.Header().Get("Location") != "/login" || strings.Contains(out.Body.String(), `class="rail"`) {
+			t.Errorf("%s %s signed out = %d to %q, want a redirect to /login", c.method, c.path, out.Code, out.Header().Get("Location"))
+		}
+	}
+}
+
+// B22: the wallet-only run prompt names the shop tools exactly when the panel offers the shop.
+func TestAgentPage_B22_WalletOnlyRunPrompt(t *testing.T) {
+	for shop, want := range map[string]string{
+		"https://shop.example": "Call start_task, do the task it returns using the shop tools and pay_x402, then call finish_task with a summary.",
+		"":                     "Call start_task, do the task it returns with pay_x402, then call finish_task with a summary.",
+	} {
+		_, g := offerRig(t, "", "")
+		g.api.tasks = "[" + strings.Replace(runningJSON, `"running"`, `"queued"`, 1) + "]"
+		g.h = New(Deps{API: g.api, Tokens: g.api.tokens, BaseURL: "http://127.0.0.1:8081", ShopURL: shop})
+		section := mcpClientSection(g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String())
+		if !strings.Contains(section, `id="run-prompt">`+want+`<`) {
+			t.Errorf("shop %q: the run prompt is not %q: %s", shop, want, section)
+		}
 	}
 }
 
@@ -152,42 +175,67 @@ func TestPages_IssuerLabel(t *testing.T) {
 	}
 }
 
-// B23: with real money on, every owner page carries a "Real money" banner and none says "Testnet"; with it off the
-// pages read as before. The sign-up and log-in pages, outside a session, carry the banner too.
+// B23: with real money on, every page carries a banner that names the methods; the wallet's "Testnet" wording goes only
+// with wallet, and the note that card money is simulated stays until card is on. With none on the pages read as before.
+// The sign-up and log-in pages, outside a session, carry the banner too.
 func TestLayout_B23_RealMoneyBanner(t *testing.T) {
-	for _, issuer := range []string{"drizzle", ""} {
-		for _, live := range []bool{true, false} {
-			t.Run(fmt.Sprintf("issuer %q real money %v", issuer, live), func(t *testing.T) {
-				o, g := offerRig(t, issuer, "Drizzle")
-				g.h = New(Deps{API: o, Tokens: g.api.tokens, Issuer: issuer, IssuerLabel: "Drizzle", RealMoney: live})
-				for _, p := range []struct {
-					path       string
-					signedOut  bool
-					sayTestnet bool // the page says "Testnet" when real money is off
-				}{
-					{path: "/agents", sayTestnet: true},
-					{path: "/agents/" + agentID, sayTestnet: true},
-					{path: "/wallets"},
-					{path: "/login", signedOut: true},
-					{path: "/signup", signedOut: true},
-				} {
-					cookie := g.cookie
-					if p.signedOut {
-						cookie = nil
-					}
-					rec := g.do(http.MethodGet, p.path, nil, cookie)
-					body := rec.Body.String()
-					if rec.Code != http.StatusOK {
-						t.Fatalf("%s: %d", p.path, rec.Code)
-					}
-					if got := strings.Contains(body, "Real money"); got != live {
-						t.Errorf("%s: banner shown = %v, want %v", p.path, got, live)
-					}
-					if got := strings.Contains(body, "Testnet"); got != (!live && p.sayTestnet) {
-						t.Errorf("%s: says Testnet = %v, want %v", p.path, got, !live && p.sayTestnet)
+	for _, tc := range []struct {
+		name, issuer string
+		methods      []string
+		banner       string
+		testnet      bool   // the agent pages say "Testnet" beside the wallet
+		hint         string // the note under the agents page's form, "" for none
+	}{
+		{name: "wallet, no issuer", methods: []string{"wallet"}, banner: "Real money is on for wallet payments."},
+		{name: "wallet, test issuer", issuer: "drizzle", methods: []string{"wallet"}, banner: "Real money is on for wallet payments.", hint: "Card money is simulated. No real cards."},
+		{name: "card", issuer: "drizzle", methods: []string{"card"}, banner: "Real money is on for card payments.", testnet: true, hint: "The wallet holds testnet USDC."},
+		{name: "wallet and card", issuer: "drizzle", methods: []string{"card", "wallet"}, banner: "Real money is on for wallet and card payments."},
+		{name: "none, issuer", issuer: "drizzle", testnet: true, hint: "Testnet only. No real cards or money."},
+		{name: "none, no issuer", testnet: true, hint: "Testnet only. No real money."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o, g := offerRig(t, tc.issuer, "Drizzle")
+			g.h = New(Deps{API: o, Tokens: g.api.tokens, Issuer: tc.issuer, IssuerLabel: "Drizzle", RealMoney: tc.methods})
+			for _, p := range []struct {
+				path       string
+				signedOut  bool
+				sayTestnet bool // the page says "Testnet" when the wallet is test money
+			}{
+				{path: "/agents", sayTestnet: true},
+				{path: "/agents/" + agentID, sayTestnet: true},
+				{path: "/wallets"},
+				{path: "/login", signedOut: true},
+				{path: "/signup", signedOut: true},
+			} {
+				cookie := g.cookie
+				if p.signedOut {
+					cookie = nil
+				}
+				rec := g.do(http.MethodGet, p.path, nil, cookie)
+				body := rec.Body.String()
+				if rec.Code != http.StatusOK {
+					t.Fatalf("%s: %d", p.path, rec.Code)
+				}
+				if tc.banner == "" && strings.Contains(body, "Real money") {
+					t.Errorf("%s: shows a real-money banner with none on", p.path)
+				}
+				if tc.banner != "" && !strings.Contains(body, tc.banner) {
+					t.Errorf("%s: lacks the banner %q", p.path, tc.banner)
+				}
+				if strings.Contains(body, `class="status-warning" role=`) {
+					t.Errorf("%s: the banner is fixed content, not a live region", p.path)
+				}
+				if got := strings.Contains(body, "Testnet"); got != (tc.testnet && p.sayTestnet) {
+					t.Errorf("%s: says Testnet = %v, want %v", p.path, got, tc.testnet && p.sayTestnet)
+				}
+				if p.path == "/agents" {
+					for _, h := range []string{"Card money is simulated. No real cards.", "The wallet holds testnet USDC.", "Testnet only. No real cards or money.", "Testnet only. No real money.", "Testnet only."} {
+						if got := strings.Contains(body, `<p class="hint">`+h+`</p>`); got != (h == tc.hint) {
+							t.Errorf("%s: hint %q shown = %v, want %v", p.path, h, got, h == tc.hint)
+						}
 					}
 				}
-			})
-		}
+			}
+		})
 	}
 }

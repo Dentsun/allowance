@@ -95,7 +95,7 @@ Git and Docker are the only requirements (Docker Compose 2.20 or newer; not Go, 
    docker compose run --rm --build quickstart
    ```
 
-   `--build` makes every run use the code you have checked out, not an image built before your last `git pull`. The first run builds the images from source and takes a few minutes. It starts Postgres, a local test chain with a mock USDC, the gateway and a sample seller, then prints a funded test agent (a $5 wallet, $1.50 per purchase, $10.00 a day, the sample seller only) and the command that connects an MCP client to it.
+   `--build` rebuilds the images on every run from the code you have checked out; services that are already running keep their old image until they are restarted. The first run builds the images from source and takes a few minutes. It starts Postgres, a local test chain with a mock USDC, the gateway and a sample seller, then prints a funded test agent (a $5 wallet, $1.50 per purchase, $10.00 a day, the sample seller only) and the command that connects an MCP client to it. So after pulling new code, run `docker compose down` first (it keeps the data) and then the quick start command again.
 
 3. Paste the printed `claude mcp add` line into your terminal, start Claude Code and give it the printed prompt. It buys an NFT from the sample seller for $1.50. Or open the printed login URL and sign in with the printed email and password, and watch the purchase on the agent's page. Any MCP client works: see [`docs/clients.md`](docs/clients.md).
 

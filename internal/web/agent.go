@@ -150,7 +150,18 @@ func (s *server) agentDetail(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) notFound(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNotFound)
-	render(w, r, notFoundView())
+	render(w, r, notFoundView("There is no such agent on this account."))
+}
+
+// unavailable answers the card routes of a gateway with no issuer: a signed-out visitor goes to the log-in page like
+// on any owner page, and an owner gets the not-found page.
+func (s *server) unavailable(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.session(w, r); !ok {
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+	w.WriteHeader(http.StatusNotFound)
+	render(w, r, notFoundView("This page is not available on this gateway."))
 }
 
 // showAgent reads the agent, then its balances, tasks, activity and purchases together (the balances can take a few
