@@ -2,7 +2,8 @@ import { expect, test } from '@playwright/test';
 
 // Needs e2e/ui/playwright.config.ts (task A6.10), whose baseURL is ALLOWANCE_UI_URL. The agent key shown after a create
 // is never read, logged or attached.
-test('the overview band totals the agents that answered', async ({ page }) => {
+// The local stack offers no card issuer, so the band has no card figure (scenario B22).
+test('the overview band totals the agents that answered', { tag: '@no-issuer' }, async ({ page }) => {
   await page.goto('/signup');
   await page.getByLabel('Email').fill(`overview-${Date.now()}@example.com`);
   await page.getByLabel('Password').fill('correct horse battery');
@@ -22,7 +23,7 @@ test('the overview band totals the agents that answered', async ({ page }) => {
 
   const band = page.locator('#overview');
   await expect(band).toBeVisible();
-  await expect(band.getByText('Card balance')).toBeVisible();
+  await expect(band.getByText(/card/i)).toHaveCount(0);
   // Two new wallets hold nothing, so the USDC total is zero and both agents answered.
   await expect(band.locator('.kpi', { hasText: 'USDC balance' }).getByText('0.00 USDC')).toBeVisible();
   await expect(band.getByText('did not answer')).toHaveCount(0);

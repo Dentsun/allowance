@@ -46,7 +46,7 @@ func TestAgentsPage_OverviewBand_SumsAnsweredAgentsOnly(t *testing.T) {
 		t.Errorf("the page asked for %q, want the batched read include=balances", g.api.query)
 	}
 	for _, want := range []string{
-		`<span class="t-figure-lg">$5.00</span>`,
+		"Card balance", `<span class="t-figure-lg">$5.00</span>`,
 		`<span class="t-figure-lg">15.00 USDC</span>`, // 10.00 + 2.50 + 2.50; the agent whose chain failed adds nothing
 		"2 agents did not answer",
 	} {

@@ -54,7 +54,7 @@ type agentPage struct {
 	TaskQueued   bool       // a task waits for a client to claim it with start_task, so the run panel offers its prompt
 	CardRetry    *cardRetry // a card move whose outcome is unknown, offered again with its key
 
-	DrizzleLinked    bool // the owner has an active Drizzle connection; read only for an agent with no card
+	IssuerLinked     bool // the owner has an active connection to the offered issuer; read only for an agent with no card
 	ConnectionUnread bool // that read failed, so the page cannot tell a linked owner from an unlinked one
 
 	Profile *api.Profile // the owner's checkout profile, nil when the read failed
@@ -181,20 +181,25 @@ func (s *server) showAgent(w http.ResponseWriter, r *http.Request, token string,
 	wg.Go(func() { haveTasks = read("/tasks?limit=5", &p.Tasks) })
 	wg.Go(func() { haveActivity = read("/activity?limit=50", &p.Activity) })
 	wg.Go(func() { havePurchases = read("/purchases?limit=20", &p.Purchases) })
-	wg.Go(func() {
-		var profile api.Profile
-		if st, b := s.call(r, http.MethodGet, "/v1/profile", token, "", nil); st == http.StatusOK && json.Unmarshal(b, &profile) == nil {
-			p.Profile = &profile
-		}
-	})
+	if s.issuer != "" { // the checkout profile is for card checkouts only
+		wg.Go(func() {
+			var profile api.Profile
+			if st, b := s.call(r, http.MethodGet, "/v1/profile", token, "", nil); st == http.StatusOK && json.Unmarshal(b, &profile) == nil {
+				p.Profile = &profile
+			}
+		})
+	}
 	wg.Wait()
 	if haveBalances {
+		if s.issuer == "" {
+			balances.Card = api.CardBalance{} // a card link left from before the issuer was turned off is not shown
+		}
 		p.Balances = &balances
-		if noCard(balances.Card) && p.Agent.Status == api.AgentStatusActive {
+		if s.issuer != "" && noCard(balances.Card) && p.Agent.Status == api.AgentStatusActive {
 			conns, err := s.readConnections(r, token)
 			p.ConnectionUnread = err != nil
-			p.DrizzleLinked = err == nil && slices.ContainsFunc(conns, func(c api.IssuerConnection) bool {
-				return c.Issuer == "drizzle" && c.Status == api.IssuerConnectionStatusActive
+			p.IssuerLinked = err == nil && slices.ContainsFunc(conns, func(c api.IssuerConnection) bool {
+				return c.Issuer == s.issuer && c.Status == api.IssuerConnectionStatusActive
 			})
 		}
 	}
@@ -377,7 +382,7 @@ func (s *server) allocateCard(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) returnCard(w http.ResponseWriter, r *http.Request) {
-	s.moveCard(w, r, cardAction{route: "/card/return", suffix: "/issuer/returns", notice: "Returned to your Drizzle main balance.", ok: http.StatusOK, body: amountBody, fallback: moveFallback})
+	s.moveCard(w, r, cardAction{route: "/card/return", suffix: "/issuer/returns", notice: "Returned to your " + s.issuerLabel + " main balance.", ok: http.StatusOK, body: amountBody, fallback: moveFallback})
 }
 
 // connectCard gives an agent its card, with the opening amount the owner typed moved onto it.

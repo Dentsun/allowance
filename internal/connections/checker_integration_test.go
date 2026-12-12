@@ -14,6 +14,7 @@ import (
 	"github.com/Dentsun/allowance/internal/db"
 	"github.com/Dentsun/allowance/internal/dbtest"
 	"github.com/Dentsun/allowance/internal/issuer"
+	"github.com/Dentsun/allowance/internal/issuer/drizzle"
 	"github.com/Dentsun/allowance/internal/issuer/fake"
 	"github.com/Dentsun/allowance/internal/wallet"
 )
@@ -48,18 +49,18 @@ func newRig(t *testing.T, v issuer.Verifier) *rig {
 		t.Fatal(err)
 	}
 	return &rig{t: t, q: q, clk: clk, secrets: secrets, fake: f, owner: o.ID,
-		checker: connections.NewChecker(pool, secrets, map[string]issuer.Verifier{issuer.Drizzle: v}, clk, time.Minute)}
+		checker: connections.NewChecker(pool, secrets, map[string]issuer.Verifier{drizzle.Name: v}, clk, time.Minute)}
 }
 
 // link stores a connection for c the way the API does and returns its row.
 func (r *rig) link(c issuer.Connection) db.IssuerConnection {
 	r.t.Helper()
-	sealed, err := r.secrets.Seal([]byte(c.Secret), connections.SecretAAD(r.owner, issuer.Drizzle))
+	sealed, err := r.secrets.Seal([]byte(c.Secret), connections.SecretAAD(r.owner, drizzle.Name))
 	if err != nil {
 		r.t.Fatal(err)
 	}
 	row, err := r.q.UpsertIssuerConnection(context.Background(), db.UpsertIssuerConnectionParams{
-		OwnerID: r.owner, Issuer: issuer.Drizzle, BaseUrl: "http://issuer.test", ClientID: c.ClientID, SecretEnc: sealed, IssuerAccountID: c.AccountID,
+		OwnerID: r.owner, Issuer: drizzle.Name, BaseUrl: "http://issuer.test", ClientID: c.ClientID, SecretEnc: sealed, IssuerAccountID: c.AccountID,
 	})
 	if err != nil {
 		r.t.Fatal(err)
@@ -69,7 +70,7 @@ func (r *rig) link(c issuer.Connection) db.IssuerConnection {
 
 func (r *rig) row() db.IssuerConnection {
 	r.t.Helper()
-	row, err := r.q.GetIssuerConnection(context.Background(), db.GetIssuerConnectionParams{OwnerID: r.owner, Issuer: issuer.Drizzle})
+	row, err := r.q.GetIssuerConnection(context.Background(), db.GetIssuerConnectionParams{OwnerID: r.owner, Issuer: drizzle.Name})
 	if err != nil {
 		r.t.Fatal(err)
 	}

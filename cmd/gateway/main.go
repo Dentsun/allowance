@@ -45,6 +45,46 @@ import (
 // linkSyncInterval is how often the links of agents whose issuer lags behind are brought up to date.
 const linkSyncInterval = 30 * time.Second
 
+// issuerKind is one card issuer adapter the gateway has. Label is the name pages show and Test says the issuer is a
+// test service, not one that moves real money.
+type issuerKind struct {
+	New   func(clock.Clock) issuer.Issuer
+	Label string
+	Test  bool
+}
+
+// issuerKinds is the table of adapters, keyed by the name in ALLOWANCE_ISSUER_<NAME>_URL. The gateway's start-up code
+// names an adapter only here.
+var issuerKinds = map[string]issuerKind{
+	drizzle.Name: {New: func(c clock.Clock) issuer.Issuer { return drizzle.New(c) }, Label: "Drizzle", Test: true},
+}
+
+// offeredIssuer returns the issuer the configuration turns on, or "" when there is none. A name with no adapter is an
+// error, so a mistyped variable stops the gateway instead of silently leaving cards off.
+func offeredIssuer(cfg config.Config, kinds map[string]issuerKind) (string, issuerKind, error) {
+	for name := range cfg.Issuers {
+		kind, ok := kinds[name]
+		if !ok {
+			return "", issuerKind{}, fmt.Errorf("config: the issuer %q has no adapter in this gateway", name)
+		}
+		return name, kind, nil
+	}
+	return "", issuerKind{}, nil
+}
+
+// checkCardMoney holds the offered issuer to ALLOWANCE_REAL_MONEY (ADR 0087): one that moves real money needs "card"
+// named, and "card" named with no such issuer is a mistake.
+func checkCardMoney(cfg config.Config, name string, kind issuerKind) error {
+	live := name != "" && !kind.Test
+	switch {
+	case live && !cfg.RealMoney["card"]:
+		return fmt.Errorf("config: the issuer %q moves real money; set ALLOWANCE_REAL_MONEY=card to allow it", name)
+	case !live && cfg.RealMoney["card"]:
+		return errors.New("config: ALLOWANCE_REAL_MONEY names card but no issuer that moves real money is configured; remove card")
+	}
+	return nil
+}
+
 // version is set at build time (-ldflags "-X main.version=...").
 var version = "dev"
 
@@ -65,6 +105,18 @@ func run() error {
 	cfg, err := config.Load()
 	if err != nil {
 		return err
+	}
+	offeredName, kind, err := offeredIssuer(cfg, issuerKinds)
+	if err != nil {
+		return err
+	}
+	if err := checkCardMoney(cfg, offeredName, kind); err != nil {
+		return err
+	}
+	if methods := cfg.RealMoneyMethods(); len(methods) > 0 {
+		slog.Warn("real money on", "methods", methods)
+	} else {
+		slog.Info("test money only")
 	}
 	tokens, err := owners.NewTokens(cfg.JWTKey, clock.System{})
 	if err != nil {
@@ -127,16 +179,21 @@ func run() error {
 	})
 	chain := wallet.NewChain(eth, cfg.ChainID, cfg.TokenAddress, clock.System{}, signer)
 
-	// Without ALLOWANCE_ISSUER_DRIZZLE_URL no issuer is offered: linking and the agent issuer routes answer 404, no check
-	// runs and no agent has a card to pay with. A connection saved earlier stays readable and removable.
-	var issuers map[string]api.IssuerTarget
+	// With no ALLOWANCE_ISSUER_<NAME>_URL no issuer is offered: linking and the agent issuer routes answer 404, no check
+	// runs, no agent pays by card and there is no pay_checkout tool. A connection saved earlier stays readable, and removable
+	// when no agent holds a card through it; to disconnect agents, turn the issuer back on first.
+	issuers := map[string]api.IssuerTarget{}
 	verifiers := map[string]issuer.Verifier{}
 	cardIssuers := map[string]issuer.Issuer{}
-	if cfg.IssuerDrizzleURL != "" {
-		client := drizzle.New(clock.System{})
-		issuers = map[string]api.IssuerTarget{issuer.Drizzle: {Verifier: client, BaseURL: cfg.IssuerDrizzleURL}}
-		verifiers[issuer.Drizzle] = client
-		cardIssuers[issuer.Drizzle] = client
+	if offeredName != "" {
+		client := kind.New(clock.System{})
+		issuers[offeredName] = api.IssuerTarget{Verifier: client, BaseURL: cfg.Issuers[offeredName]}
+		verifiers[offeredName] = client
+		cardIssuers[offeredName] = client
+	}
+	knownIssuers := map[string]bool{}
+	for name := range issuerKinds {
+		knownIssuers[name] = true
 	}
 	// A link intent commits on a pool of its own while its request holds a connection of the main pool, so a burst of
 	// connects cannot starve it (ADR 0070).
@@ -188,13 +245,13 @@ func run() error {
 	loginAddressLimit := ratelimit.New(loginEvery, cfg.LoginPerHour, clock.System{})
 	loginEmailLimit := ratelimit.New(loginEvery, cfg.LoginPerHour, clock.System{})
 	router := api.NewRouter(api.Deps{Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: fpKey, Replies: replies, Wallets: wallets,
-		Issuers: issuers, IssuerSecrets: issuerSecrets, Links: agentLinks, Tasks: taskSvc, Balances: balances, Done: ctx.Done(), Withdrawals: pay, Faucet: faucet,
+		Issuers: issuers, KnownIssuers: knownIssuers, IssuerSecrets: issuerSecrets, Links: agentLinks, Tasks: taskSvc, Balances: balances, Done: ctx.Done(), Withdrawals: pay, Faucet: faucet,
 		SignupLimit: signupLimit, AgentLimit: agentLimit, TrustedProxies: cfg.TrustedProxies,
 		LoginAddressLimit: loginAddressLimit, LoginEmailLimit: loginEmailLimit,
-		MCP: mcp.NewHandler(mcp.Deps{Pool: pool, Pay: pay, Reader: balances, Tasks: taskSvc, Limit: agentLimit})})
+		MCP: mcp.NewHandler(mcp.Deps{Pool: pool, Pay: pay, Reader: balances, Tasks: taskSvc, Limit: agentLimit, Cards: offeredName != ""})})
 	srv := &http.Server{
 		Addr:              net.JoinHostPort(cfg.HTTPHost, strconv.Itoa(cfg.HTTPPort)),
-		Handler:           web.New(web.Deps{API: router, Tokens: tokens, Hosted: cfg.Hosted, BaseURL: cfg.BaseURL(), ShopURL: cfg.ShopURL}),
+		Handler:           web.New(web.Deps{API: router, Tokens: tokens, Hosted: cfg.Hosted, BaseURL: cfg.BaseURL(), ShopURL: cfg.ShopURL, Issuer: offeredName, IssuerLabel: kind.Label, RealMoney: len(cfg.RealMoney) > 0}),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 

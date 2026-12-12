@@ -31,9 +31,11 @@ type Deps struct {
 	Replies wallet.Keystore
 	Wallets wallet.Keystore
 	Clock   clock.Clock
-	// Issuers maps an issuer name to its client and base URL; a name not in it answers 404. IssuerSecrets seals the
-	// client secrets of issuer connections.
+	// Issuers maps the offered issuer's name to its client and base URL; it is empty when none is offered.
+	// KnownIssuers holds every adapter name the gateway has, offered or not: a name not in it answers 404 on every
+	// issuer route. IssuerSecrets seals the client secrets of issuer connections.
 	Issuers       map[string]IssuerTarget
+	KnownIssuers  map[string]bool
 	IssuerSecrets wallet.Keystore
 	// Links connects agents to the issuers it offers. Nil leaves the agent issuer routes answering 404.
 	Links *links.Service
@@ -98,7 +100,7 @@ func NewRouter(d Deps) http.Handler {
 		v1.Use(noStore, limitBody,
 			limitAddress(http.MethodPost+" /v1/owners", reasonTooManySignups, d.SignupLimit, d.TrustedProxies),
 			limitAddress(http.MethodPost+" /v1/sessions", reasonTooManyLogins, d.LoginAddressLimit, d.TrustedProxies),
-			guard(d.Tokens), scope(d.Pool), idempotency(d.Pool, d.FingerprintKey, d.Replies))
+			guard(d.Tokens), scope(d.Pool, d.KnownIssuers), idempotency(d.Pool, d.FingerprintKey, d.Replies))
 		HandlerWithOptions(srv, ChiServerOptions{
 			BaseRouter: v1,
 			ErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, _ error) {

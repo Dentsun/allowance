@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -55,9 +57,10 @@ type Config struct {
 	Env string
 	// SellerHTTPHosts are the seller host names that may be called over plain http. Every other seller needs https.
 	SellerHTTPHosts []string
-	// IssuerDrizzleURL is the base URL of Drizzle and Pour's accounts API, without a trailing slash. Empty means the
-	// drizzle issuer is not offered. Owners never choose it, so a client secret goes only where the operator pointed.
-	IssuerDrizzleURL string
+	// Issuers maps an issuer adapter's lower-case name to its base URL, without a trailing slash, from
+	// ALLOWANCE_ISSUER_<NAME>_URL. At most one entry; empty means no issuer is offered. Owners never choose a URL, so a
+	// client secret goes only where the operator pointed.
+	Issuers map[string]string
 	// IssuerCheckInterval is how often every active issuer connection is checked with a fresh token.
 	IssuerCheckInterval time.Duration
 	// RefundCheckInterval is how often the shop's orders are read for refunds of card purchases (ADR 0046).
@@ -94,7 +97,14 @@ type Config struct {
 	// FaucetGrantMicro is what each new agent is granted, and FaucetPerDay how many grants a UTC day may make.
 	FaucetGrantMicro int64
 	FaucetPerDay     int32
+	// RealMoney names the payment methods ("wallet", "card") the operator has allowed to spend real money, from
+	// ALLOWANCE_REAL_MONEY (ADR 0087). Empty means test money only.
+	RealMoney map[string]bool
 }
+
+// TestChains are the chain IDs that hold test money: the local chain and Base Sepolia (ADR 0087). Any other chain needs
+// ALLOWANCE_REAL_MONEY=wallet.
+var TestChains = map[int64]bool{31337: true, 84532: true}
 
 // BaseURL is where an MCP client reaches this gateway: the public address, else the local one on the gateway's port.
 func (c Config) BaseURL() string {
@@ -109,14 +119,40 @@ func (c Config) FaucetOn() bool { return c.Hosted && c.FaucetKey != nil }
 
 var providerName = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 
+var issuerVar = regexp.MustCompile(`^ALLOWANCE_ISSUER_(.+)_URL$`)
+
+// issuers reads every set, non-empty ALLOWANCE_ISSUER_<NAME>_URL, whatever NAME is, so a mistyped name reaches the
+// gateway's start-up check instead of leaving cards silently off. More than one is refused: the gateway offers one card
+// issuer.
+func issuers(local bool) (map[string]string, error) {
+	out := map[string]string{}
+	for _, kv := range os.Environ() {
+		key, value, _ := strings.Cut(kv, "=")
+		m := issuerVar.FindStringSubmatch(key)
+		if m == nil || value == "" {
+			continue
+		}
+		u, err := baseURL(key, value, local)
+		if err != nil {
+			return nil, err
+		}
+		out[strings.ToLower(m[1])] = u
+	}
+	if len(out) > 1 {
+		return nil, errors.New("config: only one issuer can be configured")
+	}
+	return out, nil
+}
+
 // Load reads ALLOWANCE_DATABASE_URL, ALLOWANCE_HTTP_HOST and ALLOWANCE_HTTP_PORT; empty or unset means the default.
 // ALLOWANCE_JWT_KEY and ALLOWANCE_MASTER_KEY have no default and must hold at least 32 bytes.
 // ALLOWANCE_CHAIN_RPC_URL (default the local Anvil) and ALLOWANCE_CHAIN_ID (default 31337) name the one chain,
 // and ALLOWANCE_TOKEN_ADDRESS, which has no default, the one token the gateway pays on.
 // ALLOWANCE_ENV is "local" or "production" (default). ALLOWANCE_SELLER_HTTP_HOSTS (default empty) is a comma list of
 // seller host names that may use plain http, and Load refuses to start with it set unless ALLOWANCE_ENV is "local".
-// ALLOWANCE_ISSUER_DRIZZLE_URL (default none) is Drizzle's base URL and ALLOWANCE_ISSUER_CHECK_SECONDS (default 300)
-// the pause between checks of the issuer connections. ALLOWANCE_PAYMENT_PROVIDERS (default none) is a comma list of
+// ALLOWANCE_ISSUER_<NAME>_URL (default none, at most one set, such as ALLOWANCE_ISSUER_DRIZZLE_URL) is the base URL of
+// the card issuer adapter NAME, and ALLOWANCE_ISSUER_CHECK_SECONDS (default 300) the pause between checks of the issuer
+// connections. ALLOWANCE_PAYMENT_PROVIDERS (default none) is a comma list of
 // name=url pairs, each URL checked as the issuer URL is. ALLOWANCE_TASK_MAX_STEPS (default 30, 1-1000),
 // ALLOWANCE_TASK_MAX_SECONDS (default 300, 1-86400) and ALLOWANCE_TASK_MAX_COST (default 0.50, a decimal above zero)
 // bound one task. ALLOWANCE_RELAYER_KEY (default none) is the withdrawal relayer's
@@ -132,6 +168,9 @@ var providerName = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 // ALLOWANCE_AGENT_BURST (default 20), each 1 to 1,000,000, are the rate limits (ADRs 0056 and 0063).
 // ALLOWANCE_FAUCET_KEY (default none, parsed as the relayer key), ALLOWANCE_FAUCET_GRANT (default 2.00, 0.10-10.00) and
 // ALLOWANCE_FAUCET_PER_DAY (default 50, 1-10000) set the testnet faucet pool, which is on only when hosted.
+// ALLOWANCE_REAL_MONEY (default none) is a comma list of wallet and card, the payment methods allowed to spend real
+// money (ADR 0087). A chain that is not in TestChains needs wallet; wallet on a test chain, an unknown or repeated
+// word, and any word when hosted are refused. The gateway's start-up check holds card to the offered issuer.
 func Load() (Config, error) {
 	cfg := Config{
 		DatabaseURL: env("ALLOWANCE_DATABASE_URL", "postgres://allowance:allowance@localhost:5433/allowance?sslmode=disable"),
@@ -187,6 +226,17 @@ func Load() (Config, error) {
 	if cfg.Hosted, err = ParseHosted(os.Getenv("ALLOWANCE_HOSTED")); err != nil {
 		return Config{}, err
 	}
+	if cfg.RealMoney, err = realMoney(os.Getenv("ALLOWANCE_REAL_MONEY")); err != nil {
+		return Config{}, err
+	}
+	switch {
+	case cfg.Hosted && len(cfg.RealMoney) > 0:
+		return Config{}, errors.New("config: ALLOWANCE_REAL_MONEY must not be set when ALLOWANCE_HOSTED is true; a hosted gateway is a testnet demo")
+	case !TestChains[cfg.ChainID] && !cfg.RealMoney["wallet"]:
+		return Config{}, fmt.Errorf("config: chain %d is not a test chain; set ALLOWANCE_REAL_MONEY=wallet to pay with real money", cfg.ChainID)
+	case TestChains[cfg.ChainID] && cfg.RealMoney["wallet"]:
+		return Config{}, fmt.Errorf("config: chain %d is a test chain; remove wallet from ALLOWANCE_REAL_MONEY", cfg.ChainID)
+	}
 	if cfg.PublicURL, err = baseURL("ALLOWANCE_PUBLIC_URL", os.Getenv("ALLOWANCE_PUBLIC_URL"), cfg.Env == "local"); err != nil {
 		return Config{}, err
 	}
@@ -200,7 +250,7 @@ func Load() (Config, error) {
 	if cfg.Hosted && cfg.PublicURL == "" {
 		return Config{}, errors.New("config: ALLOWANCE_PUBLIC_URL is required when ALLOWANCE_HOSTED is true")
 	}
-	if cfg.IssuerDrizzleURL, err = baseURL("ALLOWANCE_ISSUER_DRIZZLE_URL", os.Getenv("ALLOWANCE_ISSUER_DRIZZLE_URL"), cfg.Env == "local"); err != nil {
+	if cfg.Issuers, err = issuers(cfg.Env == "local"); err != nil {
 		return Config{}, err
 	}
 	if cfg.PaymentProviders, err = paymentProviders(os.Getenv("ALLOWANCE_PAYMENT_PROVIDERS"), cfg.Env == "local"); err != nil {
@@ -304,6 +354,31 @@ func paymentProviders(raw string, local bool) (map[string]string, error) {
 	return out, nil
 }
 
+// realMoney parses ALLOWANCE_REAL_MONEY: a comma list of wallet and card, spaces trimmed. Unset means none.
+func realMoney(raw string) (map[string]bool, error) {
+	const name = "ALLOWANCE_REAL_MONEY"
+	out := map[string]bool{}
+	if raw == "" {
+		return out, nil
+	}
+	for item := range strings.SplitSeq(raw, ",") {
+		method := strings.TrimSpace(item)
+		if method != "wallet" && method != "card" {
+			return nil, fmt.Errorf("config: %s must be a comma list of wallet and card", name)
+		}
+		if out[method] {
+			return nil, fmt.Errorf("config: %s names %s twice", name, method)
+		}
+		out[method] = true
+	}
+	return out, nil
+}
+
+// RealMoneyMethods returns the names in RealMoney, sorted.
+func (c Config) RealMoneyMethods() []string {
+	return slices.Sorted(maps.Keys(c.RealMoney))
+}
+
 // hexKey parses the secp256k1 key in the variable name. The error is fixed: the parser's own names the bad character.
 func hexKey(name, raw string) (*ecdsa.PrivateKey, error) {
 	if raw == "" {
@@ -362,7 +437,7 @@ var errHosted = errors.New("config: ALLOWANCE_HOSTED must be true or false")
 
 // String redacts the database URL so formatting a Config never leaks the password.
 func (c Config) String() string {
-	return fmt.Sprintf("config.Config{database_url=<redacted> jwt_key=<redacted> master_key=<redacted> relayer_key=<redacted> faucet_key=<redacted> http_port=%d chain_rpc_url=<redacted> chain_id=%d token_address=%s}", c.HTTPPort, c.ChainID, c.TokenAddress)
+	return fmt.Sprintf("config.Config{database_url=<redacted> jwt_key=<redacted> master_key=<redacted> relayer_key=<redacted> faucet_key=<redacted> http_port=%d chain_rpc_url=<redacted> chain_id=%d real_money=%s token_address=%s}", c.HTTPPort, c.ChainID, strings.Join(c.RealMoneyMethods(), ","), c.TokenAddress)
 }
 
 // GoString makes %#v redact too.
@@ -371,7 +446,7 @@ func (c Config) GoString() string { return c.String() }
 // LogValue makes slog redact the URL instead of encoding the struct.
 func (c Config) LogValue() slog.Value {
 	return slog.GroupValue(slog.String("database_url", "<redacted>"), slog.String("jwt_key", "<redacted>"), slog.String("master_key", "<redacted>"), slog.String("relayer_key", "<redacted>"), slog.String("faucet_key", "<redacted>"), slog.Int("http_port", c.HTTPPort),
-		slog.String("chain_rpc_url", "<redacted>"), slog.Int64("chain_id", c.ChainID), slog.String("token_address", c.TokenAddress.Hex()))
+		slog.String("chain_rpc_url", "<redacted>"), slog.Int64("chain_id", c.ChainID), slog.String("real_money", strings.Join(c.RealMoneyMethods(), ",")), slog.String("token_address", c.TokenAddress.Hex()))
 }
 
 func env(key, def string) string {

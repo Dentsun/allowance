@@ -4,6 +4,7 @@
 package web
 
 import (
+	"cmp"
 	"context"
 	"embed"
 	"encoding/json"
@@ -38,25 +39,37 @@ type Deps struct {
 	BaseURL string
 	// ShopURL is the shop the run panel names for the owner's own MCP client; empty shows no shop line (ADR 0075).
 	ShopURL string
+	// Issuer is the name of the card issuer the gateway offers, and IssuerLabel what the pages call it (ADR 0086). With
+	// no issuer the pages are wallet-only: no card, connection or profile element, and no route for them.
+	Issuer, IssuerLabel string
+	// RealMoney is true when any payment method may spend real money (ADR 0087): every page shows a banner and none
+	// calls the money test money.
+	RealMoney bool
 }
 
 type server struct {
-	api     http.Handler
-	tokens  *owners.Tokens
-	hosted  bool
-	baseURL string
-	shopURL string
+	api         http.Handler
+	tokens      *owners.Tokens
+	hosted      bool
+	baseURL     string
+	shopURL     string
+	issuer      string
+	issuerLabel string
+	realMoney   bool
 }
 
 // New returns the page routes in front of d.API: what the pages do not serve goes to it unchanged.
 func New(d Deps) http.Handler {
-	s := &server{api: d.API, tokens: d.Tokens, hosted: d.Hosted, baseURL: d.BaseURL, shopURL: d.ShopURL}
+	s := &server{api: d.API, tokens: d.Tokens, hosted: d.Hosted, baseURL: d.BaseURL, shopURL: d.ShopURL, issuer: d.Issuer, realMoney: d.RealMoney}
+	if d.Issuer != "" { // the label alone offers nothing, so the routes and the pages agree
+		s.issuerLabel = cmp.Or(d.IssuerLabel, capitalize(d.Issuer))
+	}
 	mux := http.NewServeMux()
 	mux.Handle("/", d.API)
 	// Every page route goes through the browser cross-origin check; it exempts GET and answers 403 to a POST
 	// from another site.
 	guard := http.NewCrossOriginProtection()
-	page := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, guard.Handler(secure(h))) }
+	page := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, guard.Handler(s.secure(h))) }
 	page("GET /{$}", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/agents", http.StatusSeeOther) })
 	page("GET /signup", s.signupForm)
 	page("POST /signup", capForm(s.signup))
@@ -74,23 +87,30 @@ func New(d Deps) http.Handler {
 	page("POST /agents/{id}/tasks", capForm(s.giveTask))
 	page("POST /agents/{id}/close", capForm(s.closeAgent))
 	page("POST /agents/{id}/tasks/{task}/stop", capForm(s.stopTask))
-	page("POST /agents/{id}/card/allocate", capForm(s.allocateCard))
-	page("POST /agents/{id}/card/return", capForm(s.returnCard))
-	page("POST /agents/{id}/card/connect", capForm(s.connectCard))
-	page("GET /connections", s.connections)
-	page("POST /connections", capForm(s.link))
-	page("POST /connections/delete", capForm(s.unlink))
-	page("GET /profile", s.profile)
-	page("POST /profile", capForm(s.saveProfile))
+	// The card, connection and profile routes exist only when an issuer is offered; without one they are the page layout's 404.
+	cardPage := func(pattern string, h http.HandlerFunc) {
+		if s.issuer == "" {
+			h = s.notFound
+		}
+		page(pattern, h)
+	}
+	cardPage("POST /agents/{id}/card/allocate", capForm(s.allocateCard))
+	cardPage("POST /agents/{id}/card/return", capForm(s.returnCard))
+	cardPage("POST /agents/{id}/card/connect", capForm(s.connectCard))
+	cardPage("GET /connections", s.connections)
+	cardPage("POST /connections", capForm(s.link))
+	cardPage("POST /connections/delete", capForm(s.unlink))
+	cardPage("GET /profile", s.profile)
+	cardPage("POST /profile", capForm(s.saveProfile))
 	assets, _ := fs.Sub(static, "static")
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(assets)))
 	return mux
 }
 
 // secure sets the headers every page gets. The key of a new agent is on one of them, so nothing is cached.
-func secure(next http.Handler) http.HandlerFunc {
+func (s *server) secure(next http.Handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		r = r.WithContext(context.WithValue(r.Context(), viewerKey{}, &viewer{}))
+		r = r.WithContext(context.WithValue(r.Context(), viewerKey{}, &viewer{issuer: s.issuerLabel, realMoney: s.realMoney}))
 		h := w.Header()
 		h.Set("Cache-Control", "no-store")
 		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
@@ -187,9 +207,49 @@ func (s *server) session(w http.ResponseWriter, r *http.Request) (string, bool) 
 
 // viewer is the signed-in owner of one page request (ADR 0072). session fills it in and the layout reads the email
 // through it when the rail renders, so no page type carries the email and a page that shows no rail never reads it.
-type viewer struct{ email func() string }
+// issuer is the offered card issuer's label, "" when none is offered: the templates read it to draw card features.
+// realMoney is Deps.RealMoney: the templates read it to show the banner and drop the test-money wording.
+type viewer struct {
+	email     func() string
+	issuer    string
+	realMoney bool
+}
 
 type viewerKey struct{}
+
+// realMoney is true when the gateway may spend real money.
+func realMoney(ctx context.Context) bool {
+	v, ok := ctx.Value(viewerKey{}).(*viewer)
+	return ok && v.realMoney
+}
+
+// issuerLabel is the offered card issuer's label, or "" when the gateway offers none.
+func issuerLabel(ctx context.Context) string {
+	if v, ok := ctx.Value(viewerKey{}).(*viewer); ok {
+		return v.issuer
+	}
+	return ""
+}
+
+// cardsOn is true when an issuer is offered, so the pages show cards, connections and the checkout profile.
+func cardsOn(ctx context.Context) bool { return issuerLabel(ctx) != "" }
+
+// barStart is where the wallet part of a spend bar starts: after the card part, or at the left edge when no card is shown.
+func barStart(ctx context.Context, cardPct string) string {
+	if cardsOn(ctx) {
+		return cardPct
+	}
+	return "0"
+}
+
+// whenCards is text that is part of a sentence only when cards are shown, so the wallet-only wording is the same sentence
+// without it.
+func whenCards(ctx context.Context, text string) string {
+	if cardsOn(ctx) {
+		return text
+	}
+	return ""
+}
 
 // viewerEmail is the signed-in owner's email for the rail, or "" when there is no session or the read failed.
 func viewerEmail(ctx context.Context) string {
@@ -424,39 +484,39 @@ func (s *server) link(w http.ResponseWriter, r *http.Request) {
 	}
 	clientID := strings.TrimSpace(r.PostFormValue("client_id"))
 	in := api.IssuerConnectionPut{ClientId: clientID, ClientSecret: strings.TrimSpace(r.PostFormValue("client_secret"))}
-	status, body := s.call(r, http.MethodPut, "/v1/issuer-connections/drizzle", token, formKey(r), in)
+	status, body := s.call(r, http.MethodPut, "/v1/issuer-connections/"+s.issuer, token, formKey(r), in)
 	switch status {
 	case http.StatusOK:
-		s.showConnections(w, r, token, connectionsPage{Notice: "Drizzle is linked."})
+		s.showConnections(w, r, token, connectionsPage{Notice: s.issuerLabel + " is linked."})
 	case http.StatusUnauthorized:
 		s.clearSession(w, r)
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 	default:
-		s.showConnections(w, r, token, connectionsPage{ClientID: clientID, Error: linkError(status, reasonOf(body))})
+		s.showConnections(w, r, token, connectionsPage{ClientID: clientID, Error: linkError(s.issuerLabel, status, reasonOf(body))})
 	}
 }
 
-func linkError(status int, reason string) string {
+func linkError(label string, status int, reason string) string {
 	switch reason {
 	case "connection_rejected":
-		return "Drizzle did not accept this client ID and secret. Check both and paste them again."
+		return label + " did not accept this client ID and secret. Check both and paste them again."
 	case "missing_scope":
-		return "That API client does not have the sub-accounts scope. Create one with that scope in Drizzle."
+		return "That API client does not have the sub-accounts scope. Create one with that scope in " + label + "."
 	case "account_not_single":
-		return "The API client's customer must have exactly one account at Drizzle."
+		return "The API client's customer must have exactly one account at " + label + "."
 	case "connection_in_use":
-		return "Agents are still connected to the linked Drizzle account, so it cannot be changed to another."
+		return "Agents are still connected to the linked " + label + " account, so it cannot be changed to another."
 	case "issuer_unavailable":
-		return "Drizzle could not be reached. Try again in a moment."
+		return label + " could not be reached. Try again in a moment."
 	case "not_found":
-		return "Drizzle is not set up on this gateway."
+		return label + " is not set up on this gateway."
 	case "idempotency_conflict":
 		return "This form was already submitted. Reload the page and try again."
 	}
 	if status >= 500 {
 		return serverTrouble
 	}
-	return "Enter the client ID and the secret exactly as Drizzle showed them."
+	return "Enter the client ID and the secret exactly as " + label + " showed them."
 }
 
 func (s *server) unlink(w http.ResponseWriter, r *http.Request) {
@@ -465,7 +525,7 @@ func (s *server) unlink(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	}
-	status, body := s.call(r, http.MethodDelete, "/v1/issuer-connections/drizzle", token, formKey(r), nil)
+	status, body := s.call(r, http.MethodDelete, "/v1/issuer-connections/"+s.issuer, token, formKey(r), nil)
 	switch {
 	case status == http.StatusOK:
 		s.showConnections(w, r, token, connectionsPage{Notice: "Disconnected."})

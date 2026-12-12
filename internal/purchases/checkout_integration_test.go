@@ -23,6 +23,7 @@ import (
 	"github.com/Dentsun/allowance/internal/db"
 	"github.com/Dentsun/allowance/internal/dbtest"
 	"github.com/Dentsun/allowance/internal/issuer"
+	"github.com/Dentsun/allowance/internal/issuer/drizzle"
 	"github.com/Dentsun/allowance/internal/issuer/fake"
 	"github.com/Dentsun/allowance/internal/links"
 	"github.com/Dentsun/allowance/internal/owners"
@@ -62,7 +63,11 @@ func testProfile() owners.Profile {
 type countingCards struct {
 	inner purchases.CardOpener
 	n     atomic.Int64
+	// none makes the opener offer no issuer, as a gateway with its issuer turned off does.
+	none bool
 }
+
+func (c *countingCards) Offers(name string) bool { return !c.none && c.inner.Offers(name) }
 
 func (c *countingCards) OpenCard(l db.AgentIssuerLink) (string, error) {
 	c.n.Add(1)
@@ -96,14 +101,14 @@ func newCheckoutRigOn(t *testing.T, pool *pgxpool.Pool) *checkoutRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ls := links.New(pool, pool, r.clk, map[string]issuer.Issuer{issuer.Drizzle: f}, secrets, cardKS)
+	ls := links.New(pool, pool, r.clk, map[string]issuer.Issuer{drizzle.Name: f}, secrets, cardKS)
 	conn := f.Connect(1000 * unit)
-	sealed, err := secrets.Seal([]byte(conn.Secret), connections.SecretAAD(r.owner, issuer.Drizzle))
+	sealed, err := secrets.Seal([]byte(conn.Secret), connections.SecretAAD(r.owner, drizzle.Name))
 	if err != nil {
 		t.Fatal(err)
 	}
 	row, err := r.q.UpsertIssuerConnection(context.Background(), db.UpsertIssuerConnectionParams{
-		OwnerID: r.owner, Issuer: issuer.Drizzle, BaseUrl: conn.BaseURL, ClientID: conn.ClientID, SecretEnc: sealed, IssuerAccountID: conn.AccountID,
+		OwnerID: r.owner, Issuer: drizzle.Name, BaseUrl: conn.BaseURL, ClientID: conn.ClientID, SecretEnc: sealed, IssuerAccountID: conn.AccountID,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -167,7 +172,7 @@ func (c *checkoutRig) onboard(a db.Agent) {
 	if err != nil {
 		c.t.Fatal(err)
 	}
-	row, err := q.GetActiveIssuerConnectionForShare(ctx, db.GetActiveIssuerConnectionForShareParams{OwnerID: c.owner, Issuer: issuer.Drizzle})
+	row, err := q.GetActiveIssuerConnectionForShare(ctx, db.GetActiveIssuerConnectionForShareParams{OwnerID: c.owner, Issuer: drizzle.Name})
 	if err != nil {
 		c.t.Fatal(err)
 	}
@@ -578,6 +583,20 @@ func TestPayCheckout_BrokenConnection_NoFundingSource(t *testing.T) {
 	wantDeclined(t, res, reasons.NoFundingSource, false)
 	if res.PurchaseID != uuid.Nil || c.purchaseCount(a) != 0 {
 		t.Errorf("purchase %v, %d rows", res.PurchaseID, c.purchaseCount(a))
+	}
+	wantCounts(t, c.shop, 0, 0, 0)
+}
+
+// B22: an agent linked before its issuer was turned off cannot pay by card: the decline is the one a broken connection
+// gives, the payment provider hears nothing and the daily counter does not move.
+func TestCheckout_B22_SwitchedOffIssuerCannotPay(t *testing.T) {
+	c := newCheckoutRig(t)
+	a := c.cardAgent(agentOpts{})
+	c.cards.none = true
+	res := c.checkout(a, c.shop.newSession(sessionCents))
+	wantDeclined(t, res, reasons.NoFundingSource, false)
+	if res.PurchaseID != uuid.Nil || c.purchaseCount(a) != 0 || c.used(a) != 0 {
+		t.Errorf("purchase %v, %d rows, daily counter %d", res.PurchaseID, c.purchaseCount(a), c.used(a))
 	}
 	wantCounts(t, c.shop, 0, 0, 0)
 }

@@ -288,7 +288,7 @@ func TestManifests_GatewaySingleReplica(t *testing.T) {
 // The ConfigMap, with dummy Secret values, is a configuration the gateway accepts: an http URL, a bad CIDR or a bad
 // address fails here before a cluster sees it.
 func TestManifests_ConfigMapPassesConfigLoad(t *testing.T) {
-	for _, name := range []string{"ALLOWANCE_MODEL_API_KEY", "ALLOWANCE_SELLER_HTTP_HOSTS", "ALLOWANCE_PAYMENT_PROVIDERS", "ALLOWANCE_FAUCET_KEY", "ALLOWANCE_RELAYER_KEY"} {
+	for _, name := range []string{"ALLOWANCE_MODEL_API_KEY", "ALLOWANCE_SELLER_HTTP_HOSTS", "ALLOWANCE_PAYMENT_PROVIDERS", "ALLOWANCE_FAUCET_KEY", "ALLOWANCE_RELAYER_KEY", "ALLOWANCE_REAL_MONEY"} {
 		t.Setenv(name, "")
 	}
 	for k, v := range configData(t) {

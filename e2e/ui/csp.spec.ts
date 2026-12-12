@@ -36,9 +36,12 @@ test('every page loads with no console errors and no CSP violation events', asyn
   await continueToAgent(page, 'ui csp');
   await expect(page.locator('#activity-status')).toHaveText('Live.');
   await check('the agent page');
-  await page.goto('/connections');
-  await check('/connections');
-  await page.getByRole('link', { name: 'Wallets' }).click();
+  // The connections page exists only on a gateway that offers a card issuer (scenario B22).
+  if ((await page.getByRole('link', { name: 'Connections' }).count()) > 0) {
+    await page.goto('/connections');
+    await check('/connections');
+  }
+  await page.goto('/wallets');
   await expect(heading(page, 'Wallets')).toBeVisible();
   await check('/wallets');
 

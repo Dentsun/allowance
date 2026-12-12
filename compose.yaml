@@ -1,0 +1,31 @@
+# A first run with only Docker: from a fresh clone, `docker compose run --rm --build quickstart` builds the stack in
+# deploy/compose/compose.yml, starts it, and prints a funded test agent with the command that connects an MCP client.
+# --build matters: without it Compose reuses an image built before your last git pull. `docker compose down -v` stops
+# it and deletes the database.
+#
+# Overrides (ALLOWANCE_HTTP_PORT and the like) go in a .env file next to this one, or in your shell. Compose reads
+# only the .env of the folder of the file it was started from; the one in deploy/compose/ serves the make targets.
+name: allowance
+
+include:
+  - deploy/compose/compose.yml
+
+services:
+  # Runs once and exits; the profile keeps a plain `docker compose up` from running it. It is the gateway's image, which
+  # also holds allowancectl.
+  quickstart:
+    profiles: [quickstart]
+    build:
+      context: .
+      dockerfile: deploy/compose/gateway.Dockerfile
+    entrypoint: ["allowancectl", "quickstart"]
+    environment:
+      ALLOWANCE_GATEWAY_URL: http://gateway:8081
+      ALLOWANCE_CHAIN_RPC_URL: http://anvil:8545
+      # What the printed links say: the address your browser and Claude Code use, not the one inside the network.
+      ALLOWANCE_PUBLIC_URL: http://127.0.0.1:${ALLOWANCE_HTTP_PORT:-8081}
+    depends_on:
+      gateway:
+        condition: service_healthy
+      seller:
+        condition: service_healthy

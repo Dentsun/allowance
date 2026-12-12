@@ -1,9 +1,11 @@
 package web
 
 import (
+	"context"
 	"strconv"
 	"strings"
 
+	"github.com/Dentsun/allowance/internal/agents"
 	"github.com/Dentsun/allowance/internal/api"
 	"github.com/Dentsun/allowance/internal/money"
 )
@@ -128,10 +130,10 @@ templ agentView(p agentPage) {
 						}
 					</div>
 					<dl class="rows">
-						<div><dt>Pays with</dt><dd>{ paysWith(p.Balances) }{ " " }@digits(pageDigits(p.Balances))
+						<div><dt>Pays with</dt><dd>{ paysWith(ctx, p.Balances) }{ " " }@digits(pageDigits(p.Balances))
 </dd></div>
 						<div><dt>Per purchase</dt><dd class="tabular">Up to { usd(p.Agent.Rules.PerPurchase) }</dd></div>
-						<div><dt>Per day</dt><dd class="tabular">Up to { usd(p.Agent.Rules.Daily) }, card and USDC together</dd></div>
+						<div><dt>Per day</dt><dd class="tabular">Up to { usd(p.Agent.Rules.Daily) }{ whenCards(ctx, ", card and USDC together") }</dd></div>
 						<div><dt>Sellers</dt><dd>{ sellers(p.Agent.Rules) }</dd></div>
 						if len(p.Agent.Rules.BlockedCategories) > 0 {
 							<div><dt>Blocked categories</dt><dd>{ strings.Join(p.Agent.Rules.BlockedCategories, ", ") }</dd></div>
@@ -161,7 +163,7 @@ templ agentView(p agentPage) {
 							Allowed sellers
 							<input type="text" name="sellers" value={ p.RulesForm.Sellers } placeholder="seller.example, other.example"/>
 						</label>
-						<p class="hint">Host names, separated by commas, without a port. Limits count the card and the USDC wallet together.</p>
+						<p class="hint">{ sellersHint(ctx) }</p>
 						<label class="check"><input type="checkbox" name="any_seller" checked?={ p.RulesForm.AnySeller }/> Allow any seller</label>
 						<div><button class="btn" type="submit">Save rules</button></div>
 					</form>
@@ -220,7 +222,7 @@ templ mcpClientPanel(p agentPage) {
 				if p.TaskQueued {
 					<span class="label">A task is queued. Paste this into Claude</span>
 					<div class="copy-row">
-						<span class="well" id="run-prompt">{ runPrompt }</span>
+						<span class="well" id="run-prompt">{ runPrompt(ctx) }</span>
 						<button class="btn" type="button" data-copy="run-prompt">Copy</button>
 					</div>
 				}
@@ -254,18 +256,22 @@ templ todayPanel(p agentPage) {
 					<span class="label">Closed, so nothing more can be spent</span>
 				}
 				<span class="hint tabular">Resets at midnight UTC · Per purchase up to { usd(p.Agent.Rules.PerPurchase) }</span>
-				@infoNote("today-info", "What this agent can still spend today: its daily limit minus what its card and USDC wallet payments have used since midnight UTC. The gateway checks it before every payment, a single purchase is still capped at the per-purchase limit, and a declined payment uses none of it.")
+				@infoNote("today-info", "What this agent can still spend today: its daily limit minus what its "+whenCards(ctx, "card and ")+"USDC wallet payments have used since midnight UTC. The gateway checks it before every payment, a single purchase is still capped at the per-purchase limit, and a declined payment uses none of it.")
 			</div>
 			<div class="kpi">
 				<span class="label">Spent today</span>
 				<span class="tabular">{ usd(t.Spent) } spent of a { usd(p.Agent.Rules.Daily) } daily limit</span>
 				<svg class="bar" viewBox="0 0 100 6" preserveAspectRatio="none" role="img" aria-label={ t.Percent + " percent of the daily limit spent" }>
 					<rect class="bar-track" width="100" height="6" rx="3"></rect>
-					<rect class="bar-card" width={ t.CardPct } height="6"></rect>
-					<rect class="bar-wallet" x={ t.CardPct } width={ t.WalletPct } height="6"></rect>
+					if cardsOn(ctx) {
+						<rect class="bar-card" width={ t.CardPct } height="6"></rect>
+					}
+					<rect class="bar-wallet" x={ barStart(ctx, t.CardPct) } width={ t.WalletPct } height="6"></rect>
 				</svg>
 				<ul class="legend tabular">
-					<li><span class="swatch swatch-card"></span>Card { usd(t.Card) }</li>
+					if cardsOn(ctx) {
+						<li><span class="swatch swatch-card"></span>Card { usd(t.Card) }</li>
+					}
 					<li><span class="swatch swatch-wallet"></span>USDC { usd(t.Wallet) }</li>
 				</ul>
 			</div>
@@ -286,7 +292,12 @@ templ fundingPanel(p agentPage) {
 		@panelHead("Funding", fundingMeta(p.Balances))
 		<div class="panel-body">
 			<div class="well-box">
-				<div class="well-head"><span>USDC wallet</span><span>Testnet</span></div>
+				<div class="well-head">
+					<span>USDC wallet</span>
+					if !realMoney(ctx) {
+						<span>Testnet</span>
+					}
+				</div>
 				if p.Balances == nil {
 					<p class="empty">Balances could not be read right now. Reload to try again.</p>
 				} else {
@@ -301,44 +312,52 @@ templ fundingPanel(p agentPage) {
 				</div>
 				<p class="hint">Pays sellers directly. The wallet never needs gas.</p>
 			</div>
-			<div class="well-box">
-				<div class="well-head">
-					<span>Drizzle card</span>
-					@digits(pageDigits(p.Balances))
-				</div>
-				if p.Balances != nil {
-					if c := p.Balances.Card; c.Connected && c.Available != nil && c.Held != nil {
-						<span class="t-figure-lg">{ usd(*c.Available) }</span>
-						if posted, ok := before(*c.Available, *c.Held); ok {
-							<span class="hint tabular">{ usd(posted) } posted <span class="negative">{ minusSign }{ usd(*c.Held) }</span> on hold</span>
-						}
-						if cardActive(p.Balances) && p.Agent.Status == api.AgentStatusActive {
-							@cardMoveForm(p.Agent, "/card/allocate", "Amount to add (USD)", "Add", p.CardRetry)
-							@cardMoveForm(p.Agent, "/card/return", "Amount to return (USD)", "Return", p.CardRetry)
-							<p class="hint">Add moves money from your Drizzle main balance onto the card. Return moves unspent money back.</p>
-						}
-					} else {
-						<p class="hint">{ capitalize(cardText(c)) }</p>
-						if noCard(c) && p.Agent.Status == api.AgentStatusActive {
-							if p.ConnectionUnread {
-								<p class="hint">The Drizzle connection could not be read right now. Reload to try again.</p>
-							} else if p.DrizzleLinked {
-								@cardMoveForm(p.Agent, "/card/connect", "Opening amount (USD)", "Connect card", p.CardRetry)
-								<p class="hint">The opening amount moves from your Drizzle main balance onto the new card. Enter 0.00 to connect it empty.</p>
-							} else {
-								<p class="hint"><a href="/connections">Link Drizzle</a> to give this agent a card.</p>
-							}
-						}
-					}
-				}
-				if p.Profile != nil && p.Profile.Complete {
-					<p class="hint">Ships to { p.Profile.City }, { p.Profile.Region }</p>
-				} else if p.Profile != nil {
-					<p class="hint">No checkout profile: goods purchases are declined until you add one. <a href="/profile">Add a profile</a></p>
-				}
-			</div>
+			if cardsOn(ctx) {
+				@cardWell(p)
+			}
 		</div>
 	</section>
+}
+
+// cardWell is the funding panel's card well, drawn only when the gateway offers a card issuer.
+templ cardWell(p agentPage) {
+	{{ label := issuerLabel(ctx) }}
+	<div class="well-box">
+		<div class="well-head">
+			<span>{ label } card</span>
+			@digits(pageDigits(p.Balances))
+		</div>
+		if p.Balances != nil {
+			if c := p.Balances.Card; c.Connected && c.Available != nil && c.Held != nil {
+				<span class="t-figure-lg">{ usd(*c.Available) }</span>
+				if posted, ok := before(*c.Available, *c.Held); ok {
+					<span class="hint tabular">{ usd(posted) } posted <span class="negative">{ minusSign }{ usd(*c.Held) }</span> on hold</span>
+				}
+				if cardActive(p.Balances) && p.Agent.Status == api.AgentStatusActive {
+					@cardMoveForm(p.Agent, "/card/allocate", "Amount to add (USD)", "Add", p.CardRetry)
+					@cardMoveForm(p.Agent, "/card/return", "Amount to return (USD)", "Return", p.CardRetry)
+					<p class="hint">Add moves money from your { label } main balance onto the card. Return moves unspent money back.</p>
+				}
+			} else {
+				<p class="hint">{ capitalize(cardText(c)) }</p>
+				if noCard(c) && p.Agent.Status == api.AgentStatusActive {
+					if p.ConnectionUnread {
+						<p class="hint">The { label } connection could not be read right now. Reload to try again.</p>
+					} else if p.IssuerLinked {
+						@cardMoveForm(p.Agent, "/card/connect", "Opening amount (USD)", "Connect card", p.CardRetry)
+						<p class="hint">The opening amount moves from your { label } main balance onto the new card. Enter 0.00 to connect it empty.</p>
+					} else {
+						<p class="hint"><a href="/connections">Link { label }</a> to give this agent a card.</p>
+					}
+				}
+			}
+		}
+		if p.Profile != nil && p.Profile.Complete {
+			<p class="hint">Ships to { p.Profile.City }, { p.Profile.Region }</p>
+		} else if p.Profile != nil {
+			<p class="hint">No checkout profile: goods purchases are declined until you add one. <a href="/profile">Add a profile</a></p>
+		}
+	</div>
 }
 
 // cardMoveForm is one of the card well's money forms (add, return, or the opening amount of a new card). Each render
@@ -408,7 +427,7 @@ templ taskPanel(p agentPage) {
 						}
 					</tbody>
 				</table>
-				@infoNote("spent-info", "Spent is what the agent paid in approved purchases during this task. A declined or refunded purchase is not counted, and the card (USD) and the wallet (USDC) are never added together.")
+				@infoNote("spent-info", "Spent is what the agent paid in approved purchases during this task. A declined or refunded purchase is not counted"+whenCards(ctx, ", and the card (USD) and the wallet (USDC) are never added together")+".")
 				@infoNote("model-cost-info", "Model cost is what the AI model cost to run this task, as reported by the runner, against the task's cap; a task you drive from your own Claude reports none.")
 			</div>
 		}
@@ -486,13 +505,19 @@ templ purchasesPanel(list []api.Purchase, cardDigits string) {
 // minusSign is U+2212: money out is written with a true minus, never a hyphen.
 const minusSign = "−"
 
-// runPrompt is what the owner pastes into their Claude once a task is queued for it.
-const runPrompt = "Call start_task, do the task it returns using the shop tools and pay_checkout, then call finish_task with a summary."
+// runPrompt is what the owner pastes into their Claude once a task is queued for it. A gateway with no card issuer
+// offers no pay_checkout, so the prompt names the wallet tool instead.
+func runPrompt(ctx context.Context) string {
+	if cardsOn(ctx) {
+		return "Call start_task, do the task it returns using the shop tools and pay_checkout, then call finish_task with a summary."
+	}
+	return "Call start_task, do the task it returns with pay_x402, then call finish_task with a summary."
+}
 
 // claudeAddGateway and claudeAddShop are the Claude Code commands the run panel offers. The key is a placeholder: the
 // page never has it.
 func claudeAddGateway(mcpURL string) string {
-	return `claude mcp add --transport http allowance ` + mcpURL + ` --header "Authorization: Bearer <your agent key>"`
+	return agents.ConnectCommand(mcpURL, "<your agent key>")
 }
 
 func claudeAddShop(shopMCPURL string) string {
@@ -600,10 +625,10 @@ func cardActive(b *api.Balances) bool {
 	return b != nil && b.Card.Connected && b.Card.Status != nil && *b.Card.Status == "active"
 }
 
-func paysWith(b *api.Balances) string {
+func paysWith(ctx context.Context, b *api.Balances) string {
 	switch {
 	case b == nil:
-		return "USDC wallet; the card could not be read"
+		return "USDC wallet" + whenCards(ctx, "; the card could not be read")
 	case cardActive(b):
 		return "Card and USDC wallet"
 	}

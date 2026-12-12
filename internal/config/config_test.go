@@ -6,7 +6,9 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/netip"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -35,6 +37,12 @@ func setEnv(t *testing.T, databaseURL, httpPort string) {
 	t.Setenv("ALLOWANCE_CHAIN_ID", "")
 	t.Setenv("ALLOWANCE_SELLER_HTTP_HOSTS", "")
 	t.Setenv("ALLOWANCE_ENV", "")
+	// Every issuer URL in the shell, not only Drizzle's, so a stray one cannot break each test.
+	for _, kv := range os.Environ() {
+		if key, _, _ := strings.Cut(kv, "="); strings.HasPrefix(key, "ALLOWANCE_ISSUER_") && strings.HasSuffix(key, "_URL") {
+			t.Setenv(key, "")
+		}
+	}
 	t.Setenv("ALLOWANCE_ISSUER_DRIZZLE_URL", "")
 	t.Setenv("ALLOWANCE_ISSUER_CHECK_SECONDS", "")
 	t.Setenv("ALLOWANCE_REFUND_CHECK_SECONDS", "")
@@ -44,6 +52,7 @@ func setEnv(t *testing.T, databaseURL, httpPort string) {
 	t.Setenv("ALLOWANCE_TASK_MAX_COST", "")
 	t.Setenv("ALLOWANCE_RELAYER_KEY", "")
 	t.Setenv("ALLOWANCE_HOSTED", "")
+	t.Setenv("ALLOWANCE_REAL_MONEY", "")
 	t.Setenv("ALLOWANCE_PUBLIC_URL", "")
 	t.Setenv("ALLOWANCE_SHOP_URL", "")
 	t.Setenv("ALLOWANCE_MODEL_API_KEY", "")
@@ -292,6 +301,97 @@ func TestLoadRejectsBadChainSettings(t *testing.T) {
 	}
 }
 
+func TestLoad_B23_RealMoney(t *testing.T) {
+	for name, tc := range map[string]struct {
+		chain, money string
+		hosted       bool
+		wantErr      string
+		wantOn       []string
+	}{
+		"local chain, unset":                       {chain: "31337"},
+		"base sepolia, unset":                      {chain: "84532"},
+		"mainnet, unset":                           {chain: "8453", wantErr: "config: chain 8453 is not a test chain; set ALLOWANCE_REAL_MONEY=wallet to pay with real money"},
+		"mainnet, wallet":                          {chain: "8453", money: "wallet", wantOn: []string{"wallet"}},
+		"mainnet, card only":                       {chain: "8453", money: "card", wantErr: "config: chain 8453 is not a test chain"},
+		"mainnet, spaces trimmed":                  {chain: "8453", money: "wallet, card", wantOn: []string{"wallet", "card"}},
+		"base sepolia, wallet":                     {chain: "84532", money: "wallet", wantErr: "chain 84532 is a test chain"},
+		"local chain, wallet":                      {chain: "31337", money: "wallet", wantErr: "chain 31337 is a test chain"},
+		"test chain, card is for the issuer check": {chain: "31337", money: "card", wantOn: []string{"card"}},
+		"repeated word":                            {chain: "8453", money: "wallet,wallet", wantErr: "names wallet twice"},
+		"unknown word":                             {chain: "8453", money: "bank", wantErr: "ALLOWANCE_REAL_MONEY must be"},
+		"empty entry":                              {chain: "8453", money: "wallet,", wantErr: "ALLOWANCE_REAL_MONEY must be"},
+		"hosted, wallet on mainnet":                {chain: "8453", money: "wallet", hosted: true, wantErr: "hosted"},
+		"hosted, card":                             {chain: "84532", money: "card", hosted: true, wantErr: "hosted"},
+		"hosted, test money":                       {chain: "84532", hosted: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if tc.hosted {
+				setHosted(t, "https://demo.example")
+			} else {
+				setEnv(t, "", "")
+			}
+			t.Setenv("ALLOWANCE_CHAIN_ID", tc.chain)
+			t.Setenv("ALLOWANCE_REAL_MONEY", tc.money)
+			cfg, err := config.Load()
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("Load = %v, want an error containing %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(cfg.RealMoney) != len(tc.wantOn) {
+				t.Errorf("RealMoney = %v, want %v", cfg.RealMoney, tc.wantOn)
+			}
+			for _, m := range tc.wantOn {
+				if !cfg.RealMoney[m] {
+					t.Errorf("RealMoney[%q] is not set: %v", m, cfg.RealMoney)
+				}
+			}
+		})
+	}
+}
+
+func TestLoad_B23_RefusalTextIsExact(t *testing.T) {
+	setEnv(t, "", "")
+	t.Setenv("ALLOWANCE_CHAIN_ID", "8453")
+	_, err := config.Load()
+	if want := "config: chain 8453 is not a test chain; set ALLOWANCE_REAL_MONEY=wallet to pay with real money"; err == nil || err.Error() != want {
+		t.Fatalf("Load = %v, want %q", err, want)
+	}
+}
+
+func TestConfigPrintsRealMoney_B23(t *testing.T) {
+	const provider = "rpc-provider-key-123"
+	setEnv(t, "", "")
+	t.Setenv("ALLOWANCE_CHAIN_RPC_URL", "https://rpc.example/v2/"+provider)
+	t.Setenv("ALLOWANCE_CHAIN_ID", "8453")
+	t.Setenv("ALLOWANCE_REAL_MONEY", "wallet, card")
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	slog.New(slog.NewTextHandler(&buf, nil)).Info("loaded", "config", cfg)
+	if out := cfg.String(); !strings.Contains(out, "real_money=card,wallet") {
+		t.Errorf("String() = %s, want real_money=card,wallet", out)
+	}
+	if !strings.Contains(buf.String(), "real_money=card,wallet") {
+		t.Errorf("slog output = %s, want real_money=card,wallet", buf.String())
+	}
+	for _, out := range []string{cfg.String(), buf.String()} {
+		if strings.Contains(out, provider) || strings.Contains(out, jwtKey) || strings.Contains(out, masterKey) {
+			t.Errorf("output leaks a secret: %s", out)
+		}
+	}
+	setEnv(t, "", "")
+	if cfg, err = config.Load(); err != nil || !strings.Contains(cfg.String(), "real_money= ") {
+		t.Errorf("a test-money config String() = %s, want an empty real_money (%v)", cfg, err)
+	}
+}
+
 func TestConfigNeverPrintsChainRPCURL(t *testing.T) {
 	const provider = "rpc-provider-key-123"
 	setEnv(t, "", "")
@@ -450,13 +550,13 @@ func TestLoadRefundCheckSeconds(t *testing.T) {
 func TestLoadIssuerDrizzleURL(t *testing.T) {
 	setEnv(t, "", "")
 	cfg, err := config.Load()
-	if err != nil || cfg.IssuerDrizzleURL != "" {
-		t.Fatalf("default: %q, %v; want none", cfg.IssuerDrizzleURL, err)
+	if err != nil || cfg.Issuers["drizzle"] != "" {
+		t.Fatalf("default: %q, %v; want none", cfg.Issuers["drizzle"], err)
 	}
 	t.Setenv("ALLOWANCE_ISSUER_DRIZZLE_URL", "https://drizzle.example/api/")
 	cfg, err = config.Load()
-	if err != nil || cfg.IssuerDrizzleURL != "https://drizzle.example/api" {
-		t.Fatalf("https: %q, %v; want the URL without its trailing slash", cfg.IssuerDrizzleURL, err)
+	if err != nil || cfg.Issuers["drizzle"] != "https://drizzle.example/api" {
+		t.Fatalf("https: %q, %v; want the URL without its trailing slash", cfg.Issuers["drizzle"], err)
 	}
 	for _, bad := range []string{"drizzle.example", "ftp://drizzle.example", "https://", "https://u:p@drizzle.example", "https://drizzle.example/?a=b", "https://drizzle.example/#f", "http://drizzle.example"} {
 		t.Setenv("ALLOWANCE_ISSUER_DRIZZLE_URL", bad)
@@ -466,8 +566,44 @@ func TestLoadIssuerDrizzleURL(t *testing.T) {
 	}
 	t.Setenv("ALLOWANCE_ENV", "local")
 	t.Setenv("ALLOWANCE_ISSUER_DRIZZLE_URL", "http://localhost:8090")
-	if cfg, err = config.Load(); err != nil || cfg.IssuerDrizzleURL != "http://localhost:8090" {
-		t.Fatalf("local http: %q, %v", cfg.IssuerDrizzleURL, err)
+	if cfg, err = config.Load(); err != nil || cfg.Issuers["drizzle"] != "http://localhost:8090" {
+		t.Fatalf("local http: %q, %v", cfg.Issuers["drizzle"], err)
+	}
+}
+
+// B22: issuers come from ALLOWANCE_ISSUER_<NAME>_URL; an empty value counts as unset, and one is the most that is offered.
+func TestLoad_IssuersFromEnv(t *testing.T) {
+	setEnv(t, "", "")
+	cfg, err := config.Load()
+	if err != nil || len(cfg.Issuers) != 0 {
+		t.Fatalf("unset: %v, %v; want none", cfg.Issuers, err)
+	}
+	t.Setenv("ALLOWANCE_ISSUER_DRIZZLE_URL", "https://issuer.example")
+	cfg, err = config.Load()
+	if want := (map[string]string{"drizzle": "https://issuer.example"}); err != nil || !maps.Equal(cfg.Issuers, want) {
+		t.Fatalf("one issuer: %v, %v; want %v", cfg.Issuers, err, want)
+	}
+	t.Setenv("ALLOWANCE_ISSUER_OTHER_URL", "https://other.example")
+	if _, err := config.Load(); err == nil || !strings.Contains(err.Error(), "only one issuer") {
+		t.Errorf("two issuers: %v; want a refusal", err)
+	}
+	t.Setenv("ALLOWANCE_ISSUER_OTHER_URL", "")
+	// The check interval is a different setting, not an issuer.
+	t.Setenv("ALLOWANCE_ISSUER_CHECK_SECONDS", "60")
+	if cfg, err = config.Load(); err != nil || len(cfg.Issuers) != 1 {
+		t.Errorf("with the check interval set: %v, %v; want only drizzle", cfg.Issuers, err)
+	}
+	// A name the pattern once skipped is loaded, so offeredIssuer can refuse it instead of cards going silently off.
+	t.Setenv("ALLOWANCE_ISSUER_DRIZZLE_URL", "")
+	t.Setenv("ALLOWANCE_ISSUER_DRIZZLE_PROD_URL", "https://prod.example")
+	cfg, err = config.Load()
+	if want := (map[string]string{"drizzle_prod": "https://prod.example"}); err != nil || !maps.Equal(cfg.Issuers, want) {
+		t.Errorf("odd name: %v, %v; want %v", cfg.Issuers, err, want)
+	}
+	t.Setenv("ALLOWANCE_ISSUER_DRIZZLE_PROD_URL", "")
+	t.Setenv("ALLOWANCE_ISSUER_DRIZZLE_URL", "https://issuer.example/?a=b")
+	if _, err := config.Load(); err == nil {
+		t.Error("a URL with a query string was accepted")
 	}
 }
 
@@ -674,8 +810,8 @@ func TestConfig_Hosted_AllowsIssuerAndPaymentProviders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.IssuerDrizzleURL != "https://drizzle.example" || cfg.PaymentProviders["network-sim"] != "https://ns.example" {
-		t.Errorf("IssuerDrizzleURL = %q, PaymentProviders = %v, want both kept", cfg.IssuerDrizzleURL, cfg.PaymentProviders)
+	if cfg.Issuers["drizzle"] != "https://drizzle.example" || cfg.PaymentProviders["network-sim"] != "https://ns.example" {
+		t.Errorf("Issuers = %v, PaymentProviders = %v, want both kept", cfg.Issuers, cfg.PaymentProviders)
 	}
 }
 

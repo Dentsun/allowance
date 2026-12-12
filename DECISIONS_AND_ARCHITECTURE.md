@@ -89,7 +89,7 @@ flowchart LR
 
 **Hosted mode** (ADRs 0053 to 0055, 0059 to 0062 and 0064). `ALLOWANCE_HOSTED` turns on the public demo and fails closed: the gateway refuses to start with a model key set, or without an `https` public URL. The session cookie is always `Secure`. The LLM runner refuses to run. A testnet faucet pool grants each new agent 2.00 USDC, capped per day. The deployment is a Kustomize base with its own Postgres and one replica. Each night a CronJob sweeps the agents' wallets back to the faucet pool and rebuilds the schema, and another runs the demo agent.
 
-**Known limits.** Testnet only, and not audited. Wallet keys are in a software keystore. Seller URLs have no private-address guard (ADR 0018). Rate limits assume one gateway replica. Card numbers in the gateway are synthetic numbers only. CI runs the fast job on pull requests into `dev` and `main` and the Docker jobs only on `main` or by hand (ADR 0066), so the full per-task checks run locally. The nightly reset does not scale the gateway down by itself yet (ADR 0060).
+**Known limits.** Test money by default, real money only behind `ALLOWANCE_REAL_MONEY` (ADR 0087), and not audited. Wallet keys are in a software keystore. Seller URLs have no private-address guard (ADR 0018). Rate limits assume one gateway replica. Card numbers in the gateway are synthetic numbers only. CI runs the fast job on pull requests into `dev` and `main` and the Docker jobs only on `main` or by hand (ADR 0066), so the full per-task checks run locally. The nightly reset does not scale the gateway down by itself yet (ADR 0060).
 
 ## 3. Decision log
 
