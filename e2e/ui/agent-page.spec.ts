@@ -6,7 +6,8 @@ test('the agent page of a wallet-only gateway shows no card', { tag: '@no-issuer
   await signUp(page);
   await createAgent(page, 'ui wallet only');
   await continueToAgent(page, 'ui wallet only');
-  await expect(page.getByText('USDC wallet').first()).toBeVisible();
+  // Exact: the closed "i" note also holds these words, and it is hidden.
+  await expect(page.getByText('USDC wallet', { exact: true }).first()).toBeVisible();
   await expect(page.getByText(/card/i)).toHaveCount(0);
 });
 
