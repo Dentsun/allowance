@@ -62,7 +62,7 @@ type Service struct {
 	cards   wallet.Keystore
 }
 
-// New returns a Service. intents is a small pool of its own that Intend writes through, secrets opens the sealed client
+// New returns a Service. At most one issuer is offered, and Offered relies on that. intents is a small pool of its own that Intend writes through, secrets opens the sealed client
 // secrets, and cards seals the card numbers.
 func New(pool, intents *pgxpool.Pool, clk clock.Clock, issuers map[string]issuer.Issuer, secrets, cards wallet.Keystore) *Service {
 	return &Service{pool: pool, intents: intents, clock: clk, issuers: issuers, secrets: secrets, cards: cards}
@@ -72,6 +72,14 @@ func New(pool, intents *pgxpool.Pool, clk clock.Clock, issuers map[string]issuer
 func (s *Service) Offers(name string) bool {
 	_, ok := s.issuers[name]
 	return ok
+}
+
+// Offered returns the issuer this gateway offers. Configuration allows at most one, so a gateway with none returns false.
+func (s *Service) Offered() (string, bool) {
+	for name := range s.issuers {
+		return name, true
+	}
+	return "", false
 }
 
 // CardAAD is what a card number is sealed against: the agent, so a number copied to another agent's row does not open.
@@ -108,6 +116,10 @@ func (s *Service) Dial(row db.IssuerConnection) (Session, error) {
 // writes nothing for an agent that is not the owner's, is closed, or has no active connection, and leaves the refusal
 // to the request; an agent that has a link keeps it.
 func (s *Service) Intend(ctx context.Context, owner, agentID uuid.UUID, openingMicros int64) error {
+	name, ok := s.Offered()
+	if !ok {
+		return nil
+	}
 	tx, err := s.intents.Begin(ctx)
 	if err != nil {
 		return err
@@ -122,7 +134,7 @@ func (s *Service) Intend(ctx context.Context, owner, agentID uuid.UUID, openingM
 		return err
 	}
 	// For share, as onboarding always held it: removing the connection waits, then sees the intent (ADR 0034).
-	row, err := q.GetActiveIssuerConnectionForShare(ctx, db.GetActiveIssuerConnectionForShareParams{OwnerID: owner, Issuer: issuer.Drizzle})
+	row, err := q.GetActiveIssuerConnectionForShare(ctx, db.GetActiveIssuerConnectionForShareParams{OwnerID: owner, Issuer: name})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -466,7 +478,8 @@ func (s *Service) recoverIntent(ctx context.Context, agentID uuid.UUID) (int32, 
 	if err != nil {
 		return intent.OnboardAttempts, err
 	}
-	if row.Status != "active" {
+	// Returning before the commit rolls the count back: with the issuer off nothing failed, so nothing is counted.
+	if row.Status != "active" || !s.Offers(row.Issuer) {
 		return intent.OnboardAttempts, nil
 	}
 	rules, err := q.GetRules(ctx, agentID)

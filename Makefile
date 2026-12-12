@@ -133,7 +133,8 @@ down:
 # 0044). Drizzle's certs target writes the dev CA for its treasury-to-signer mutual TLS, in Drizzle's own checkout.
 # Drizzle's chain comes up first, because its treasury exits at boot when no token is deployed; treasury is then
 # topped up on Drizzle's chain so the day closes can pay. Drizzle's ledger checks its invariants every 5 seconds here.
-# The page tests run last against this gateway, without those tagged @fake-issuer, whose hooks only the fake serves.
+# The page tests run last against this gateway, without those tagged @fake-issuer, whose hooks only the fake serves, or
+# @no-issuer, which need a gateway that offers no card issuer.
 # The stacks stay up until make smoke-down, given the same DRIZZLE_DIR and SHOP3_DIR. Never run it
 # while another Drizzle stack or Drizzle's Docker suite runs: they share its project name and host ports. A database
 # left by any Drizzle checkout keeps that checkout's migrations, which DRIZZLE_DIR's services may not match, so smoke
@@ -162,7 +163,7 @@ smoke:
 	$(SMOKE_ENV) go test -tags smoke -count=1 ./internal/issuer/drizzle/
 	$(SMOKE_ENV) go test -tags "e2e shop3 smoke" -count=1 -timeout 30m -v -run 'TestScenario_B(1[0-9]|2[01])_' ./test/e2e/ 2>&1 | \
 		grep -E '^(--- (PASS|FAIL)|PASS|FAIL|ok|panic)|_test.go:'
-	ALLOWANCE_UI_URL=http://127.0.0.1:8081 $(MAKE) test-ui UI_ARGS="--grep-invert @fake-issuer"
+	ALLOWANCE_UI_URL=http://127.0.0.1:8081 $(MAKE) test-ui UI_ARGS="--grep-invert '@fake-issuer|@no-issuer'"
 
 # Every step runs even when one fails, so a half-started smoke is still taken down.
 smoke-down:

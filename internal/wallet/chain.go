@@ -80,6 +80,22 @@ func NewChain(b Backend, chainID int64, token common.Address, clk clock.Clock, s
 	return &Chain{backend: b, chainID: chainID, token: token, clock: clk, signer: signer, cache: map[common.Address]cachedBalance{}}
 }
 
+// ErrWrongChain means the node is on another chain than the configured one.
+var ErrWrongChain = errors.New("wallet: wrong chain")
+
+// CheckChainID asks the node for its chain ID and compares it with the configured one: a different chain is an error
+// wrapping ErrWrongChain, a node that cannot be read is any other error.
+func (c *Chain) CheckChainID(ctx context.Context) error {
+	id, err := c.backend.ChainID(ctx)
+	if err != nil {
+		return fmt.Errorf("wallet: read chain ID: %w", withoutURL(err))
+	}
+	if !id.IsInt64() || id.Int64() != c.chainID {
+		return fmt.Errorf("%w: node is on chain %s, configured chain is %d", ErrWrongChain, id, c.chainID)
+	}
+	return nil
+}
+
 // Domain returns the token's EIP-712 domain, read from the token on first use and checked against the node's chain ID.
 func (c *Chain) Domain(ctx context.Context) (Domain, error) {
 	c.mu.Lock()
@@ -88,14 +104,11 @@ func (c *Chain) Domain(ctx context.Context) (Domain, error) {
 	if cached != nil {
 		return *cached, nil
 	}
-	id, err := c.backend.ChainID(ctx)
-	if err != nil {
-		return Domain{}, fmt.Errorf("wallet: read chain ID: %w", withoutURL(err))
-	}
-	if !id.IsInt64() || id.Int64() != c.chainID {
-		return Domain{}, fmt.Errorf("wallet: node is on chain %s, configured chain is %d", id, c.chainID)
+	if err := c.CheckChainID(ctx); err != nil {
+		return Domain{}, err
 	}
 	d := Domain{ChainID: c.chainID, Contract: c.token}
+	var err error
 	if d.Name, err = c.callString(ctx, "name"); err != nil {
 		return Domain{}, err
 	}

@@ -1223,3 +1223,23 @@ func TestOnboard_WithoutAnIssuerIs404(t *testing.T) {
 		t.Error("a link was saved")
 	}
 }
+
+// B22: with the issuer off, a pending link intent is neither tried nor counted, so it is not given up after ten passes
+// in which nothing failed.
+func TestRecovery_B22_IssuerOffCountsNoAttempts(t *testing.T) {
+	e := newEnv(t)
+	token, _ := e.connectedOwner("a@example.com", 100)
+	a := e.mustCreateAgent(token)
+	e.issuer.SetUnavailable(true)
+	if rec := e.connect(token, a.Id, "k1", "10.00"); rec.Code != http.StatusBadGateway {
+		t.Fatalf("connect with the issuer down: %d %s", rec.Code, rec.Body)
+	}
+	off := newEnvWith(t, e.pool, false, e.clk, nil)
+	e.clk.Advance(31 * time.Second)
+	for range 3 {
+		off.recoverLinks()
+	}
+	if n := off.count("select onboard_attempts from agent_issuer_links where agent_id = $1 and status = 'pending'", a.Id); n != 0 {
+		t.Errorf("%d attempts counted with the issuer off, want 0 and the link still pending", n)
+	}
+}

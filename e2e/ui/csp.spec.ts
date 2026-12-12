@@ -36,11 +36,15 @@ test('every page loads with no console errors and no CSP violation events', asyn
   await continueToAgent(page, 'ui csp');
   await expect(page.locator('#activity-status')).toHaveText('Live.');
   await check('the agent page');
-  await page.goto('/connections');
-  await check('/connections');
+  // The body is hx-boosted, so this click is an htmx navigation the policy must allow; the agent page exists on every stack.
   await page.getByRole('link', { name: 'Wallets' }).click();
   await expect(heading(page, 'Wallets')).toBeVisible();
   await check('/wallets');
+  // The connections page exists only on a gateway that offers a card issuer (scenario B22).
+  if ((await page.getByRole('link', { name: 'Connections' }).count()) > 0) {
+    await page.goto('/connections');
+    await check('/connections');
+  }
 
   expect(problems).toEqual([]);
 });

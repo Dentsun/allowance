@@ -89,8 +89,20 @@ An MCP client the owner has registered. It holds an `alw_` key, one USDC wallet 
 _Avoid_: Bot, assistant, worker
 
 **Wallet**:
-The USDC address the gateway holds the key for on an agent's behalf. It pays x402 sellers and needs no gas.
+The USDC address an agent pays x402 sellers from. It needs no gas.
 _Avoid_: Account, balance
+
+**Custody**:
+Who holds a wallet's key: the gateway, the owner or a custody provider. A gateway-held wallet can pay unattended. An owner-held wallet pays only through a confirmation, because the owner signs each payment.
+_Avoid_: Wallet type, self-custody (say owner-held), custodial (say provider-held)
+
+**Custody provider**:
+A company that holds a wallet's key and signs a payment when the gateway asks.
+_Avoid_: Custodian, payment provider (that is the card side)
+
+**Event**:
+A message the gateway sends to the owner's app when a purchase starts waiting for a confirmation or reaches its end.
+_Avoid_: Notification, webhook (that is how an event is delivered)
 
 **Seller**:
 A merchant that sells over x402: it answers `402 Payment Required` with a price and a payee, and takes a signed payment on the second request.
@@ -107,6 +119,10 @@ _Avoid_: Order, transaction
 **Reservation**:
 The amount a purchase holds against an agent's limits while it is in flight. It is committed when the purchase is approved and released when it is declined, expires or is refunded.
 _Avoid_: Hold (a card hold is the issuer's, not the gateway's)
+
+**Confirmation**:
+The owner's yes or no to one purchase that a rule sent to them. The purchase waits, keeping its reservation, until the owner confirms it, rejects it or the wait runs out.
+_Avoid_: Approval (approved is how a purchase ends), human in the loop, hold
 
 **Payment provider**:
 The party that turns a card into a one-time token for a checkout session, named in the operator's configuration. A card goes only to a provider on that list.

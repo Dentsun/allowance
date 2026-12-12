@@ -20,6 +20,7 @@ import (
 	"github.com/Dentsun/allowance/internal/clock"
 	"github.com/Dentsun/allowance/internal/dbtest"
 	"github.com/Dentsun/allowance/internal/issuer"
+	"github.com/Dentsun/allowance/internal/issuer/drizzle"
 	"github.com/Dentsun/allowance/internal/issuer/fake"
 	"github.com/Dentsun/allowance/internal/links"
 	"github.com/Dentsun/allowance/internal/owners"
@@ -83,12 +84,12 @@ func newRig(t *testing.T, maxConns int) *rig {
 		t.Fatal(err)
 	}
 	t.Cleanup(intents.Close)
-	l := links.New(pool, intents, clock.System{}, map[string]issuer.Issuer{issuer.Drizzle: f}, issuerSecrets, cardKeys)
+	l := links.New(pool, intents, clock.System{}, map[string]issuer.Issuer{drizzle.Name: f}, issuerSecrets, cardKeys)
 	balances := budget.NewReader(pool, fixedBalance(12_500_000), l)
 	taskSvc := tasks.New(clock.System{}, tasks.Limits{Steps: 30, Duration: 300 * time.Second, CostMicro: 500_000})
 	router := api.NewRouter(api.Deps{
 		Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: api.DeriveFingerprintKey(testKey), Replies: replies, Wallets: wallets, Tasks: taskSvc, Balances: balances,
-		Issuers: map[string]api.IssuerTarget{issuer.Drizzle: {Verifier: f, BaseURL: "http://drizzle.test"}}, IssuerSecrets: issuerSecrets, Links: l, Clock: clock.System{},
+		Issuers: map[string]api.IssuerTarget{drizzle.Name: {Verifier: f, BaseURL: "http://drizzle.test"}}, KnownIssuers: map[string]bool{drizzle.Name: true}, IssuerSecrets: issuerSecrets, Links: l, Clock: clock.System{},
 	})
 	count := func(table string) int {
 		var n int
@@ -97,7 +98,7 @@ func newRig(t *testing.T, maxConns int) *rig {
 		}
 		return n
 	}
-	return &rig{site: web.New(web.Deps{API: router, Tokens: tokens}), api: router, count: count, pool: pool, issuer: f, links: l}
+	return &rig{site: web.New(web.Deps{API: router, Tokens: tokens, Issuer: "drizzle", IssuerLabel: "Drizzle"}), api: router, count: count, pool: pool, issuer: f, links: l}
 }
 
 func post(h http.Handler, path string, form url.Values, cookie *http.Cookie) *httptest.ResponseRecorder {

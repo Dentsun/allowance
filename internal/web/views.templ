@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"strconv"
 	"strings"
 	"time"
@@ -45,7 +46,7 @@ type connectionsPage struct {
 	ClientID    string
 	Error       string
 	Notice      string
-	Hosted      bool // shows the Drizzle demo note
+	Hosted      bool // shows the issuer's demo note
 	// Agents are the owner's agents with their balances, which say who uses the link and what the wallets hold.
 	Agents       []api.Agent
 	AgentsUnread bool // the agent list could not be read, so nothing is said about either
@@ -92,14 +93,16 @@ templ layout(title string, signedIn bool, active string) {
 								@iconWallet()
 								Wallets
 							</a>
-							<a href="/connections" if active == "connections" { aria-current="page" }>
-								@iconLink()
-								Connections
-							</a>
-							<a href="/profile" if active == "profile" { aria-current="page" }>
-								@iconProfile()
-								Profile
-							</a>
+							if cardsOn(ctx) {
+								<a href="/connections" if active == "connections" { aria-current="page" }>
+									@iconLink()
+									Connections
+								</a>
+								<a href="/profile" if active == "profile" { aria-current="page" }>
+									@iconProfile()
+									Profile
+								</a>
+							}
 						} else {
 							<a href="/login" if active == "login" { aria-current="page" }>Log in</a>
 							<a href="/signup" if active == "signup" { aria-current="page" }>Sign up</a>
@@ -115,6 +118,9 @@ templ layout(title string, signedIn bool, active string) {
 					}
 				</aside>
 				<main class="main">
+					if banner := realMoneyBanner(ctx); banner != "" {
+						<p class="status-warning">{ banner }</p>
+					}
 					{ children... }
 				</main>
 			</div>
@@ -153,7 +159,7 @@ templ signupPage(p formPage) {
 	@layout("Sign up", false, "signup") {
 		@pageHead("Sign up", "One account holds your agents, their wallets and their rules.")
 		if p.Hosted {
-			<p class="hint">This is a demo: wallets hold testnet USDC and card money is simulated.</p>
+			<p class="hint">This is a demo: wallets hold testnet USDC{ whenCards(ctx, " and card money is simulated") }.</p>
 		}
 		<section class="panel narrow">
 			<form class="panel-body" method="post" action="/signup">
@@ -211,7 +217,16 @@ templ agentsView(p agentsPage) {
 				<div class="table-wrap">
 					<table class="list">
 						<thead>
-							<tr><th>Agent</th><th>USDC wallet</th><th>Card</th><th>Per purchase</th><th>Daily limit</th><th>Sellers</th></tr>
+							<tr>
+								<th>Agent</th>
+								<th>USDC wallet</th>
+								if cardsOn(ctx) {
+									<th>Card</th>
+								}
+								<th>Per purchase</th>
+								<th>Daily limit</th>
+								<th>Sellers</th>
+							</tr>
 						</thead>
 						<tbody>
 							for _, a := range p.Agents {
@@ -237,7 +252,8 @@ templ agentsView(p agentsPage) {
 											<span class="code" title={ a.WalletAddress }>{ shortAddress(a.WalletAddress) }</span>
 										</div>
 									</td>
-									<td>
+									if cardsOn(ctx) {
+										<td>
 											<div class="cell">
 												<span class="tabular">{ cardCell(a.Balances) }</span>
 												if a.Balances != nil {
@@ -245,6 +261,7 @@ templ agentsView(p agentsPage) {
 												}
 											</div>
 										</td>
+									}
 									<td class="tabular">{ usd(a.Rules.PerPurchase) }</td>
 									<td>
 										<div class="cell">
@@ -285,12 +302,14 @@ templ agentsView(p agentsPage) {
 					Allowed sellers
 					<input type="text" name="sellers" value={ p.Form.Sellers } placeholder="seller.example, other.example"/>
 				</label>
-				<p class="hint">Host names, separated by commas, without a port. Limits count the card and the USDC wallet together.</p>
+				<p class="hint">{ sellersHint(ctx) }</p>
 				<label class="check"><input type="checkbox" name="any_seller" checked?={ p.Form.AnySeller }/> Allow any seller</label>
 				<div><button class="btn" type="submit">Create agent</button></div>
 			</form>
 		</section>
-		<p class="hint">Testnet only. No real cards or money.</p>
+		if hint := moneyHint(ctx); hint != "" {
+			<p class="hint">{ hint }</p>
+		}
 	}
 }
 
@@ -302,25 +321,35 @@ templ overviewBand(o overview) {
 			<div class="kpi">
 				<span class="label">Spent today</span>
 				<span class="t-figure-lg">{ usd(o.TodaySpent) }</span>
-				<svg class="bar" viewBox="0 0 100 6" preserveAspectRatio="none" role="img" aria-label={ "Card " + o.TodayCardPct + " percent, USDC " + o.TodayWalletPct + " percent of today's spend" }>
+				<svg class="bar" viewBox="0 0 100 6" preserveAspectRatio="none" role="img" aria-label={ whenCards(ctx, "Card "+o.TodayCardPct+" percent, ") + "USDC " + o.TodayWalletPct + " percent of today's spend" }>
 					<rect class="bar-track" width="100" height="6" rx="3"></rect>
-					<rect class="bar-card" width={ o.TodayCardPct } height="6"></rect>
-					<rect class="bar-wallet" x={ o.TodayCardPct } width={ o.TodayWalletPct } height="6"></rect>
+					if cardsOn(ctx) {
+						<rect class="bar-card" width={ o.TodayCardPct } height="6"></rect>
+					}
+					<rect class="bar-wallet" x={ barStart(ctx, o.TodayCardPct) } width={ o.TodayWalletPct } height="6"></rect>
 				</svg>
 				<ul class="legend tabular">
-					<li><span class="swatch swatch-card"></span>Card { usd(o.TodayCard) }</li>
+					if cardsOn(ctx) {
+						<li><span class="swatch swatch-card"></span>Card { usd(o.TodayCard) }</li>
+					}
 					<li><span class="swatch swatch-wallet"></span>USDC { usd(o.TodayUSDC) }</li>
 				</ul>
-				<span class="hint">Card and USDC together, as daily limits count them</span>
+				if cardsOn(ctx) {
+					<span class="hint">Card and USDC together, as daily limits count them</span>
+				}
 			</div>
-			<div class="kpi">
-				<span class="label">Card balance</span>
-				<span class="t-figure-lg">{ usd(o.Card) }</span>
-			</div>
+			if cardsOn(ctx) {
+				<div class="kpi">
+					<span class="label">Card balance</span>
+					<span class="t-figure-lg">{ usd(o.Card) }</span>
+				</div>
+			}
 			<div class="kpi">
 				<span class="label">USDC balance</span>
 				<span class="t-figure-lg">{ o.USDC } USDC</span>
-				<span class="hint">Testnet</span>
+				if !realMoneyOn(ctx, "wallet") {
+					<span class="hint">Testnet</span>
+				}
 			</div>
 			<div class="kpi">
 				<span class="label">Declined</span>
@@ -368,6 +397,7 @@ templ keyView(p keyPage) {
 templ connectionsView(p connectionsPage) {
 	{{ users, unread := cardUsers(p.Agents) }}
 	{{ o := overviewOf(p.Agents) }}
+	{{ label := issuerLabel(ctx) }}
 	@layout("Connections", true, "connections") {
 		@pageHead("Connections", "Link a card issuer to give agents cards. USDC wallets work without one.")
 		@message(p.Error, p.Notice)
@@ -435,9 +465,9 @@ templ connectionsView(p connectionsPage) {
 			@panelHead("Replace or link a key pair", "")
 			<div class="panel-body">
 				if p.Hosted {
-					<p class="hint">Connect your own account on the Drizzle demo; its card money is simulated.</p>
+					<p class="hint">Connect your own account on the { label } demo; its card money is simulated.</p>
 				}
-				<p class="sub">Create an API client with the sub-accounts scope in Drizzle and paste its ID and secret here. Linking again replaces the pair and restores a broken connection. The secret is never shown again.</p>
+				<p class="sub">Create an API client with the sub-accounts scope in { label } and paste its ID and secret here. Linking again replaces the pair and restores a broken connection. The secret is never shown again.</p>
 				<form class="form-row" method="post" action="/connections">
 					<input type="hidden" name="idem" value={ p.Idem }/>
 					<label class="input">
@@ -448,7 +478,7 @@ templ connectionsView(p connectionsPage) {
 						Client secret
 						<input type="password" name="client_secret" maxlength="512" autocomplete="off" placeholder="Paste the secret" required/>
 					</label>
-					<button class="btn primary" type="submit">Link Drizzle</button>
+					<button class="btn primary" type="submit">Link { label }</button>
 				</form>
 			</div>
 		</section>
@@ -460,7 +490,7 @@ templ connectionsView(p connectionsPage) {
 templ walletsView(p walletsPage) {
 	{{ o := overviewOf(p.Agents) }}
 	@layout("Wallets", true, "wallets") {
-		@pageHead("Wallets", "Each agent pays from its own USDC wallet and, once it has one, its Drizzle card. Send USDC to a wallet's address to fund it.")
+		@pageHead("Wallets", "Each agent pays from its own USDC wallet"+whenCards(ctx, " and, once it has one, its "+issuerLabel(ctx)+" card")+". Send USDC to a wallet's address to fund it.")
 		@message(p.Error, "")
 		if p.Error == "" {
 			<section class="panel">
@@ -471,7 +501,14 @@ templ walletsView(p walletsPage) {
 					<div class="table-wrap">
 						<table class="list">
 							<thead>
-								<tr><th>Agent</th><th>Card</th><th class="num">USDC wallet</th><th>Wallet address</th></tr>
+								<tr>
+									<th>Agent</th>
+									if cardsOn(ctx) {
+										<th>Card</th>
+									}
+									<th class="num">USDC wallet</th>
+									<th>Wallet address</th>
+								</tr>
 							</thead>
 							<tbody>
 								for _, a := range p.Agents {
@@ -484,14 +521,16 @@ templ walletsView(p walletsPage) {
 												}
 											</span>
 										</td>
-										<td>
-											<div class="cell">
-												<span class="tabular">{ cardCell(a.Balances) }</span>
-												if a.Balances != nil {
-													@digits(masked(a.Balances.Card.Last4))
-												}
-											</div>
-										</td>
+										if cardsOn(ctx) {
+											<td>
+												<div class="cell">
+													<span class="tabular">{ cardCell(a.Balances) }</span>
+													if a.Balances != nil {
+														@digits(masked(a.Balances.Card.Last4))
+													}
+												</div>
+											</td>
+										}
 										<td class="num">
 											if a.Balances != nil {
 												<span class="tabular">{ a.Balances.Wallet.Available } { a.Balances.Wallet.Currency }</span>
@@ -512,6 +551,11 @@ templ walletsView(p walletsPage) {
 			</section>
 		}
 	}
+}
+
+// sellersHint is the sentence under the allowed sellers field: the host format and, with cards shown, what the limits count.
+func sellersHint(ctx context.Context) string {
+	return "Host names, separated by commas, without a port." + whenCards(ctx, " Limits count the card and the USDC wallet together.")
 }
 
 // heldMeta is the USDC the read wallets hold, or nothing when no wallet was read, so no total is ever a guessed zero.

@@ -11,9 +11,6 @@ import (
 	"time"
 )
 
-// Drizzle is the name of the Drizzle and Pour issuer in a route and in issuer_connections.issuer.
-const Drizzle = "drizzle"
-
 // Verifier is the part of Issuer that linking an owner needs: a connection check with a fresh token.
 type Verifier interface {
 	Verify(ctx context.Context, c Connection) (IssuerAccount, error)

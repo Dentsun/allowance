@@ -103,7 +103,7 @@ func structured(t *testing.T, raw any) map[string]any {
 
 func TestPayX402_TakesNoAmountPayeeCardOrAddress(t *testing.T) {
 	pay := &fakePayer{}
-	s := connect(t, serve(t, Deps{Pay: pay}).URL, "k")
+	s := connect(t, serve(t, Deps{Pay: pay, Cards: true}).URL, "k")
 	tools, err := s.ListTools(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -155,7 +155,7 @@ func TestPayX402_TakesNoAmountPayeeCardOrAddress(t *testing.T) {
 }
 
 func TestTools_DescribeSellerTextAsData(t *testing.T) {
-	s := connect(t, serve(t, Deps{Pay: &fakePayer{}}).URL, "k")
+	s := connect(t, serve(t, Deps{Pay: &fakePayer{}, Cards: true}).URL, "k")
 	tools, err := s.ListTools(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -368,7 +368,7 @@ func TestHandler_OnlyPostIsServed(t *testing.T) {
 // concurrent tests.
 func TestPayCheckout_PassesOnlyTheTwoInputs(t *testing.T) {
 	pay := &fakePayer{result: purchases.Result{Status: "approved"}}
-	s := connect(t, serve(t, Deps{Pay: pay}).URL, "k")
+	s := connect(t, serve(t, Deps{Pay: pay, Cards: true}).URL, "k")
 	call(t, s, "pay_checkout", checkoutArgs())
 	want := purchases.CheckoutInput{ShopURL: "https://shop.example", SessionID: "cs_1"}
 	if len(pay.checkouts) != 1 || pay.checkouts[0] != want || len(pay.inputs) != 0 {
@@ -380,7 +380,7 @@ func TestPayCheckout_PassesOnlyTheTwoInputs(t *testing.T) {
 func TestPayCheckout_ResultShowsOrderID(t *testing.T) {
 	id := uuid.New()
 	pay := &fakePayer{result: purchases.Result{Status: "approved", PurchaseID: id, Amount: "2.50", Currency: "USD", Source: "card", PaymentRef: "202612050000042", OrderID: "ord_1"}}
-	s := connect(t, serve(t, Deps{Pay: pay}).URL, "k")
+	s := connect(t, serve(t, Deps{Pay: pay, Cards: true}).URL, "k")
 	res := call(t, s, "pay_checkout", checkoutArgs())
 	if res.IsError {
 		t.Fatalf("tool error: %s", text(res))
@@ -392,7 +392,7 @@ func TestPayCheckout_ResultShowsOrderID(t *testing.T) {
 }
 
 func TestPayCheckout_InvalidInputIsAFixedSentence(t *testing.T) {
-	s := connect(t, serve(t, Deps{Pay: &fakePayer{err: purchases.ErrInvalidInput}}).URL, "k")
+	s := connect(t, serve(t, Deps{Pay: &fakePayer{err: purchases.ErrInvalidInput}, Cards: true}).URL, "k")
 	if res := call(t, s, "pay_checkout", checkoutArgs()); !res.IsError || text(res) != msgBadCheckout {
 		t.Fatalf("result = %v %q", res.IsError, text(res))
 	}
@@ -400,7 +400,7 @@ func TestPayCheckout_InvalidInputIsAFixedSentence(t *testing.T) {
 
 func TestPayX402_ExtraArgsRefused(t *testing.T) {
 	pay := &fakePayer{}
-	s := connect(t, serve(t, Deps{Pay: pay}).URL, "k")
+	s := connect(t, serve(t, Deps{Pay: pay, Cards: true}).URL, "k")
 	const planted = "0x000000000000000000000000000000000000dEaD"
 	for _, extra := range []string{"amount", "pay_to", "to"} {
 		args := payArgs()
@@ -415,5 +415,35 @@ func TestPayX402_ExtraArgsRefused(t *testing.T) {
 	}
 	if pay.calls() != 0 {
 		t.Fatalf("the pay flow ran %d times for refused inputs", pay.calls())
+	}
+}
+
+// B22: with no card issuer offered there is no pay_checkout tool, and the budget text does not promise a card.
+func TestTools_B22_NoCheckoutWithoutIssuer(t *testing.T) {
+	for _, cards := range []bool{false, true} {
+		s := connect(t, serve(t, Deps{Pay: &fakePayer{}, Cards: cards}).URL, "k")
+		tools, err := s.ListTools(context.Background(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		budget := ""
+		for _, tool := range tools.Tools {
+			names = append(names, tool.Name)
+			if tool.Name == "get_budget" {
+				budget = tool.Description
+			}
+		}
+		slices.Sort(names)
+		want := []string{"finish_task", "get_budget", "list_purchases", "pay_x402", "start_task"}
+		if cards {
+			want = []string{"finish_task", "get_budget", "list_purchases", "pay_checkout", "pay_x402", "start_task"}
+		}
+		if !slices.Equal(names, want) {
+			t.Errorf("Cards=%v: tools = %v, want %v", cards, names, want)
+		}
+		if got := strings.Contains(budget, "card"); got != cards {
+			t.Errorf("Cards=%v: get_budget mentions a card = %v: %q", cards, got, budget)
+		}
 	}
 }

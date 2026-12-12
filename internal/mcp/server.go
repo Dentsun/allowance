@@ -48,6 +48,9 @@ type Deps struct {
 	Clock  clock.Clock
 	Tasks  Tasks
 	Limit  *ratelimit.Limiter
+	// Cards is whether the gateway offers a card issuer. Off, there is no pay_checkout tool and the get_budget description
+	// does not mention a card (its output still has the card and profile fields).
+	Cards bool
 }
 
 // NewHandler returns the /mcp handler. Every request must carry a valid agent key, and no session is kept, so a

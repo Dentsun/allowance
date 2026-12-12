@@ -24,6 +24,7 @@ import (
 	"github.com/Dentsun/allowance/internal/db"
 	"github.com/Dentsun/allowance/internal/dbtest"
 	"github.com/Dentsun/allowance/internal/issuer"
+	"github.com/Dentsun/allowance/internal/issuer/drizzle"
 	"github.com/Dentsun/allowance/internal/issuer/fake"
 	"github.com/Dentsun/allowance/internal/links"
 	"github.com/Dentsun/allowance/internal/owners"
@@ -218,7 +219,7 @@ func newLimitedEnv(t *testing.T) *env { return newEnvOn(t, dbtest.NewLimited(t, 
 
 func newEnvOn(t *testing.T, pool *pgxpool.Pool) *env { return newEnvWith(t, pool, true, nil, nil) }
 
-// newEnvWithoutAgentIssuer is an env whose gateway offers no issuer for connecting agents.
+// newEnvWithoutAgentIssuer is an env whose gateway offers no issuer: its adapters are known, none is on offer.
 func newEnvWithoutAgentIssuer(t *testing.T) *env {
 	return newEnvWith(t, dbtest.New(t), false, nil, nil)
 }
@@ -248,8 +249,10 @@ func newEnvWith(t *testing.T, pool *pgxpool.Pool, agentIssuer bool, clk *clock.F
 	}
 	issuerSecrets := newIssuerKeystore(t)
 	offered := map[string]issuer.Issuer{}
+	targets := map[string]api.IssuerTarget{}
 	if agentIssuer {
-		offered[issuer.Drizzle] = spy
+		offered[drizzle.Name] = spy
+		targets[drizzle.Name] = api.IssuerTarget{Verifier: v, BaseURL: "http://drizzle.test"}
 	}
 	// The intents pool copies the request pool's settings, so a limited env stays limited on both.
 	intents, err := pgxpool.New(context.Background(), pool.Config().ConnString())
@@ -264,7 +267,7 @@ func newEnvWith(t *testing.T, pool *pgxpool.Pool, agentIssuer bool, clk *clock.F
 	deps := api.Deps{
 		Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: api.DeriveFingerprintKey(testKey),
 		Replies: replies, Wallets: wallets, Clock: clk,
-		Issuers:       map[string]api.IssuerTarget{issuer.Drizzle: {Verifier: v, BaseURL: "http://drizzle.test"}},
+		Issuers: targets, KnownIssuers: map[string]bool{drizzle.Name: true},
 		IssuerSecrets: issuerSecrets, Links: l, Tasks: ts, Balances: reader, ActivityPoll: 20 * time.Millisecond, Withdrawals: withdrawals,
 	}
 	for _, opt := range opts {
