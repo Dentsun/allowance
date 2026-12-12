@@ -36,10 +36,10 @@ Some ADRs name working files that are not in this repository: the design spec, `
 - 0011 A by-hand Base Sepolia smoke test
 - 0012 Go libraries and tools, pinned
 - 0013 MockUSDC, forge-std and the deploy step
-- 0014 Wallet keys, agent keys and sealed replies
+- 0014 Wallet keys, agent keys and sealed replies (amended by 0084: three custody kinds)
 - 0015 Rules live in the gateway; an issuer's limits are a second layer
 - 0016 The x402 v2 exact-scheme client is written here
-- 0017 One small set of decline reasons, and what each result tells the agent to do (amended by 0074: a twelfth reason)
+- 0017 One small set of decline reasons, and what each result tells the agent to do (amended by 0074: a twelfth reason; by 0082: three confirmation reasons)
 - 0018 Amounts, payees and the token come from the seller's offer and the owner's record, never the tool input (amended by 0067 and 0068)
 - 0019 The agent tools are served by the official MCP Go SDK over stateless Streamable HTTP, one agent key per request
 - 0020 Allowance ships an API, a CLI and plain pages (templ, htmx); the combined dashboard lives in Drizzle and Pour
@@ -69,7 +69,7 @@ Some ADRs name working files that are not in this repository: the design spec, `
 
 - 0040 Tasks without MCP sessions: one open task per agent, opened by the owner or by `start_task`
 - 0041 The activity log: insert-only by a trigger, redacted before insert, live by a polled event stream (live stream amended by 0069)
-- 0042 The LLM runner: a `Model` interface, Anthropic as the first provider, a fake for tests, a $0.50 cap per task
+- 0042 The LLM runner: a `Model` interface, Anthropic as the first provider, a fake for tests, a $0.50 cap per task (amended by 0089: any model)
 - 0043 Trace context on every outbound client, export off by default, and B14 built before Drizzle's settlement
 - 0044 The combined smoke runs two local chains (amends 0031 and 0038)
 - 0045 Withdrawals: owner-only, under the wallet lock, signed by the agent wallet and sent by a relayer
@@ -103,6 +103,21 @@ Some ADRs name working files that are not in this repository: the design spec, `
 - 0062 Public testnet RPC: Base Sepolia's keyless endpoint in the ConfigMap
 - 0063 Log-in limits: per client address and per email, the same refusal for known and unknown emails (supersedes 0056 in part)
 - 0064 Hosted demo script: the nightly run shows the faucet grant and pays no seller, since the cluster has no https seller
+
+## The open tool
+
+- 0078 Allowance is a tool people run themselves; anything hosted is a testnet demo
+- 0079 x402 is the headline flow, card checkout is the second, and no browser flow is built yet
+- 0080 An agent connects in two ways, and the gateway never handles a subscription login
+- 0081 One service with three surfaces: MCP, a REST API and events out
+- 0082 Confirmation: a rule can ask the owner, and the purchase waits for the answer (amends 0017)
+- 0083 Events go out as signed webhooks, written in the same transaction as the change (adds to 0041)
+- 0084 A wallet's key is held by the gateway, the owner or a provider (amends 0014)
+- 0085 Coinbase CDP is the first custody provider
+- 0086 Drizzle is one optional card source in the main codebase, not a branch (adds to 0034 and 0037)
+- 0087 Real money needs an explicit switch
+- 0088 A first run needs only Docker, and PostgreSQL stays
+- 0089 The built-in runner works with any model (amends 0042)
 
 ## Adding one
 
