@@ -118,6 +118,8 @@ Some ADRs name working files that are not in this repository: the design spec, `
 - 0087 Real money needs an explicit switch
 - 0088 A first run needs only Docker, and PostgreSQL stays
 - 0089 The built-in runner works with any model (amends 0042)
+- 0090 How a confirmation works: the owner's confirm pays in the background, and the database refuses an unconfirmed payment (adds to 0082)
+- 0091 How webhooks are delivered: a leased outbox, a guarded client and a signed body (amends 0083 and, for the webhook client, 0043)
 
 ## Adding one
 
