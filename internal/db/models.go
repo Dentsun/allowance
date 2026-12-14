@@ -57,6 +57,20 @@ type AllowedSeller struct {
 	PayeeAddress string
 }
 
+type Event struct {
+	ID            uuid.UUID
+	OwnerID       uuid.UUID
+	AgentID       uuid.UUID
+	PurchaseID    uuid.UUID
+	Type          string
+	Payload       []byte
+	CreatedAt     time.Time
+	Attempts      int32
+	NextAttemptAt *time.Time
+	DeliveredAt   *time.Time
+	GaveUpAt      *time.Time
+}
+
 type FaucetDay struct {
 	UsageDate time.Time
 	Granted   int32
@@ -127,26 +141,37 @@ type OwnerProfile struct {
 	UpdatedAt  time.Time
 }
 
+type OwnerWebhook struct {
+	OwnerID   uuid.UUID
+	Url       string
+	Secret    []byte
+	CreatedAt time.Time
+}
+
 type Purchase struct {
-	ID            uuid.UUID
-	AgentID       uuid.UUID
-	TaskID        *uuid.UUID
-	SellerHost    string
-	Rail          string
-	Source        string
-	DedupeKey     string
-	AmountMicro   int64
-	Currency      string
-	Items         []byte
-	Status        string
-	Reason        string
-	PaymentRef    string
-	OrderID       string
-	SignedPayment []byte
-	Raw           []byte
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
-	RequestHash   []byte
+	ID                uuid.UUID
+	AgentID           uuid.UUID
+	TaskID            *uuid.UUID
+	SellerHost        string
+	Rail              string
+	Source            string
+	DedupeKey         string
+	AmountMicro       int64
+	Currency          string
+	Items             []byte
+	Status            string
+	Reason            string
+	PaymentRef        string
+	OrderID           string
+	SignedPayment     []byte
+	Raw               []byte
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+	RequestHash       []byte
+	NeedsConfirmation bool
+	ConfirmedAt       *time.Time
+	ConfirmBy         *time.Time
+	ConfirmState      []byte
 }
 
 type Reservation struct {
@@ -167,6 +192,7 @@ type Rule struct {
 	AnySeller         bool
 	BlockedCategories []string
 	Version           int64
+	ConfirmAboveMicro *int64
 }
 
 type SellerDescriptor struct {

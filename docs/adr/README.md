@@ -62,7 +62,7 @@ Some ADRs name working files that are not in this repository: the design spec, `
 - 0036 Card checkout: one open purchase per session, tied to it by the purchase key (amends 0029 for an unclear complete)
 - 0037 The Drizzle adapter, a Drizzle-shaped fake server for the gateway check, and three issuer-suite adjustments
 - 0038 make smoke runs Drizzle and Pour as its own Compose project, joined by one network (amends 0031)
-- 0070 An issuer link is written as an intent first, and a recovery job finishes it (amends 0035)
+- 0070 An issuer link is written as an intent first, and a recovery job finishes it (amends 0035; amended by 0092)
 - 0074 The owner's checkout profile, sent to the shop by the gateway after the reservation (amends 0017)
 
 ## Tasks, the log, refunds and withdrawals
@@ -76,7 +76,7 @@ Some ADRs name working files that are not in this repository: the design spec, `
 - 0046 Refunds: the reconciler reads the shop's order hourly and releases the reservation once
 - 0047 The Drizzle adapter follows Drizzle's sub-account contract (drizzle ADR 0077)
 - 0048 Two balances: one shared read, and every chain or issuer read bounded at 5 seconds
-- 0049 The task gate is one SDK middleware with a conditional step; runners claim and report cost by agent key
+- 0049 The task gate is one SDK middleware with a conditional step; runners claim and report cost by agent key (amended by 0091: a `purchase` activity kind)
 - 0050 A hostile seller as paths on the sample seller, and a secret scan over tool results, activity rows and logs
 - 0051 The agent page: a balances route, a cookie-carried live stream and a form-size cap on its own routes
 - 0052 The design system: shared tokens and bundled fonts, a new stylesheet, server-rendered fragments for the interactions (amends 0020 and 0051; amended by 0076: flat panels without header bands or icon chips, the Allowance tokens edited by hand)
@@ -118,6 +118,11 @@ Some ADRs name working files that are not in this repository: the design spec, `
 - 0087 Real money needs an explicit switch
 - 0088 A first run needs only Docker, and PostgreSQL stays
 - 0089 The built-in runner works with any model (amends 0042)
+- 0090 How a confirmation works: the owner's confirm pays in the background, and the database refuses an unconfirmed payment (adds to 0082; amended by 0094)
+- 0091 How webhooks are delivered: a leased outbox, a guarded client and a signed body (amends 0083, 0049 and, for the webhook client, 0043; amended by 0093)
+- 0092 Agent locks are `for no key update`, so writing a row that points at an agent never waits on them (amends 0070)
+- 0093 Webhook delivery: the next attempt time is the lease, and only scheduled events hold up later ones (amends 0091)
+- 0094 Confirmation details from the build: the reconciler rejects a closed agent's waits, and a resumed card purchase checks the session before the profile (amends 0090)
 
 ## Adding one
 

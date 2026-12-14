@@ -16,6 +16,7 @@ import (
 	"github.com/Dentsun/allowance/internal/agents"
 	"github.com/Dentsun/allowance/internal/db"
 	"github.com/Dentsun/allowance/internal/money"
+	"github.com/Dentsun/allowance/internal/purchases"
 	"github.com/Dentsun/allowance/internal/wallet"
 )
 
@@ -26,10 +27,13 @@ type ruleValues struct {
 	perPurchase, daily int64
 	anySeller          bool
 	blocked, sellers   []string
+	// confirmAbove is the confirm setting in micros: nil never asks, 0 always asks, N asks above N. equal leaves it out:
+	// the issuer never sees it, so changing it does not raise the rules version.
+	confirmAbove *int64
 }
 
 func ruleValuesOf(r db.Rule, sellers []string) ruleValues {
-	return ruleValues{r.PerPurchaseMicro, r.DailyMicro, r.AnySeller, r.BlockedCategories, sellers}
+	return ruleValues{r.PerPurchaseMicro, r.DailyMicro, r.AnySeller, r.BlockedCategories, sellers, r.ConfirmAboveMicro}
 }
 
 // normalizeAll normalizes every item, drops duplicates and sorts, so equal sets compare equal.
@@ -55,12 +59,13 @@ func agentBody(a db.Agent, r ruleValues, version int64) Agent {
 		utc := a.ExpiresAt.UTC()
 		expires = &utc
 	}
+	confirm, confirmAbove := confirmOf(r.confirmAbove)
 	return Agent{
 		Id: a.ID, Name: a.Name, Status: AgentStatus(a.Status), WalletAddress: a.WalletAddress, KeyPrefix: a.KeyPrefix,
 		ExpiresAt: expires, CreatedAt: a.CreatedAt.UTC(),
 		Rules: Rules{
 			PerPurchase: money.Format(r.perPurchase), Daily: money.Format(r.daily), AnySeller: r.anySeller,
-			BlockedCategories: orEmpty(r.blocked), AllowedSellers: orEmpty(r.sellers), Version: version,
+			BlockedCategories: orEmpty(r.blocked), AllowedSellers: orEmpty(r.sellers), Confirm: confirm, ConfirmAbove: confirmAbove, Version: version,
 		},
 	}
 }
@@ -96,11 +101,15 @@ func (s *server) CreateAgent(w http.ResponseWriter, r *http.Request, _ CreateAge
 	sellers, sellersOK := normalizeAll(deref(in.Rules.AllowedSellers), agents.NormalizeHost)
 	blocked, blockedOK := normalizeAll(deref(in.Rules.BlockedCategories), agents.NormalizeCategory)
 	pastExpiry := in.ExpiresAt != nil && !in.ExpiresAt.After(s.clock.Now())
-	if nameErr != nil || ppErr != nil || dailyErr != nil || !sellersOK || !blockedOK || pastExpiry {
+	confirm, confirmGiven, confirmOK := parseConfirm(in.Rules.Confirm, in.Rules.ConfirmAbove)
+	if nameErr != nil || ppErr != nil || dailyErr != nil || !sellersOK || !blockedOK || pastExpiry || !confirmOK {
 		writeError(w, http.StatusBadRequest, reasonInvalidRequest)
 		return
 	}
-	rules := ruleValues{perPurchase, daily, in.Rules.AnySeller != nil && *in.Rules.AnySeller, blocked, sellers}
+	if !confirmGiven && s.realMoney {
+		confirm = new(int64) // with real money on, a new agent asks its owner about every purchase
+	}
+	rules := ruleValues{perPurchase, daily, in.Rules.AnySeller != nil && *in.Rules.AnySeller, blocked, sellers, confirm}
 
 	key, err := agents.NewKey()
 	if err != nil {
@@ -139,6 +148,9 @@ func (s *server) CreateAgent(w http.ResponseWriter, r *http.Request, _ CreateAge
 		row, err = q.CreateRules(r.Context(), db.CreateRulesParams{
 			AgentID: agent.ID, PerPurchaseMicro: perPurchase, DailyMicro: daily, AnySeller: rules.anySeller, BlockedCategories: blocked,
 		})
+	}
+	if err == nil && confirm != nil {
+		row, err = q.SetRulesConfirm(r.Context(), db.SetRulesConfirmParams{AgentID: agent.ID, ConfirmAboveMicro: confirm})
 	}
 	for _, host := range sellers {
 		if err != nil {
@@ -311,6 +323,10 @@ func (s *server) UpdateAgent(w http.ResponseWriter, r *http.Request, id Id, para
 			}
 		}
 	}
+	// Its own statement: the issuer never sees the confirm setting, so changing it leaves the rules version alone.
+	if err == nil && !equalConfirm(next.confirmAbove, current.confirmAbove) {
+		row, err = q.SetRulesConfirm(r.Context(), db.SetRulesConfirmParams{AgentID: agent.ID, ConfirmAboveMicro: next.confirmAbove})
+	}
 	if err == nil && in.Frozen != nil {
 		status := agents.StatusActive
 		if *in.Frozen {
@@ -337,6 +353,9 @@ func (s *server) CloseAgent(w http.ResponseWriter, r *http.Request, id Id, _ Clo
 	}
 	if agent.Status != agents.StatusClosed {
 		agent, err = q.SetAgentStatus(r.Context(), db.SetAgentStatusParams{ID: agent.ID, Status: agents.StatusClosed})
+		if err == nil {
+			err = purchases.RejectWaitingIn(r.Context(), q, s.clock.Now(), agent.ID)
+		}
 		if err == nil {
 			if _, err = q.StartOffboarding(r.Context(), agent.ID); errors.Is(err, pgx.ErrNoRows) {
 				err = nil // no link, or it is closing already
@@ -421,6 +440,13 @@ func mergeRules(cur ruleValues, p *RulesPatch) (ruleValues, bool) {
 	}
 	if ok && p.AllowedSellers != nil {
 		cur.sellers, ok = normalizeAll(*p.AllowedSellers, agents.NormalizeHost)
+	}
+	if ok {
+		if confirm, given, valid := parseConfirm(p.Confirm, p.ConfirmAbove); !valid {
+			ok = false
+		} else if given {
+			cur.confirmAbove = confirm
+		}
 	}
 	return cur, ok
 }

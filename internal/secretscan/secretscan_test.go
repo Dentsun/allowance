@@ -27,6 +27,15 @@ func jwt() string {
 	return enc([]byte(`{"alg":"none"}`)) + "." + enc([]byte(`{"sub":"owner"}`)) + "." + enc([]byte("sig"))
 }
 
+func webhookSecret(t *testing.T) string {
+	t.Helper()
+	s, err := agents.NewToken("whsec_")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
 func newKeys(t *testing.T) (agentKey, walletKey string) {
 	t.Helper()
 	k, err := agents.NewKey()
@@ -55,6 +64,7 @@ func TestSecretScan_PlantedSecret_Fails(t *testing.T) {
 		{"known issuer secret", "auth " + issuerSecret, "issuer secret"},
 		{"known card number", "card " + card, "fake card"},
 		{"agent key by shape", "Bearer " + agentKey, secretscan.KindAgentKey},
+		{"webhook secret by shape", "secret " + webhookSecret(t), secretscan.KindWebhookSecret},
 		{"jwt by shape", "session " + jwt(), secretscan.KindJWT},
 		{"card number by shape", "pan " + luhnCard("555555555555444"), secretscan.KindCardNumber},
 		{"card number with spaces", "pan 4242 4242 4242 4242", secretscan.KindCardNumber},
@@ -80,7 +90,7 @@ func TestSecretScan_CleanCorpus_FindsNothing(t *testing.T) {
 	text := strings.Join([]string{
 		`{"payment_ref":"0x` + strings.Repeat("4242", 16) + `","address":"0x4242424242424242424242424242424242424242"}`,
 		`{"purchase_id":"42424242-4242-4242-4242-424242424242","amount_micro":4242424242}`,
-		`{"key_prefix":"` + agentKey[:8] + `","note":"alw_ alone, or alw_short, is not a key"}`,
+		`{"key_prefix":"` + agentKey[:8] + `","note":"alw_ alone, or alw_short, or whsec_short, is not a key"}`,
 		`{"card":"4242424242424241","order":"1234567890123"}`, // fail the Luhn check
 		`eyJ is not a token, nor is a.b.c`,
 		`Tx hash 12345678901234567890abcdef is a hex run, not a card`,

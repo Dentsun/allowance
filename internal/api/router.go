@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Dentsun/allowance/internal/budget"
@@ -60,8 +61,17 @@ type Deps struct {
 	LoginAddressLimit *ratelimit.Limiter
 	LoginEmailLimit   *ratelimit.Limiter
 	TrustedProxies    []netip.Prefix
+	// Webhooks seals webhook secrets (ADR 0091). Nil turns webhooks off: the webhook routes answer 503 webhooks_off. WebhooksHTTP
+	// allows an http webhook URL, for a local environment.
+	Webhooks     wallet.Keystore
+	WebhooksHTTP bool
 	// Faucet grants each new agent testnet USDC (ADR 0055). Nil means the faucet is off.
 	Faucet *Faucet
+	// ResumePayment starts the payment of a purchase its owner has just confirmed, in the background, and reports false when
+	// it started none because the gateway is shutting down (ADR 0090).
+	ResumePayment func(purchase uuid.UUID) bool
+	// RealMoney says the gateway moves real money: a new agent then asks its owner to confirm every purchase unless told otherwise (ADR 0087).
+	RealMoney bool
 }
 
 // NewRouter returns the gateway's routes: /healthz and /readyz, /mcp when given, and the /v1 API behind its middlewares.
@@ -85,7 +95,7 @@ func NewRouter(d Deps) http.Handler {
 	}
 	srv := &server{pool: d.Pool, tokens: d.Tokens, wallets: d.Wallets, clock: d.Clock, issuers: d.Issuers, issuerSecrets: d.IssuerSecrets, links: d.Links,
 		tasks: d.Tasks, balances: d.Balances, activityPoll: d.ActivityPoll, done: d.Done, withdrawals: d.Withdrawals, faucet: d.Faucet,
-		loginEmailLimit: d.LoginEmailLimit}
+		webhooks: d.Webhooks, webhooksHTTP: d.WebhooksHTTP, loginEmailLimit: d.LoginEmailLimit, resumePayment: d.ResumePayment, realMoney: d.RealMoney}
 	// The runner routes take an agent key, not an owner token, so they sit outside /v1 and its guard, as /mcp does.
 	if d.Tasks != nil {
 		r.Group(func(runner chi.Router) {

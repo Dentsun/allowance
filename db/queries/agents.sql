@@ -22,11 +22,11 @@ select * from agents where key_hash = $1;
 select * from agents where id = $1 and owner_id = $2;
 
 -- name: LockAgentForOwner :one
-select * from agents where id = $1 and owner_id = $2 for update;
+select * from agents where id = $1 and owner_id = $2 for no key update;
 
 -- name: LockAgentForRecovery :one
 -- No row means a request or another pass holds the agent: it is left to them.
-select * from agents where id = $1 for update skip locked;
+select * from agents where id = $1 for no key update skip locked;
 
 -- name: ListAgentsForOwner :many
 select * from agents where owner_id = $1 order by id;
@@ -47,6 +47,10 @@ where a.owner_id = $1 order by s.host collate "C";
 -- name: UpdateRules :one
 update rules set per_purchase_micro = $2, daily_micro = $3, any_seller = $4, blocked_categories = $5, version = version + 1
 where agent_id = $1 returning *;
+
+-- Not UpdateRules: the confirm setting is not sent to the issuer, so changing it must not raise the rules version.
+-- name: SetRulesConfirm :one
+update rules set confirm_above_micro = $2 where agent_id = $1 returning *;
 
 -- name: SetAgentStatus :one
 update agents set status = $2 where id = $1 returning *;

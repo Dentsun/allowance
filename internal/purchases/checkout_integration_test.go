@@ -5,6 +5,7 @@ package purchases_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"reflect"
 	"strconv"
@@ -18,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/Dentsun/allowance/internal/budget"
 	"github.com/Dentsun/allowance/internal/chaintest"
 	"github.com/Dentsun/allowance/internal/connections"
 	"github.com/Dentsun/allowance/internal/db"
@@ -583,6 +585,28 @@ func TestPayCheckout_BrokenConnection_NoFundingSource(t *testing.T) {
 	wantDeclined(t, res, reasons.NoFundingSource, false)
 	if res.PurchaseID != uuid.Nil || c.purchaseCount(a) != 0 {
 		t.Errorf("purchase %v, %d rows", res.PurchaseID, c.purchaseCount(a))
+	}
+	wantCounts(t, c.shop, 0, 0, 0)
+}
+
+// P7: an agent whose owner asks to confirm is not paid: the purchase waits with its reservation, and nothing goes to
+// the shop or the payment provider before a confirm: no profile, no token request, no payment.
+func TestPayCheckout_P7_AgentThatNeedsConfirmationIsNotPaid(t *testing.T) {
+	c := newCheckoutRig(t)
+	a := c.cardAgent(agentOpts{confirmAbove: always()})
+	session := c.shop.newSession(sessionCents)
+	res := c.checkout(a, session)
+	if res.Status != purchases.StatusAwaitingConfirmation || res.Reason != "" || res.Retryable {
+		t.Fatalf("result = %+v, want awaiting_confirmation", res)
+	}
+	if p := c.attempt(a, session, 1); p.ReservationStatus != "reserved" || p.Status != "awaiting_confirmation" || p.Signed != nil {
+		t.Errorf("purchase %+v", p)
+	}
+	if n := c.shop.updates(); n != 0 {
+		t.Errorf("the shop got %d profile updates", n)
+	}
+	if n := c.cards.n.Load(); n != 0 {
+		t.Errorf("the card was opened %d times", n)
 	}
 	wantCounts(t, c.shop, 0, 0, 0)
 }
@@ -1194,4 +1218,473 @@ func TestPayCheckout_ProfileNeverLoggedOrStored(t *testing.T) {
 			t.Errorf("%q appears in a log, a result or a stored purchase", v)
 		}
 	}
+}
+
+// B25: a card purchase that needs the owner's confirmation waits after the amount and merchant checks and before the
+// profile goes to the shop. The confirm starts Resume, which checks the link, the issuer and the profile again.
+
+// resume pays a confirmed purchase the way the gateway does after the owner's confirm.
+func (c *checkoutRig) resume(id uuid.UUID) {
+	c.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	if err := c.co.Resume(ctx, id); err != nil {
+		c.t.Fatalf("Resume: %v", err)
+	}
+}
+
+// parkedCheckout pays the session once and expects the purchase to be waiting.
+func (c *checkoutRig) parkedCheckout(a db.Agent, session string) purchases.Result {
+	c.t.Helper()
+	res := c.checkout(a, session)
+	if res.Status != purchases.StatusAwaitingConfirmation || res.PurchaseID == uuid.Nil {
+		c.t.Fatalf("result = %+v, want awaiting_confirmation", res)
+	}
+	return res
+}
+
+// concurrentCheckouts calls pay_checkout n times at once for the session, released together.
+func (c *checkoutRig) concurrentCheckouts(a db.Agent, session string, n int) []purchases.Result {
+	c.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	results := make([]purchases.Result, n)
+	errs := make([]error, n)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range results {
+		wg.Go(func() {
+			<-start
+			results[i], errs[i] = c.co.Checkout(ctx, a, purchases.CheckoutInput{ShopURL: c.shop.url(""), SessionID: session})
+		})
+	}
+	close(start)
+	wg.Wait()
+	if ctx.Err() != nil {
+		c.t.Fatal("the burst did not finish within 60 seconds")
+	}
+	for i, err := range errs {
+		if err != nil {
+			c.t.Errorf("Checkout %d: %v", i, err)
+		}
+	}
+	return results
+}
+
+// P7: with confirm always, neither a replay, twenty calls at once, nor a reconciler pass sends the profile, opens the
+// card, asks the payment provider for a token or pays. No token request reaches the provider before a confirm.
+func TestCheckout_P7_NeverPaidWithoutConfirmation(t *testing.T) {
+	c := newCheckoutRigOn(t, dbtest.NewLimited(t, 4))
+	a := c.cardAgent(agentOpts{confirmAbove: always()})
+	session := c.shop.newSession(sessionCents)
+	ctx := context.Background()
+	nothingSent := func(when string) {
+		t.Helper()
+		tokens, completes, orders := c.shop.counts()
+		if tokens != 0 || completes != 0 || orders != 0 || c.shop.updates() != 0 || c.cards.n.Load() != 0 {
+			t.Fatalf("%s: the shop saw %d token requests, %d completes, %d orders, %d profile updates; the card was opened %d times",
+				when, tokens, completes, orders, c.shop.updates(), c.cards.n.Load())
+		}
+		if n := dbtest.Count(t, c.pool, "select count(*) from purchases where agent_id = $1 and (signed_payment is not null or status in ('paying', 'approved'))", a.ID); n != 0 {
+			t.Fatalf("%s: %d purchases hold a token or were paid", when, n)
+		}
+	}
+
+	results := c.concurrentCheckouts(a, session, 20)
+	waiting := results[0]
+	for i, res := range results {
+		if res.Status != purchases.StatusAwaitingConfirmation || res.PurchaseID != waiting.PurchaseID || res.PurchaseID == uuid.Nil {
+			t.Fatalf("call %d: %+v", i, res)
+		}
+	}
+	nothingSent("after twenty calls for one session")
+
+	// A purchase that was reserved but never parked is expired by the reconciler, never paid.
+	unparkedKey := c.key("cs_never_parked", 1)
+	unparked, err := c.budget.Reserve(ctx, budget.Request{AgentID: a.ID, DedupeKey: unparkedKey, Rail: "checkout", Source: "card", SellerHost: "localhost", Currency: "USD", AmountMicro: sessionMicros})
+	if err != nil || !unparked.Confirm {
+		t.Fatalf("Reserve: %+v, %v", unparked, err)
+	}
+	c.touch(a, unparkedKey)
+
+	rec := purchases.NewReconciler(c.co)
+	for _, step := range []time.Duration{time.Minute, 4 * time.Minute, 4 * time.Minute} { // nine minutes: inside the wait
+		c.clk.Advance(step)
+		c.once(rec)
+		nothingSent("after a reconciler pass")
+	}
+	if p := c.attempt(a, session, 1); p.Status != "awaiting_confirmation" {
+		t.Fatalf("the waiting purchase: %+v", p)
+	}
+	if p := c.purchase(a, unparkedKey); p.Status != "expired" || p.Signed != nil {
+		t.Fatalf("an unparked purchase: %+v", p)
+	}
+	c.resume(waiting.PurchaseID) // nobody confirmed: nothing to resume
+	nothingSent("after a Resume of a purchase that was not confirmed")
+
+	if err := c.confirm(waiting.PurchaseID); err != nil {
+		t.Fatal(err)
+	}
+	c.resume(waiting.PurchaseID)
+	wantCounts(t, c.shop, 1, 1, 1)
+	if got := c.checkout(a, session); got.Status != "approved" || got.PurchaseID != waiting.PurchaseID {
+		t.Fatalf("after the confirm: %+v", got)
+	}
+}
+
+func TestCheckout_B25_ConfirmPays(t *testing.T) {
+	c := newCheckoutRig(t)
+	a := c.cardAgent(agentOpts{confirmAbove: always()})
+	session := c.shop.newSession(sessionCents)
+
+	first := c.parkedCheckout(a, session)
+	if first.Amount != "2.50" || first.Currency != "USD" || first.Source != "card" || first.Reason != "" || first.Retryable ||
+		!strings.Contains(first.Message, "confirm") || !strings.Contains(first.Message, "pay_checkout again") || strings.Contains(first.Message, "request ID") {
+		t.Fatalf("result = %+v", first)
+	}
+	cr := c.confirmRow(first.PurchaseID)
+	if cr.Status != "awaiting_confirmation" || !cr.NeedsConfirmation || cr.ConfirmedAt != nil || cr.HasSignedPayment || !cr.HasConfirmSet ||
+		cr.ConfirmBy == nil || !cr.ConfirmBy.Equal(c.clk.Now().Add(10*time.Minute)) {
+		t.Fatalf("row = %+v, now %s", cr, c.clk.Now())
+	}
+	if c.reservationOf(first.PurchaseID) != "reserved" || c.used(a) != sessionMicros {
+		t.Fatalf("reservation %s, counter %d", c.reservationOf(first.PurchaseID), c.used(a))
+	}
+	if strings.Contains(cr.Raw, session) || strings.Contains(cr.Raw, shopMerchant) {
+		t.Errorf("the resume state is in the purchase detail: %s", cr.Raw)
+	}
+	wantCounts(t, c.shop, 0, 0, 0)
+	if again := c.checkout(a, session); !reflect.DeepEqual(again, first) {
+		t.Fatalf("replay differs:\n first  %+v\n replay %+v", first, again)
+	}
+	if c.purchaseCount(a) != 1 || c.shop.updates() != 0 || c.shop.reads() != 1 {
+		t.Fatalf("a replay made a purchase (%d) or reached the shop (%d reads, %d updates)", c.purchaseCount(a), c.shop.reads(), c.shop.updates())
+	}
+	wantTypes(t, c.rig, first.PurchaseID, "purchase.awaiting_confirmation")
+
+	if err := c.confirm(first.PurchaseID); err != nil {
+		t.Fatal(err)
+	}
+	c.resume(first.PurchaseID)
+	final := c.checkout(a, session)
+	if final.Status != "approved" || final.PurchaseID != first.PurchaseID || final.OrderID != "ord_1" || len(final.PaymentRef) != 15 {
+		t.Fatalf("after the confirm: %+v", final)
+	}
+	wantCounts(t, c.shop, 1, 1, 1)
+	if got, want := c.shop.callOrder(), []string{"read", "read", "update", "read", "token", "complete"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the shop saw %v, want %v", got, want)
+	}
+	if got := c.shop.seenUpdateKeys(); !reflect.DeepEqual(got, []string{first.PurchaseID.String()}) {
+		t.Errorf("update keys %v", got)
+	}
+	if c.reservationOf(first.PurchaseID) != "committed" || c.used(a) != sessionMicros || c.purchaseCount(a) != 1 {
+		t.Errorf("reservation %s, counter %d, %d purchases", c.reservationOf(first.PurchaseID), c.used(a), c.purchaseCount(a))
+	}
+	wantTypes(t, c.rig, first.PurchaseID, "purchase.awaiting_confirmation", "purchase.approved")
+	c.resume(first.PurchaseID) // a second start finds nothing to resume
+	wantCounts(t, c.shop, 1, 1, 1)
+	if cr := c.confirmRow(first.PurchaseID); cr.HasConfirmSet {
+		t.Error("the sealed resume state outlived the purchase's wait")
+	}
+}
+
+func TestCheckout_B25_TwentyCallsWhileWaitingMakeOnePurchase(t *testing.T) {
+	c := newCheckoutRigOn(t, dbtest.NewLimited(t, 4))
+	a := c.cardAgent(agentOpts{confirmAbove: always()})
+	session := c.shop.newSession(sessionCents)
+
+	first := c.concurrentCheckouts(a, session, 20)
+	for i, res := range first {
+		if res.Status != purchases.StatusAwaitingConfirmation || res.PurchaseID != first[0].PurchaseID || res.PurchaseID == uuid.Nil {
+			t.Fatalf("call %d: %+v", i, res)
+		}
+	}
+	for i, res := range c.concurrentCheckouts(a, session, 20) {
+		if !reflect.DeepEqual(res, first[0]) {
+			t.Fatalf("repeat call %d: %+v, want %+v", i, res, first[0])
+		}
+	}
+	if c.purchaseCount(a) != 1 || c.reservationCount(a) != 1 || c.used(a) != sessionMicros {
+		t.Fatalf("%d purchases, %d reservations, counter %d", c.purchaseCount(a), c.reservationCount(a), c.used(a))
+	}
+	wantTypes(t, c.rig, first[0].PurchaseID, "purchase.awaiting_confirmation")
+	wantCounts(t, c.shop, 0, 0, 0)
+	if c.shop.updates() != 0 {
+		t.Errorf("the shop got %d profile updates", c.shop.updates())
+	}
+}
+
+// The seller's session changes while the owner decides, in the total, the merchant, the payment handler or the provider,
+// or it can no longer be paid: the purchase is declined as seller_terms_changed before the profile is sent, and the card
+// is never charged.
+func TestCheckout_B25_SessionChangedDeclines(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(s *testShop, session string)
+	}{
+		{"total", func(s *testShop, session string) { s.sessions[session].total = sessionCents + 50 }},
+		{"merchant ID", func(s *testShop, _ string) { s.merchantID = "another-merchant" }},
+		{"provider", func(s *testShop, _ string) { s.psp = "another-provider" }},
+		{"handler", func(s *testShop, _ string) { s.handlerID = "another_handler" }},
+		{"no longer payable", func(s *testShop, session string) { s.sessions[session].status = "canceled" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCheckoutRig(t)
+			a := c.cardAgent(agentOpts{confirmAbove: always()})
+			session := c.shop.newSession(sessionCents)
+			first := c.parkedCheckout(a, session)
+
+			c.shop.set(func(s *testShop) { tc.change(s, session) })
+			if err := c.confirm(first.PurchaseID); err != nil {
+				t.Fatal(err)
+			}
+			c.resume(first.PurchaseID)
+
+			p := c.attempt(a, session, 1)
+			d := purchases.DeclineOf([]byte(p.Raw))
+			if p.Status != "declined" || p.Reason != string(reasons.SellerTermsChanged) || p.ReservationStatus != "released" || d == nil || d.Rule != purchases.RuleSellerTerms {
+				t.Fatalf("purchase %+v, decline %+v", p, d)
+			}
+			wantCounts(t, c.shop, 0, 0, 0)
+			if c.shop.updates() != 0 || c.cards.n.Load() != 0 {
+				t.Errorf("the shop got %d profile updates; the card was opened %d times", c.shop.updates(), c.cards.n.Load())
+			}
+			wantTypes(t, c.rig, first.PurchaseID, "purchase.awaiting_confirmation", "purchase.declined")
+			if tc.name == "total" { // the next call for the session makes a new attempt at the new total
+				next := c.parkedCheckout(a, session)
+				if next.PurchaseID == first.PurchaseID || next.Amount != "3.00" {
+					t.Fatalf("the new attempt: %+v", next)
+				}
+			}
+		})
+	}
+}
+
+// A shop that cannot be reached, or answers the re-read with an error, is a shop in trouble and not one whose terms
+// changed: the purchase ends with the reason the first call would have given. Before the profile is sent when the
+// first re-read fails, and after it when the second does.
+func TestCheckout_B25_ShopTroubleAtConfirmKeepsItsOwnReason(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		fail        func(c *checkoutRig)
+		want        reasons.Reason
+		wantUpdates int
+	}{
+		{"refused connection", func(c *checkoutRig) { c.shop.srv.Close() }, reasons.SellerError, 0},
+		{"503 before the profile", func(c *checkoutRig) { c.shop.set(func(s *testShop) { s.readStatus, s.readStatusAfter = 503, 1 }) }, reasons.SellerError, 0},
+		{"429 before the profile", func(c *checkoutRig) { c.shop.set(func(s *testShop) { s.readStatus, s.readStatusAfter = 429, 1 }) }, reasons.SellerError, 0},
+		{"504 before the profile", func(c *checkoutRig) { c.shop.set(func(s *testShop) { s.readStatus, s.readStatusAfter = 504, 1 }) }, reasons.ProcessorUnavailable, 0},
+		{"503 after the profile", func(c *checkoutRig) { c.shop.set(func(s *testShop) { s.readStatus, s.readStatusAfter = 503, 2 }) }, reasons.SellerError, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCheckoutRig(t)
+			a := c.cardAgent(agentOpts{confirmAbove: always()})
+			session := c.shop.newSession(sessionCents)
+			first := c.parkedCheckout(a, session)
+			tc.fail(c)
+			if err := c.confirm(first.PurchaseID); err != nil {
+				t.Fatal(err)
+			}
+			c.resume(first.PurchaseID)
+
+			p := c.attempt(a, session, 1)
+			if p.Status != "declined" || p.Reason != string(tc.want) || p.ReservationStatus != "released" || c.used(a) != 0 {
+				t.Fatalf("purchase %+v, counter %d, want declined %s", p, c.used(a), tc.want)
+			}
+			if tokens, completes, _ := c.shop.counts(); tokens != 0 || completes != 0 || c.shop.updates() != tc.wantUpdates || c.cards.n.Load() != 0 {
+				t.Errorf("the shop saw %d tokens, %d completes, %d profile updates (want %d); the card was opened %d times", tokens, completes, c.shop.updates(), tc.wantUpdates, c.cards.n.Load())
+			}
+		})
+	}
+}
+
+// A provider the operator no longer lists is never sent a card (P5), even one the first call accepted.
+func TestCheckout_B25_ProviderUnlistedAtConfirmDeclines(t *testing.T) {
+	c := newCheckoutRig(t)
+	a := c.cardAgent(agentOpts{confirmAbove: always()})
+	session := c.shop.newSession(sessionCents)
+	first := c.parkedCheckout(a, session)
+	if err := c.confirm(first.PurchaseID); err != nil {
+		t.Fatal(err)
+	}
+	unlisted := purchases.NewService(c.pool, c.clk, c.budget, c.chain, c.sealer, testKey, purchases.Settings{
+		ChainID: chaintest.ChainID, Token: chaintest.Token, HTTPHosts: []string{"localhost"},
+		PaymentProviders: map[string]string{"another": c.shop.url("/mock-acquirer")}, Cards: c.cards,
+	})
+	if err := unlisted.Resume(context.Background(), first.PurchaseID); err != nil {
+		t.Fatal(err)
+	}
+	wantEndedBeforeTheShop(t, c, a, session, reasons.SellerError)
+	if c.shop.reads() != 1 {
+		t.Errorf("the shop was read %d times, want only the first call's", c.shop.reads())
+	}
+}
+
+// A park that fails on the database leaves the card purchase reserved for the reconciler, as on the wallet rail.
+func TestCheckout_B25_AFailedParkLeavesThePurchaseReservedForTheReconciler(t *testing.T) {
+	c := newCheckoutRig(t)
+	a := c.cardAgent(agentOpts{confirmAbove: always()})
+	refuseParks(t, c.pool)
+	session := c.shop.newSession(sessionCents)
+	res := c.checkout(a, session)
+	if res.Status != purchases.StatusPending || res.Reason != reasons.ProcessorUnavailable || !res.Retryable || res.PurchaseID == uuid.Nil {
+		t.Fatalf("result = %+v", res)
+	}
+	if p := c.attempt(a, session, 1); p.Status != "reserved" || p.ReservationStatus != "reserved" {
+		t.Fatalf("purchase %+v", p)
+	}
+	wantCounts(t, c.shop, 0, 0, 0)
+	c.clk.Advance(3 * time.Minute)
+	c.once(purchases.NewReconciler(c.co))
+	if p := c.attempt(a, session, 1); p.Status != "expired" || p.Reason != string(reasons.PaymentExpired) || p.ReservationStatus != "released" || c.used(a) != 0 {
+		t.Fatalf("after the reconciler: %+v, counter %d", p, c.used(a))
+	}
+}
+
+// The wait ran out and the reconciler declined it: the next call for the session opens one new attempt, however many
+// calls come, and that attempt waits for the owner afresh.
+func TestCheckout_B25_ExpiredWaitOpensOneNewAttempt(t *testing.T) {
+	c := newCheckoutRigOn(t, dbtest.NewLimited(t, 4))
+	a := c.cardAgent(agentOpts{confirmAbove: always()})
+	session := c.shop.newSession(sessionCents)
+	first := c.parkedCheckout(a, session)
+
+	c.clk.Advance(10*time.Minute + time.Second)
+	c.once(purchases.NewReconciler(c.co))
+	p := c.attempt(a, session, 1)
+	if p.Status != "declined" || p.Reason != string(reasons.ConfirmationExpired) || p.ReservationStatus != "released" || c.used(a) != 0 {
+		t.Fatalf("the first attempt %+v, counter %d", p, c.used(a))
+	}
+
+	results := c.concurrentCheckouts(a, session, 20)
+	second := results[0]
+	for i, res := range results {
+		if res.Status != purchases.StatusAwaitingConfirmation || res.PurchaseID != second.PurchaseID || res.PurchaseID == first.PurchaseID || res.PurchaseID == uuid.Nil {
+			t.Fatalf("call %d: %+v", i, res)
+		}
+	}
+	if c.attempt(a, session, 2).ID != second.PurchaseID || c.purchaseCount(a) != 2 || c.reservationCount(a) != 2 || c.used(a) != sessionMicros {
+		t.Fatalf("%d purchases, %d reservations, counter %d", c.purchaseCount(a), c.reservationCount(a), c.used(a))
+	}
+	wantTypes(t, c.rig, first.PurchaseID, "purchase.awaiting_confirmation", "purchase.declined")
+	wantTypes(t, c.rig, second.PurchaseID, "purchase.awaiting_confirmation")
+	wantCounts(t, c.shop, 0, 0, 0)
+
+	if err := c.confirm(second.PurchaseID); err != nil {
+		t.Fatal(err)
+	}
+	c.resume(second.PurchaseID)
+	wantCounts(t, c.shop, 1, 1, 1)
+}
+
+// The shop's session lives 15 minutes, so a card purchase waits at most 10, whatever the setting: a longer setting is
+// capped and a shorter one is kept.
+func TestCheckout_B25_WaitIsCappedAtTenMinutes(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		wait time.Duration
+		want time.Duration
+	}{
+		{"default fifteen minutes", 0, 10 * time.Minute},
+		{"a day", 24 * time.Hour, 10 * time.Minute},
+		{"two minutes", 2 * time.Minute, 2 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCheckoutRig(t)
+			if tc.wait != 0 {
+				c.co.ConfirmWait = tc.wait
+			}
+			a := c.cardAgent(agentOpts{confirmAbove: always()})
+			parkedAt := c.clk.Now()
+			res := c.parkedCheckout(a, c.shop.newSession(sessionCents))
+			if cr := c.confirmRow(res.PurchaseID); cr.ConfirmBy == nil || !cr.ConfirmBy.Equal(parkedAt.Add(tc.want)) {
+				t.Fatalf("confirm_by = %v, want %v after parking", cr.ConfirmBy, tc.want)
+			}
+			if err := c.confirmAt(c.owner, res.PurchaseID, parkedAt.Add(tc.want)); !errors.Is(err, purchases.ErrNotWaiting) {
+				t.Fatalf("a confirm when the wait is over: %v", err)
+			}
+			if err := c.confirmAt(c.owner, res.PurchaseID, parkedAt.Add(tc.want-time.Second)); err != nil {
+				t.Fatalf("a confirm a second before: %v", err)
+			}
+		})
+	}
+}
+
+// The agent's card link is gone, or its issuer is not offered any more, by the time the owner confirms: the purchase is
+// declined as no_funding_source, its reservation is released and nothing reaches the shop or the provider.
+func TestCheckout_B25_LinkGoneAtConfirmDeclines(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		gone func(c *checkoutRig, a db.Agent)
+	}{
+		{"link closed", func(c *checkoutRig, a db.Agent) {
+			if _, err := c.pool.Exec(context.Background(), "update agent_issuer_links set status = 'closed' where agent_id = $1", a.ID); err != nil {
+				c.t.Fatal(err)
+			}
+		}},
+		{"issuer switched off", func(c *checkoutRig, _ db.Agent) { c.cards.none = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCheckoutRig(t)
+			a := c.cardAgent(agentOpts{confirmAbove: always()})
+			session := c.shop.newSession(sessionCents)
+			first := c.parkedCheckout(a, session)
+			tc.gone(c, a)
+			if err := c.confirm(first.PurchaseID); err != nil {
+				t.Fatal(err)
+			}
+			c.resume(first.PurchaseID)
+			wantEndedBeforeTheShop(t, c, a, session, reasons.NoFundingSource)
+			wantDeclined(t, c.checkout(a, session), reasons.NoFundingSource, false)
+		})
+	}
+}
+
+// The issuer has not caught up with the rules, or the owner's profile lost a field, while the owner decided: the
+// purchase ends with the reason a fresh call would have had, and the profile is not sent.
+func TestCheckout_B25_IssuerBehindOrProfileGoneAtConfirmDeclines(t *testing.T) {
+	t.Run("issuer behind", func(t *testing.T) {
+		c := newCheckoutRig(t)
+		a := c.cardAgent(agentOpts{confirmAbove: always()})
+		session := c.shop.newSession(sessionCents)
+		first := c.parkedCheckout(a, session)
+		if _, err := c.q.UpdateRules(context.Background(), db.UpdateRulesParams{AgentID: a.ID, PerPurchaseMicro: 6 * unit, DailyMicro: 20 * unit, BlockedCategories: []string{}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.confirm(first.PurchaseID); err != nil {
+			t.Fatal(err)
+		}
+		c.resume(first.PurchaseID)
+		wantEndedBeforeTheShop(t, c, a, session, reasons.ProcessorUnavailable)
+	})
+	t.Run("profile incomplete", func(t *testing.T) {
+		c := newCheckoutRig(t)
+		a := c.cardAgent(agentOpts{confirmAbove: always()})
+		session := c.shop.newSession(sessionCents)
+		first := c.parkedCheckout(a, session)
+		c.clearProfile()
+		if err := c.confirm(first.PurchaseID); err != nil {
+			t.Fatal(err)
+		}
+		c.resume(first.PurchaseID)
+		wantEndedBeforeTheShop(t, c, a, session, reasons.ProfileIncomplete)
+		if d := purchases.DeclineOf([]byte(c.attempt(a, session, 1).Raw)); d == nil || d.Rule != purchases.RuleProfile || !strings.Contains(d.Subject, "name") {
+			t.Errorf("decline %+v", d)
+		}
+	})
+}
+
+// wantEndedBeforeTheShop expects the session's first attempt declined for reason with its reservation released, and
+// the shop and the payment provider never asked for anything since the purchase parked.
+func wantEndedBeforeTheShop(t *testing.T, c *checkoutRig, a db.Agent, session string, reason reasons.Reason) {
+	t.Helper()
+	p := c.attempt(a, session, 1)
+	if p.Status != "declined" || p.Reason != string(reason) || p.ReservationStatus != "released" || c.used(a) != 0 {
+		t.Fatalf("purchase %+v, counter %d, want declined %s", p, c.used(a), reason)
+	}
+	wantCounts(t, c.shop, 0, 0, 0)
+	if c.shop.updates() != 0 || c.cards.n.Load() != 0 {
+		t.Errorf("the shop got %d profile updates; the card was opened %d times", c.shop.updates(), c.cards.n.Load())
+	}
+	wantTypes(t, c.rig, p.ID, "purchase.awaiting_confirmation", "purchase.declined")
 }

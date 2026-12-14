@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"github.com/Dentsun/allowance/internal/budget"
 	"github.com/Dentsun/allowance/internal/money"
 	"github.com/Dentsun/allowance/internal/purchases"
+	"github.com/Dentsun/allowance/internal/reasons"
 )
 
 // maxFormBytes caps every page form. The largest field is a 4000-character task prompt, which is at
@@ -37,10 +39,12 @@ type agentPage struct {
 	Balances     *api.Balances // nil when the wallet could not be read
 	Tasks        []api.Task
 	Activity     []activityRow
-	After        string // the newest row shown, where the live stream starts
-	Purchases    []api.Purchase
-	Unread       bool // a section other than the balances could not be read
-	TasksUnread  bool // the task list could not be read, so "no task" would be a guess
+	After        string         // the newest row shown, where the live stream starts
+	Purchases    []api.Purchase // the newest ones, as the table shows them
+	Waiting      []api.Purchase // the ones awaiting the owner, from a longer read than the table
+	Now          time.Time      // when the page was read, for the time left on a waiting purchase
+	Unread       bool           // a section other than the balances could not be read
+	TasksUnread  bool           // the task list could not be read, so "no task" would be a guess
 	Rotated      *api.AgentWithKey
 	Notice       string
 	Error        string
@@ -76,6 +80,30 @@ func (c *cardRetry) formFor(route string) (key, amount string) {
 type rulesForm struct {
 	PerPurchase, Daily, Sellers string
 	AnySeller                   bool
+	Confirm, ConfirmAbove       string // the confirm mode and the amount typed beside it
+}
+
+func aboveText(a *string) string {
+	if a == nil {
+		return ""
+	}
+	return *a
+}
+
+// purchasesShown is how many purchases the table lists; the page reads more so a waiting one further down is found.
+const purchasesShown = 20
+
+// confirmPatch is the confirm setting the owner chose, for the API to validate: the amount goes only with above, since
+// the API refuses it with any other mode, and no mode leaves the setting as it is.
+func confirmPatch(mode, above string) (*api.ConfirmMode, *string) {
+	if mode == "" {
+		return nil, nil
+	}
+	m := api.ConfirmMode(mode)
+	if m != api.Above {
+		return &m, nil
+	}
+	return &m, &above
 }
 
 // activityRow is an activity row with its input and output kept as the server wrote them, so the page and the live
@@ -91,7 +119,7 @@ type activityRow struct {
 
 func (a activityRow) Label() string {
 	if a.Tool == "" {
-		return "task"
+		return cmp.Or(a.Kind, "task")
 	}
 	return a.Tool
 }
@@ -191,7 +219,8 @@ func (s *server) showAgent(w http.ResponseWriter, r *http.Request, token string,
 	wg.Go(func() { haveBalances = read("/balances", &balances) })
 	wg.Go(func() { haveTasks = read("/tasks?limit=5", &p.Tasks) })
 	wg.Go(func() { haveActivity = read("/activity?limit=50", &p.Activity) })
-	wg.Go(func() { havePurchases = read("/purchases?limit=20", &p.Purchases) })
+	// shortcut: a waiting purchase older than the newest 100 (rule declines count) is not listed; add a status filter to the purchases list API if agents get that busy
+	wg.Go(func() { havePurchases = read("/purchases?limit=100", &p.Purchases) })
 	if s.issuer != "" { // the checkout profile is for card checkouts only
 		wg.Go(func() {
 			var profile api.Profile
@@ -214,6 +243,13 @@ func (s *server) showAgent(w http.ResponseWriter, r *http.Request, token string,
 			})
 		}
 	}
+	p.Now = time.Now()
+	for _, pu := range p.Purchases {
+		if pu.Status == api.AwaitingConfirmation {
+			p.Waiting = append(p.Waiting, pu)
+		}
+	}
+	p.Purchases = p.Purchases[:min(len(p.Purchases), purchasesShown)]
 	p.TasksUnread = !haveTasks
 	p.Unread = !haveTasks || !haveActivity || !havePurchases
 	p.After = nilCursor
@@ -233,7 +269,8 @@ func (s *server) showAgent(w http.ResponseWriter, r *http.Request, token string,
 }
 
 func rulesFormOf(a api.Agent) rulesForm {
-	return rulesForm{PerPurchase: a.Rules.PerPurchase, Daily: a.Rules.Daily, Sellers: strings.Join(a.Rules.AllowedSellers, ", "), AnySeller: a.Rules.AnySeller}
+	return rulesForm{PerPurchase: a.Rules.PerPurchase, Daily: a.Rules.Daily, Sellers: strings.Join(a.Rules.AllowedSellers, ", "), AnySeller: a.Rules.AnySeller,
+		Confirm: string(a.Rules.Confirm), ConfirmAbove: aboveText(a.Rules.ConfirmAbove)}
 }
 
 // act runs one owner action on the agent in the path and shows the agent page with its outcome. A success is a status
@@ -332,16 +369,54 @@ func (s *server) rules(w http.ResponseWriter, r *http.Request) {
 	form := rulesForm{
 		PerPurchase: strings.TrimSpace(r.PostFormValue("per_purchase")), Daily: strings.TrimSpace(r.PostFormValue("daily")),
 		Sellers: r.PostFormValue("sellers"), AnySeller: r.PostFormValue("any_seller") != "",
+		Confirm: r.PostFormValue("confirm"), ConfirmAbove: strings.TrimSpace(r.PostFormValue("confirm_above")),
 	}
 	sellers := splitHosts(form.Sellers)
 	patch := api.RulesPatch{PerPurchase: &form.PerPurchase, Daily: &form.Daily, AllowedSellers: &sellers, AnySeller: &form.AnySeller}
+	patch.Confirm, patch.ConfirmAbove = confirmPatch(form.Confirm, form.ConfirmAbove)
 	s.act(w, r, []int{http.StatusOK}, "Rules saved.", func(token string, id uuid.UUID) (int, []byte) {
 		return s.call(r, http.MethodPatch, agentPath(id, ""), token, formKey(r), api.AgentUpdate{Rules: &patch})
 	}, nil, func(p *agentPage) { p.RulesForm, p.RulesTouched = form, true }, map[string]string{
-		"":                     "The rules were not saved. Check that the amounts look like 1.50 and each seller is a host name such as seller.example.",
+		"":                     "The rules were not saved. Check that the amounts look like 1.50, each seller is a host name such as seller.example and an ask-above amount is above zero.",
 		"agent_closed":         "This agent is closed.",
 		"idempotency_conflict": sameFormTwice,
 	})
+}
+
+// answerPurchase is the owner's yes or no to a waiting purchase. It makes the API's own call, so a confirm starts the
+// payment exactly as the REST route does (the API's ResumePayment hook, tracked for shutdown) and the refusals are the API's.
+func (s *server) answerPurchase(w http.ResponseWriter, r *http.Request, verb, notice string, ok int) {
+	purchase, err := uuid.Parse(r.PathValue("purchase"))
+	if err != nil {
+		s.notFound(w, r)
+		return
+	}
+	s.act(w, r, []int{ok}, notice, func(token string, agent uuid.UUID) (int, []byte) {
+		// The API checks the owner, not the agent in the path: read the purchase first, so another agent's purchase,
+		// or a path that is no agent of this owner, is a 404 and nothing is answered.
+		status, body := s.call(r, http.MethodGet, "/v1/purchases/"+purchase.String(), token, "", nil)
+		var read api.Purchase
+		if status != http.StatusOK {
+			return status, body
+		}
+		if json.Unmarshal(body, &read) != nil || read.AgentId != agent {
+			return http.StatusNotFound, nil
+		}
+		return s.call(r, http.MethodPost, "/v1/purchases/"+purchase.String()+"/"+verb, token, formKey(r), nil)
+	}, nil, nil, map[string]string{
+		"":                     "The purchase was not " + verb + "ed.",
+		"purchase_not_waiting": "That purchase is no longer waiting for you: it was already confirmed or rejected, or its time ran out.",
+		"agent_not_active":     "This agent is frozen, closed or expired, so it cannot pay. Unfreeze a frozen agent to confirm; a closed agent's purchase will be declined.",
+		"idempotency_conflict": sameFormTwice,
+	})
+}
+
+func (s *server) confirmPurchase(w http.ResponseWriter, r *http.Request) {
+	s.answerPurchase(w, r, "confirm", "Confirmed. The payment is starting; reload in a moment to see it settle.", http.StatusAccepted)
+}
+
+func (s *server) rejectPurchase(w http.ResponseWriter, r *http.Request) {
+	s.answerPurchase(w, r, "reject", "Rejected. The purchase was declined and nothing was paid.", http.StatusOK)
 }
 
 func (s *server) closeAgent(w http.ResponseWriter, r *http.Request) {
@@ -548,6 +623,12 @@ func valuesText(values map[string]int64) string {
 // whyText is the "why" of a purchase row: the rule's sentence and numbers for a decline, else the reason it failed.
 func whyText(p api.Purchase) string {
 	switch {
+	case p.Reason == string(reasons.ConfirmationRejected):
+		return "it was rejected, so nothing was paid"
+	case p.Reason == string(reasons.ConfirmationExpired):
+		return "it was not confirmed in time"
+	case p.Reason == string(reasons.SellerTermsChanged):
+		return "the seller changed its offer while it waited"
 	case p.Rule != "":
 		return declineText(p.Rule, p.Subject, p.Currency, p.Values)
 	case p.Reason != "":

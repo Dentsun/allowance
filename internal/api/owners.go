@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -42,8 +43,13 @@ type server struct {
 	done         <-chan struct{}
 	withdrawals  *purchases.Service
 	faucet       *Faucet
+	// webhooks seals webhook secrets; nil means webhooks are off. webhooksHTTP allows an http webhook URL.
+	webhooks     wallet.Keystore
+	webhooksHTTP bool
 	// loginEmailLimit limits log-ins per normalized email; nil means no limit.
 	loginEmailLimit *ratelimit.Limiter
+	resumePayment   func(uuid.UUID) bool
+	realMoney       bool
 }
 
 func (s *server) q(r *http.Request) *db.Queries {

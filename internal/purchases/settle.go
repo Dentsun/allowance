@@ -3,14 +3,17 @@ package purchases
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/Dentsun/allowance/internal/budget"
 	"github.com/Dentsun/allowance/internal/db"
+	"github.com/Dentsun/allowance/internal/events"
 	"github.com/Dentsun/allowance/internal/reasons"
 	"github.com/Dentsun/allowance/internal/wallet"
 	"github.com/Dentsun/allowance/internal/x402"
@@ -105,20 +108,31 @@ type transition struct {
 func (s *Service) transition(ctx context.Context, id uuid.UUID, t transition) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dbTimeout)
 	defer cancel()
-	if t.raw == nil {
-		t.raw = []byte("{}")
-	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	q := db.New(tx)
-	n, err := q.FinishPurchase(ctx, db.FinishPurchaseParams{
-		ID: id, OldStatus: t.from, NewStatus: t.to, Reason: t.reason, PaymentRef: t.ref, OrderID: t.order, Raw: t.raw, UpdatedAt: s.clock.Now(),
-	})
-	if err != nil || n == 0 {
+	if applied, err := transitionIn(ctx, db.New(tx), s.clock.Now(), id, t); !applied || err != nil {
 		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// transitionIn is transition on the caller's queries, so the change can share a transaction with the caller's own
+// writes. It reports whether t applied: false means another settler moved the purchase first.
+func transitionIn(ctx context.Context, q *db.Queries, now time.Time, id uuid.UUID, t transition) (bool, error) {
+	if t.raw == nil {
+		t.raw = []byte("{}")
+	}
+	p, err := q.FinishPurchase(ctx, db.FinishPurchaseParams{
+		ID: id, OldStatus: t.from, NewStatus: t.to, Reason: t.reason, PaymentRef: t.ref, OrderID: t.order, Raw: t.raw, UpdatedAt: now,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
 	}
 	switch {
 	case t.commit:
@@ -129,9 +143,9 @@ func (s *Service) transition(ctx context.Context, id uuid.UUID, t transition) er
 		_, err = budget.ReleaseIn(ctx, q, id)
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
-	return tx.Commit(ctx)
+	return true, events.Record(ctx, q, now, p)
 }
 
 // settle ends a purchase that is paying. A reply that confirms the payment approves it. Anything else, or no

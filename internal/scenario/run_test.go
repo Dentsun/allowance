@@ -3,6 +3,9 @@ package scenario
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +18,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/google/uuid"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Dentsun/allowance/internal/api"
@@ -28,6 +32,7 @@ type payIn struct {
 
 type payOut struct {
 	Status     string `json:"status"`
+	PurchaseID string `json:"purchase_id,omitempty"`
 	PaymentRef string `json:"payment_ref,omitempty"`
 	OrderID    string `json:"order_id,omitempty"`
 }
@@ -57,6 +62,13 @@ type fakeGateway struct {
 	traceparents []string
 	// profiles records each PUT /v1/profile body.
 	profiles []api.ProfileInput
+	// agentBodies records each POST /v1/agents body; purchaseCalls each confirm or reject; webhooks each PUT /v1/webhook body.
+	agentBodies, purchaseCalls, webhooks []string
+}
+
+// purchaseOf is the purchase ID the fake pay tool gives a request ID.
+func purchaseOf(requestID string) string {
+	return uuid.NewSHA1(uuid.NameSpaceOID, []byte(requestID)).String()
 }
 
 func (g *fakeGateway) record(r *http.Request) {
@@ -90,8 +102,10 @@ func newFakeGateway(t *testing.T, opts ...func(*fakeGateway)) *fakeGateway {
 	})
 	mux.HandleFunc("POST /v1/agents", func(w http.ResponseWriter, r *http.Request) {
 		var in struct{ Name string }
-		_ = json.NewDecoder(r.Body).Decode(&in)
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &in)
 		g.mu.Lock()
+		g.agentBodies = append(g.agentBodies, string(raw))
 		g.created = append(g.created, in.Name)
 		n := len(g.created)
 		g.mu.Unlock()
@@ -107,6 +121,22 @@ func newFakeGateway(t *testing.T, opts ...func(*fakeGateway)) *fakeGateway {
 		g.patched++
 		g.mu.Unlock()
 		_, _ = w.Write([]byte(`{}`))
+	})
+	for _, verb := range []string{"confirm", "reject"} {
+		mux.HandleFunc("POST /v1/purchases/{id}/"+verb, func(w http.ResponseWriter, r *http.Request) {
+			g.mu.Lock()
+			g.purchaseCalls = append(g.purchaseCalls, verb+" "+r.PathValue("id"))
+			g.mu.Unlock()
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{}`))
+		})
+	}
+	mux.HandleFunc("PUT /v1/webhook", func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		g.mu.Lock()
+		g.webhooks = append(g.webhooks, string(raw))
+		g.mu.Unlock()
+		_, _ = w.Write([]byte(`{"url":"http://seller:8080/hooks/x","secret":"whsec_testsecret","created_at":"2030-01-01T00:00:00Z"}`))
 	})
 	link := `{"issuer":"drizzle","status":"closed","synced":true,"card":{"last4":"0002","expiry":"3012"}}`
 	for _, route := range []string{"POST /v1/agents/{id}/issuer", "DELETE /v1/agents/{id}/issuer", "POST /v1/agents/{id}/issuer/card"} {
@@ -128,7 +158,10 @@ func newFakeGateway(t *testing.T, opts ...func(*fakeGateway)) *fakeGateway {
 		if in.RequestID == "declined" {
 			return nil, payOut{Status: "declined"}, nil
 		}
-		return nil, payOut{Status: "approved", PaymentRef: "0xabc"}, nil
+		if strings.HasPrefix(in.RequestID, "wait") {
+			return nil, payOut{Status: "awaiting_confirmation", PurchaseID: purchaseOf(in.RequestID)}, nil
+		}
+		return nil, payOut{Status: "approved", PurchaseID: purchaseOf(in.RequestID), PaymentRef: "0xabc"}, nil
 	})
 	sdk.AddTool(server, &sdk.Tool{Name: "pay_checkout"}, func(_ context.Context, _ *sdk.CallToolRequest, in checkoutIn) (*sdk.CallToolResult, payOut, error) {
 		if in.CheckoutSessionID == "cs_declined" {
@@ -692,5 +725,148 @@ func TestRun_HostedRunsAScenarioWithNoFund(t *testing.T) {
 	}
 	if len(g.chain.Sent()) != 0 || len(g.created) != 2 {
 		t.Errorf("minted %d, created %v; want no mint and both agents made", len(g.chain.Sent()), g.created)
+	}
+}
+
+// logSource is a LogReader that answers with fixed text and counts its reads.
+type logSource struct {
+	text  string
+	reads int
+}
+
+func (l *logSource) Logs(_ context.Context, service string) (string, error) {
+	l.reads++
+	if service != "seller" {
+		return "", fmt.Errorf("asked for the logs of %s", service)
+	}
+	return l.text, nil
+}
+
+// deliveryLine is a seller log line for a delivery of the event about the purchase of requestID, signed with secret.
+func deliveryLine(secret, requestID, eventType string) string {
+	body := fmt.Sprintf(`{"id":"evt_1","type":%q,"data":{"purchase":{"id":%q}}}`, eventType, purchaseOf(requestID))
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte("1700000000." + body))
+	line, _ := json.Marshal(map[string]string{
+		"msg": "webhook delivery", "hook": "x", "event_id": "evt_1", "event_type": eventType, "body": body,
+		"signature": "t=1700000000,v1=" + hex.EncodeToString(mac.Sum(nil)),
+	})
+	return `{"time":"x","level":"INFO","msg":"seller listening"}` + "\n" + string(line) + "\n"
+}
+
+const purchaseDoc = `
+name: confirm
+agents:
+  - id: buyer
+    rules: {per_purchase: "1.50", daily: "10.00", confirm: above, confirm_above: "1.00"}
+    fund: "5.00"
+steps:
+  - {tool: pay_x402, args: {url: "http://seller:8080/nft/1", request_id: wait-1}, expect: {status: awaiting_confirmation}}
+  - owner: {webhook: "http://seller:8080/hooks/x"}
+  - owner: {confirm: wait-1}
+  - {tool: pay_x402, args: {url: "http://seller:8080/nft/2", request_id: wait-2}, expect: {status: awaiting_confirmation}}
+  - owner: {reject: wait-2}
+  - delivery: {hook: x, event: purchase.approved, request: ok-1, within: 1s}
+`
+
+func TestRun_ConfirmRejectAndWebhookSteps(t *testing.T) {
+	g := newFakeGateway(t)
+	sc, err := Parse([]byte(strings.Replace(purchaseDoc,
+		"  - delivery: {hook: x, event: purchase.approved, request: ok-1, within: 1s}\n",
+		"  - {tool: pay_x402, args: {url: \"http://seller:8080/nft/3\", request_id: ok-1}, expect: {status: approved}}\n  - delivery: {hook: x, event: purchase.approved, request: ok-1, within: 1s}\n", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := &logSource{text: deliveryLine("whsec_testsecret", "ok-1", "purchase.approved")}
+	r := runner(g, io.Discard, nil)
+	r.Logs, r.Evidence = logs, &Evidence{}
+	if err := r.Run(context.Background(), sc); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(g.purchaseCalls, ","); got != "confirm "+purchaseOf("wait-1")+",reject "+purchaseOf("wait-2") {
+		t.Errorf("owner calls = %s, want a confirm and a reject by the purchase IDs the pay results named", got)
+	}
+	if len(g.webhooks) != 1 || g.webhooks[0] != `{"url":"http://seller:8080/hooks/x"}` {
+		t.Errorf("webhook calls = %v", g.webhooks)
+	}
+	if !strings.Contains(g.agentBodies[0], `"confirm":"above"`) || !strings.Contains(g.agentBodies[0], `"confirm_above":"1.00"`) {
+		t.Errorf("agent body %s does not carry the confirm rule", g.agentBodies[0])
+	}
+	var known []string
+	for _, k := range r.Evidence.Known() {
+		known = append(known, k.Label+"="+k.Value)
+	}
+	if got := strings.Join(known, " "); !strings.Contains(got, "webhook secret=whsec_testsecret") || !strings.Contains(got, "webhook url=http://seller:8080/hooks/x") {
+		t.Errorf("known = %s, want the webhook's secret and URL for the secret scan", got)
+	}
+	if logs.reads != 1 {
+		t.Errorf("%d log reads, want the first to find the delivery", logs.reads)
+	}
+}
+
+func TestRun_DeliveryStepFails(t *testing.T) {
+	setup := "  - {tool: pay_x402, args: {url: \"http://seller:8080/nft/3\", request_id: ok-1}, expect: {status: approved}}\n"
+	deliver := "  - delivery: {hook: x, event: purchase.approved, request: ok-1, within: 1s}\n"
+	head := strings.Split(purchaseDoc, "steps:")[0] + "steps:\n"
+	hook := "  - owner: {webhook: \"http://seller:8080/hooks/x\"}\n"
+	for name, c := range map[string]struct{ doc, logs, want string }{
+		"the secret is not the one given":  {head + hook + setup + deliver, deliveryLine("whsec_other", "ok-1", "purchase.approved"), "signature"},
+		"no delivery in the log":           {head + hook + setup + deliver, `{"msg":"seller listening"}` + "\n", "no purchase.approved delivery"},
+		"the delivery is of another event": {head + hook + setup + deliver, deliveryLine("whsec_testsecret", "ok-1", "purchase.declined"), "no purchase.approved delivery"},
+		"no webhook was set":               {head + setup + deliver, "", "owner webhook step"},
+		"an unknown request ID":            {head + hook + strings.Replace(deliver, "ok-1", "nobody", 1), "", "nobody"},
+	} {
+		g := newFakeGateway(t)
+		sc, err := Parse([]byte(c.doc))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		r := runner(g, io.Discard, nil)
+		r.Logs = &logSource{text: c.logs}
+		err = r.Run(context.Background(), sc)
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: error = %v, want one naming %q", name, err, c.want)
+		}
+		if err != nil && strings.Contains(err.Error(), "whsec_") {
+			t.Errorf("%s: the error repeats a secret: %v", name, err)
+		}
+	}
+}
+
+func TestRun_OwnerAnswerNeedsAPurchaseTheAgentAskedFor(t *testing.T) {
+	g := newFakeGateway(t)
+	sc, err := Parse([]byte(strings.Replace(purchaseDoc, "  - owner: {confirm: wait-1}\n", "  - owner: {confirm: never-asked}\n", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = runner(g, io.Discard, nil).Run(context.Background(), sc)
+	if err == nil || !strings.Contains(err.Error(), "never-asked") || len(g.purchaseCalls) != 0 {
+		t.Fatalf("error = %v, calls %v; want a refusal naming the request ID and no owner call", err, g.purchaseCalls)
+	}
+}
+
+// A request ID is an agent's own: another agent's owner step cannot answer it.
+func TestRun_OwnerAnswersOnlyThePurchaseOfTheStepsAgent(t *testing.T) {
+	doc := `
+name: shared
+agents:
+  - {id: a, rules: {per_purchase: "1.50", daily: "10.00", confirm: always}}
+  - {id: b, rules: {per_purchase: "1.50", daily: "10.00", confirm: always}}
+steps:
+  - {agent: a, tool: pay_x402, args: {url: "http://seller:8080/nft/1", request_id: wait-1}}
+  - {agent: a, owner: {confirm: wait-1}}
+  - {agent: b, owner: {reject: wait-1}}
+`
+	sc, err := Parse([]byte(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := newFakeGateway(t)
+	err = runner(g, io.Discard, nil).Run(context.Background(), sc)
+	if err == nil || !strings.Contains(err.Error(), "agent b has no purchase") {
+		t.Fatalf("error = %v, want a refusal naming agent b", err)
+	}
+	if len(g.purchaseCalls) != 1 || !strings.HasPrefix(g.purchaseCalls[0], "confirm ") {
+		t.Errorf("owner calls %v, want only agent a's confirm", g.purchaseCalls)
 	}
 }

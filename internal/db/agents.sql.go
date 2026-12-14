@@ -69,7 +69,7 @@ func (q *Queries) CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent
 
 const createRules = `-- name: CreateRules :one
 insert into rules (agent_id, per_purchase_micro, daily_micro, any_seller, blocked_categories)
-values ($1, $2, $3, $4, $5) returning agent_id, per_purchase_micro, daily_micro, any_seller, blocked_categories, version
+values ($1, $2, $3, $4, $5) returning agent_id, per_purchase_micro, daily_micro, any_seller, blocked_categories, version, confirm_above_micro
 `
 
 type CreateRulesParams struct {
@@ -96,6 +96,7 @@ func (q *Queries) CreateRules(ctx context.Context, arg CreateRulesParams) (Rule,
 		&i.AnySeller,
 		&i.BlockedCategories,
 		&i.Version,
+		&i.ConfirmAboveMicro,
 	)
 	return i, err
 }
@@ -196,7 +197,7 @@ func (q *Queries) GetAgentForOwner(ctx context.Context, arg GetAgentForOwnerPara
 }
 
 const getRules = `-- name: GetRules :one
-select agent_id, per_purchase_micro, daily_micro, any_seller, blocked_categories, version from rules where agent_id = $1
+select agent_id, per_purchase_micro, daily_micro, any_seller, blocked_categories, version, confirm_above_micro from rules where agent_id = $1
 `
 
 func (q *Queries) GetRules(ctx context.Context, agentID uuid.UUID) (Rule, error) {
@@ -209,6 +210,7 @@ func (q *Queries) GetRules(ctx context.Context, agentID uuid.UUID) (Rule, error)
 		&i.AnySeller,
 		&i.BlockedCategories,
 		&i.Version,
+		&i.ConfirmAboveMicro,
 	)
 	return i, err
 }
@@ -332,7 +334,7 @@ func (q *Queries) ListAllowedSellersForOwner(ctx context.Context, ownerID uuid.U
 }
 
 const listRulesForOwner = `-- name: ListRulesForOwner :many
-select r.agent_id, r.per_purchase_micro, r.daily_micro, r.any_seller, r.blocked_categories, r.version from rules r join agents a on a.id = r.agent_id where a.owner_id = $1
+select r.agent_id, r.per_purchase_micro, r.daily_micro, r.any_seller, r.blocked_categories, r.version, r.confirm_above_micro from rules r join agents a on a.id = r.agent_id where a.owner_id = $1
 `
 
 func (q *Queries) ListRulesForOwner(ctx context.Context, ownerID uuid.UUID) ([]Rule, error) {
@@ -351,6 +353,7 @@ func (q *Queries) ListRulesForOwner(ctx context.Context, ownerID uuid.UUID) ([]R
 			&i.AnySeller,
 			&i.BlockedCategories,
 			&i.Version,
+			&i.ConfirmAboveMicro,
 		); err != nil {
 			return nil, err
 		}
@@ -363,7 +366,7 @@ func (q *Queries) ListRulesForOwner(ctx context.Context, ownerID uuid.UUID) ([]R
 }
 
 const lockAgentForOwner = `-- name: LockAgentForOwner :one
-select id, owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, status, expires_at, created_at from agents where id = $1 and owner_id = $2 for update
+select id, owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, status, expires_at, created_at from agents where id = $1 and owner_id = $2 for no key update
 `
 
 type LockAgentForOwnerParams struct {
@@ -390,7 +393,7 @@ func (q *Queries) LockAgentForOwner(ctx context.Context, arg LockAgentForOwnerPa
 }
 
 const lockAgentForRecovery = `-- name: LockAgentForRecovery :one
-select id, owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, status, expires_at, created_at from agents where id = $1 for update skip locked
+select id, owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, status, expires_at, created_at from agents where id = $1 for no key update skip locked
 `
 
 // No row means a request or another pass holds the agent: it is left to them.
@@ -467,9 +470,34 @@ func (q *Queries) SetAgentStatus(ctx context.Context, arg SetAgentStatusParams) 
 	return i, err
 }
 
+const setRulesConfirm = `-- name: SetRulesConfirm :one
+update rules set confirm_above_micro = $2 where agent_id = $1 returning agent_id, per_purchase_micro, daily_micro, any_seller, blocked_categories, version, confirm_above_micro
+`
+
+type SetRulesConfirmParams struct {
+	AgentID           uuid.UUID
+	ConfirmAboveMicro *int64
+}
+
+// Not UpdateRules: the confirm setting is not sent to the issuer, so changing it must not raise the rules version.
+func (q *Queries) SetRulesConfirm(ctx context.Context, arg SetRulesConfirmParams) (Rule, error) {
+	row := q.db.QueryRow(ctx, setRulesConfirm, arg.AgentID, arg.ConfirmAboveMicro)
+	var i Rule
+	err := row.Scan(
+		&i.AgentID,
+		&i.PerPurchaseMicro,
+		&i.DailyMicro,
+		&i.AnySeller,
+		&i.BlockedCategories,
+		&i.Version,
+		&i.ConfirmAboveMicro,
+	)
+	return i, err
+}
+
 const updateRules = `-- name: UpdateRules :one
 update rules set per_purchase_micro = $2, daily_micro = $3, any_seller = $4, blocked_categories = $5, version = version + 1
-where agent_id = $1 returning agent_id, per_purchase_micro, daily_micro, any_seller, blocked_categories, version
+where agent_id = $1 returning agent_id, per_purchase_micro, daily_micro, any_seller, blocked_categories, version, confirm_above_micro
 `
 
 type UpdateRulesParams struct {
@@ -496,6 +524,7 @@ func (q *Queries) UpdateRules(ctx context.Context, arg UpdateRulesParams) (Rule,
 		&i.AnySeller,
 		&i.BlockedCategories,
 		&i.Version,
+		&i.ConfirmAboveMicro,
 	)
 	return i, err
 }

@@ -88,6 +88,8 @@ func New(d Deps) http.Handler {
 	page("POST /agents/{id}/tasks", capForm(s.giveTask))
 	page("POST /agents/{id}/close", capForm(s.closeAgent))
 	page("POST /agents/{id}/tasks/{task}/stop", capForm(s.stopTask))
+	page("POST /agents/{id}/purchases/{purchase}/confirm", capForm(s.confirmPurchase))
+	page("POST /agents/{id}/purchases/{purchase}/reject", capForm(s.rejectPurchase))
 	// The card, connection and profile routes exist only when an issuer is offered; without one they are the page layout's 404, or the log-in page for a visitor with no session.
 	cardPage := func(pattern string, h http.HandlerFunc) {
 		if s.issuer == "" {
@@ -440,6 +442,7 @@ func (s *server) createAgent(w http.ResponseWriter, r *http.Request) {
 	form := createForm{
 		Name: strings.TrimSpace(r.PostFormValue("name")), PerPurchase: strings.TrimSpace(r.PostFormValue("per_purchase")),
 		Daily: strings.TrimSpace(r.PostFormValue("daily")), Sellers: r.PostFormValue("sellers"), AnySeller: r.PostFormValue("any_seller") != "",
+		Confirm: r.PostFormValue("confirm"), ConfirmAbove: strings.TrimSpace(r.PostFormValue("confirm_above")),
 	}
 	in := api.AgentCreate{Name: form.Name, Rules: api.RulesInput{PerPurchase: form.PerPurchase, Daily: form.Daily}}
 	if sellers := splitHosts(form.Sellers); len(sellers) > 0 {
@@ -448,6 +451,7 @@ func (s *server) createAgent(w http.ResponseWriter, r *http.Request) {
 	if form.AnySeller {
 		in.Rules.AnySeller = &form.AnySeller
 	}
+	in.Rules.Confirm, in.Rules.ConfirmAbove = confirmPatch(form.Confirm, form.ConfirmAbove)
 	status, body := s.call(r, http.MethodPost, "/v1/agents", token, formKey(r), in)
 	var created api.AgentWithKey
 	switch {
@@ -459,7 +463,7 @@ func (s *server) createAgent(w http.ResponseWriter, r *http.Request) {
 	case status >= 500:
 		s.showAgents(w, r, token, agentsPage{Form: form, Error: "The agent was not created. " + serverTrouble})
 	default:
-		s.showAgents(w, r, token, agentsPage{Form: form, Error: "The agent was not created. Check that the name is 1 to 100 characters, the amounts look like 1.50 and each seller is a host name such as seller.example."})
+		s.showAgents(w, r, token, agentsPage{Form: form, Error: "The agent was not created. Check that the name is 1 to 100 characters, the amounts look like 1.50, each seller is a host name such as seller.example and an ask-above amount is above zero."})
 	}
 }
 

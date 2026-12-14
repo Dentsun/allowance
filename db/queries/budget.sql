@@ -1,5 +1,7 @@
+-- No key update: the agent lock excludes every other agent lock, but not the key check of a row that references the agent
+-- (an event, an activity row), so a settle never queues behind a payment that holds the agent across a chain read.
 -- name: LockAgent :one
-select * from agents where id = $1 for update;
+select * from agents where id = $1 for no key update;
 
 -- name: GetPurchaseByDedupe :one
 select * from purchases where agent_id = $1 and dedupe_key = $2;
@@ -29,8 +31,8 @@ select ((select coalesce(sum(amount_micro), 0) from reservations
          where agent_id = sqlc.arg(agent_id)::uuid and status in ('pending', 'submitted')))::bigint;
 
 -- name: InsertPurchase :one
-insert into purchases (agent_id, seller_host, rail, source, dedupe_key, amount_micro, currency, status, reason, raw, task_id, created_at, request_hash)
-values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) returning *;
+insert into purchases (agent_id, seller_host, rail, source, dedupe_key, amount_micro, currency, status, reason, raw, task_id, created_at, request_hash, needs_confirmation)
+values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) returning *;
 
 -- name: InsertReservation :one
 insert into reservations (agent_id, purchase_id, source, amount_micro, usage_date)

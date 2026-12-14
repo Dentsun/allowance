@@ -47,6 +47,8 @@ func (x *run) linkPair(ctx context.Context) error {
 
 func (x *run) ownerStep(ctx context.Context, o OwnerAction) error {
 	switch {
+	case o.Webhook != "":
+		return x.setWebhook(ctx, o.Webhook)
 	case o.Connect != "":
 		id := x.agents[o.Connect]
 		allocation := o.Allocation

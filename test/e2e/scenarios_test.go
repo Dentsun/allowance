@@ -45,10 +45,11 @@ func runScenarioWith(t *testing.T, file, email string, setup func(*scenario.Runn
 	if email == "" {
 		email = "e2e-" + sc.Name + "-" + hex.EncodeToString(suffix) + "@example.com"
 	}
+	compose := scenario.ComposeFaults{File: filepath.Join("..", "..", "deploy", "compose", "compose.yml")}
 	runner := scenario.Runner{ //nolint:gosec // test password
 		Gateway: baseURL(), OwnerEmail: email, OwnerPassword: e2ePassword,
 		RPCURL: rpc, Token: devchain.LocalMockUSDC,
-		Faults: scenario.ComposeFaults{File: filepath.Join("..", "..", "deploy", "compose", "compose.yml")}, Out: testWriter{t},
+		Faults: compose, Logs: compose, Out: testWriter{t},
 	}
 	if setup != nil {
 		setup(&runner)
@@ -71,3 +72,9 @@ func TestB5_EveryRuleDeclinesAndNothingIsPaid(t *testing.T) { runScenario(t, "b5
 func TestB6_OneRequestIDPaysOnce(t *testing.T) { runScenario(t, "b6.yaml") }
 
 func TestB9_OutagesAreToldApartAndSayWhetherToRetry(t *testing.T) { runScenario(t, "b9.yaml") }
+
+// B25 waits out a confirmation: `make test-e2e` sets ALLOWANCE_CONFIRM_SECONDS to 60 for its stack, and the scenario
+// waits for the reconciler's pass after it. A plain `make up` stack (900) does not pass it.
+func TestB25_ConfirmationWaitsThenPaysRejectsAndExpires(t *testing.T) { runScenario(t, "b25.yaml") }
+
+func TestB26_PurchaseEventsReachTheWebhookSigned(t *testing.T) { runScenario(t, "b26.yaml") }

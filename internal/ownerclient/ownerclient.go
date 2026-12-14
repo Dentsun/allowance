@@ -126,10 +126,40 @@ func (c *Client) PutProfile(ctx context.Context, in api.ProfileInput) error {
 	return c.do(ctx, http.MethodPut, "/v1/profile", in, nil)
 }
 
+// PutWebhook sets the owner's webhook. The reply holds the secret, which the gateway shows only once, and each call makes a new one.
+func (c *Client) PutWebhook(ctx context.Context, url string) (api.WebhookWithSecret, error) {
+	var out api.WebhookWithSecret
+	return out, c.do(ctx, http.MethodPut, "/v1/webhook", api.WebhookInput{Url: url}, &out)
+}
+
+// GetWebhook reads the owner's webhook, without its secret. A 404 means there is none.
+func (c *Client) GetWebhook(ctx context.Context) (api.Webhook, error) {
+	var out api.Webhook
+	return out, c.do(ctx, http.MethodGet, "/v1/webhook", nil, &out)
+}
+
+// DeleteWebhook removes the owner's webhook and gives up the events still waiting to be sent.
+func (c *Client) DeleteWebhook(ctx context.Context) error {
+	return c.do(ctx, http.MethodDelete, "/v1/webhook", nil, nil)
+}
+
 // CreateAgent creates an agent. The reply holds the agent key, which the gateway shows only once.
 func (c *Client) CreateAgent(ctx context.Context, in api.AgentCreate) (api.AgentWithKey, error) {
 	var out api.AgentWithKey
 	return out, c.do(ctx, http.MethodPost, "/v1/agents", in, &out)
+}
+
+// ConfirmPurchase says yes to a purchase that waits for the owner. The gateway starts the payment and replies at once, so
+// the purchase it returns has not been paid yet.
+func (c *Client) ConfirmPurchase(ctx context.Context, id uuid.UUID) (api.Purchase, error) {
+	var out api.Purchase
+	return out, c.do(ctx, http.MethodPost, "/v1/purchases/"+id.String()+"/confirm", nil, &out)
+}
+
+// RejectPurchase says no to a purchase that waits for the owner: it is declined and nothing is paid.
+func (c *Client) RejectPurchase(ctx context.Context, id uuid.UUID) (api.Purchase, error) {
+	var out api.Purchase
+	return out, c.do(ctx, http.MethodPost, "/v1/purchases/"+id.String()+"/reject", nil, &out)
 }
 
 // ListAgents returns the owner's agents.

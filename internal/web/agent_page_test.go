@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Dentsun/allowance/internal/api"
 	"github.com/Dentsun/allowance/internal/clock"
 	"github.com/Dentsun/allowance/internal/owners"
 )
@@ -33,6 +34,7 @@ const (
 	runningJSON  = `{"id":"` + taskID + `","agent_id":"` + agentID + `","prompt":"buy the <b>NFT</b>","brain":"llm","status":"running","steps":3,"max_steps":30,"max_seconds":300,"cost":"0.10","max_cost":"0.50","spent":[],"summary":"","created_at":"2026-12-05T00:00:00Z","started_at":"2026-12-05T00:00:01Z","ended_at":null}`
 	activityJSON = `[{"id":"` + newestRow + `","task_id":"` + taskID + `","kind":"tool_call","tool":"pay_x402","input":{"url":"http://seller/x"},"output":{"status":"declined"},"created_at":"2026-12-05T00:00:03Z"},` +
 		`{"id":"0190a000-0000-7000-8000-0000000000c1","task_id":null,"kind":"task","tool":"","input":{"event":"created"},"output":{"status":"queued"},"created_at":"2026-12-05T00:00:02Z"}]`
+	waitingID    = "0190a000-0000-7000-8000-0000000000e1"
 	declinedJSON = `[{"id":"0190a000-0000-7000-8000-0000000000d1","agent_id":"` + agentID + `","seller_host":"seller.example","rail":"x402","source":"wallet","amount":"45.00","currency":"USDC","status":"declined","reason":"limit_exceeded","rule":"per_purchase_cap","subject":"","values":{"amount_micro":45000000,"cap_micro":40000000},"payment_ref":"","detail":{},"created_at":"2026-12-05T00:00:04Z","updated_at":"2026-12-05T00:00:04Z"}]`
 )
 
@@ -57,6 +59,9 @@ type agentAPI struct {
 	opening                              string // what the connect reply says became of the opening allocation, "" for allocated
 	profile                              string // the owner's checkout profile, "" for none saved
 	profileStatus                        int    // makes the profile read fail with this status, 0 for success
+	agent                                string // the agent read, "" for agentJSON
+	purchaseAgent                        string // the agent the purchase read belongs to, "" for the page's agent
+	confirmRefusal                       string // the reason confirm and reject answer 409 with, "" for success
 }
 
 const (
@@ -110,11 +115,11 @@ func (f *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(`{"issuer":"drizzle","status":"active","card":{"last4":"4242","expiry":"2812"},"opening_allocation":"` + cmp.Or(f.opening, "allocated") + `"}`))
 	case "GET ":
+		read := cmp.Or(f.agent, agentJSON)
 		if f.agentStatus != "" {
-			_, _ = w.Write([]byte(strings.Replace(agentJSON, `"active"`, `"`+f.agentStatus+`"`, 1)))
-			return
+			read = strings.Replace(read, `"active"`, `"`+f.agentStatus+`"`, 1)
 		}
-		_, _ = w.Write([]byte(agentJSON))
+		_, _ = w.Write([]byte(read))
 	case "PATCH ":
 		_, _ = w.Write([]byte(agentJSON))
 	case "DELETE ":
@@ -145,6 +150,17 @@ func (f *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_, _ = w.Write([]byte(`{}`))
+	case "GET /v1/purchases/" + waitingID:
+		_, _ = w.Write([]byte(strings.Replace(waitingJSON(time.Now().Add(10*time.Minute)), agentID, cmp.Or(f.purchaseAgent, agentID), 1)))
+	case "POST /v1/purchases/" + waitingID + "/confirm", "POST /v1/purchases/" + waitingID + "/reject":
+		if f.confirmRefusal != "" {
+			fail(http.StatusConflict, f.confirmRefusal)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/confirm") {
+			w.WriteHeader(http.StatusAccepted)
+		}
+		_, _ = w.Write([]byte(waitingJSON(time.Now().Add(10 * time.Minute))))
 	case "GET /activity":
 		_, _ = w.Write([]byte(f.activity))
 	case "GET /purchases":
@@ -1073,5 +1089,232 @@ func TestAgentPage_TodayBandHasAnInfoControl(t *testing.T) {
 		if strings.Contains(note, bad) {
 			t.Errorf("the Today note repeats %q, which a text search of the band would then find twice", bad)
 		}
+	}
+}
+
+// B26: a purchase event has no tool, so its row is labelled by its kind, as a task row is.
+func TestActivityRow_B26_LabelsByKind(t *testing.T) {
+	for _, tc := range []struct {
+		row  activityRow
+		want string
+	}{
+		{activityRow{Kind: "tool_call", Tool: "pay_x402"}, "pay_x402"},
+		{activityRow{Kind: "task"}, "task"},
+		{activityRow{Kind: "purchase"}, "purchase"},
+	} {
+		if got := tc.row.Label(); got != tc.want {
+			t.Errorf("Label of %+v = %q, want %q", tc.row, got, tc.want)
+		}
+	}
+}
+
+// waitingJSON is one purchase waiting for its owner until by, in a list with one that was paid.
+func waitingJSON(by time.Time) string {
+	return `{"id":"` + waitingID + `","agent_id":"` + agentID + `","seller_host":"nft.seller.example","rail":"x402","source":"wallet","amount":"1.50","currency":"USDC","status":"awaiting_confirmation","reason":"","payment_ref":"","detail":{},"confirm_by":"` + by.UTC().Format(time.RFC3339) + `","created_at":"2026-12-05T00:00:04Z","updated_at":"2026-12-05T00:00:04Z"}`
+}
+
+const paidJSON = `{"id":"0190a000-0000-7000-8000-0000000000d2","agent_id":"` + agentID + `","seller_host":"paid.example","rail":"x402","source":"wallet","amount":"0.50","currency":"USDC","status":"approved","reason":"","payment_ref":"0xabc","detail":{},"created_at":"2026-12-05T00:00:03Z","updated_at":"2026-12-05T00:00:03Z"}`
+
+func TestAgentPage_B25_WaitingPanelAndButtons(t *testing.T) {
+	g := newAgentRig(t)
+	g.api.purchases = "[" + waitingJSON(time.Now().Add(10*time.Minute+30*time.Second)) + "," + paidJSON + "]"
+	body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
+
+	start := strings.Index(body, "Waiting for your confirmation")
+	purchases := strings.Index(body, ">Purchases<")
+	if start < 0 || purchases < 0 || start > purchases {
+		t.Fatalf("the waiting panel (at %d) should come above the purchases (at %d)", start, purchases)
+	}
+	panel := body[start:purchases]
+	for _, want := range []string{"nft.seller.example", "1.50 USDC", "USDC wallet", "10 minutes left"} {
+		if !strings.Contains(panel, want) {
+			t.Errorf("the waiting panel lacks %q: %s", want, panel)
+		}
+	}
+	if strings.Contains(panel, "paid.example") {
+		t.Error("a paid purchase is in the waiting panel")
+	}
+	for _, verb := range []string{"confirm", "reject"} {
+		form := regexp.MustCompile(`<form[^>]*method="post"[^>]*action="/agents/` + agentID + `/purchases/` + waitingID + `/` + verb + `"[^>]*>\s*<input type="hidden" name="idem" value="[^"]+"/?>`)
+		if !form.MatchString(panel) {
+			t.Errorf("no POST form with a key for %s in the panel", verb)
+		}
+	}
+	if !strings.Contains(body, "Waiting for confirmation") {
+		t.Error("the purchases list should name the waiting status")
+	}
+	if !strings.Contains(body, `<div role="status"><p class="notice" id="purchase-update" hidden>`) || !strings.Contains(body, `href="/agents/`+agentID+`"`) {
+		t.Error("the live purchase line should sit hidden inside an always-present status region and link back to the page")
+	}
+	for _, label := range []string{`aria-label="Confirm the 1.50 USDC purchase at nft.seller.example"`, `aria-label="Reject the 1.50 USDC purchase at nft.seller.example"`} {
+		if !strings.Contains(panel, label) {
+			t.Errorf("the panel lacks %s", label)
+		}
+	}
+
+	g.api.purchases = "[" + paidJSON + "]"
+	if quiet := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String(); strings.Contains(quiet, "Waiting for your confirmation") {
+		t.Error("the panel shows with nothing waiting")
+	}
+
+	g.api.purchases = "[" + waitingJSON(time.Now().Add(-time.Minute)) + "]"
+	late := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
+	if !strings.Contains(late, "Its wait has run out") || strings.Contains(late, "/purchases/"+waitingID+"/confirm") || strings.Contains(late, "/purchases/"+waitingID+"/reject") {
+		t.Error("a wait past its deadline should say so and offer no buttons")
+	}
+}
+
+func TestAgentPage_B25_ConfirmAndRejectSendTheFormsKey(t *testing.T) {
+	g := newAgentRig(t)
+	path := "/agents/" + agentID + "/purchases/" + waitingID
+	rec := g.do(http.MethodPost, path+"/confirm", url.Values{"idem": {"k-confirm"}}, g.cookie)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Confirmed.") || g.api.keys["POST /v1/purchases/"+waitingID+"/confirm"] != "k-confirm" {
+		t.Errorf("confirm: %d key %q", rec.Code, g.api.keys["POST /v1/purchases/"+waitingID+"/confirm"])
+	}
+	rec = g.do(http.MethodPost, path+"/reject", url.Values{"idem": {"k-reject"}}, g.cookie)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Rejected.") || g.api.keys["POST /v1/purchases/"+waitingID+"/reject"] != "k-reject" {
+		t.Errorf("reject: %d key %q", rec.Code, g.api.keys["POST /v1/purchases/"+waitingID+"/reject"])
+	}
+	if rec := g.do(http.MethodPost, "/agents/"+agentID+"/purchases/not-a-uuid/confirm", url.Values{"idem": {"k"}}, g.cookie); rec.Code != http.StatusNotFound {
+		t.Errorf("a purchase that is no UUID = %d, want 404", rec.Code)
+	}
+	if rec := g.do(http.MethodPost, path+"/confirm", url.Values{"idem": {"k"}}, nil); rec.Code != http.StatusSeeOther {
+		t.Errorf("confirm with no session = %d, want a redirect to log in", rec.Code)
+	}
+}
+
+func TestAgentPage_B25_RefusalsReadAsSentences(t *testing.T) {
+	for _, tc := range []struct{ reason, want string }{
+		{"purchase_not_waiting", "no longer waiting"},
+		{"agent_not_active", "frozen, closed or expired"},
+		{"idempotency_conflict", "already submitted"},
+	} {
+		for _, verb := range []string{"confirm", "reject"} {
+			if verb == "reject" && tc.reason == "agent_not_active" {
+				continue // the API never answers a reject with it
+			}
+			g := newAgentRig(t)
+			g.api.confirmRefusal = tc.reason
+			body := g.do(http.MethodPost, "/agents/"+agentID+"/purchases/"+waitingID+"/"+verb, url.Values{"idem": {"k"}}, g.cookie).Body.String()
+			if !strings.Contains(body, tc.want) || strings.Contains(body, tc.reason) || strings.Contains(body, "Confirmed.") || strings.Contains(body, "Rejected.") {
+				t.Errorf("%s refused with %s: want a sentence with %q and no success line: %s", verb, tc.reason, tc.want, body)
+			}
+		}
+	}
+}
+
+func TestAgentPage_B25_ConfirmNeedsTheAgentInThePath(t *testing.T) {
+	for name, purchaseAgent := range map[string]string{"another agent": "0190a000-0000-7000-8000-0000000000ff"} {
+		for _, verb := range []string{"confirm", "reject"} {
+			g := newAgentRig(t)
+			g.api.purchaseAgent = purchaseAgent
+			rec := g.do(http.MethodPost, "/agents/"+agentID+"/purchases/"+waitingID+"/"+verb, url.Values{"idem": {"k"}}, g.cookie)
+			if rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "Confirmed.") || strings.Contains(rec.Body.String(), "Rejected.") {
+				t.Errorf("%s, %s = %d", name, verb, rec.Code)
+			}
+			if _, sent := g.api.keys["POST /v1/purchases/"+waitingID+"/"+verb]; sent {
+				t.Errorf("%s, %s: the answer reached the API", name, verb)
+			}
+		}
+	}
+}
+
+func TestAgentPage_B25_CreateFormDefaultsFollowRealMoney(t *testing.T) {
+	for _, tc := range []struct {
+		methods []string
+		want    string
+	}{{[]string{"wallet"}, "always"}, {[]string{"card"}, "always"}, {[]string{"wallet", "card"}, "always"}, {nil, "never"}} {
+		g := newAgentRig(t)
+		g.h = New(Deps{API: g.api, Tokens: g.api.tokens, Issuer: "drizzle", IssuerLabel: "Drizzle", RealMoney: tc.methods})
+		body := g.do(http.MethodGet, "/agents", nil, g.cookie).Body.String()
+		for _, mode := range []string{"never", "always", "above"} {
+			if got := strings.Contains(body, `<option value="`+mode+`" selected>`); got != (mode == tc.want) {
+				t.Errorf("real money %v: option %s selected = %v, want %s alone", tc.methods, mode, got, tc.want)
+			}
+		}
+	}
+}
+
+func TestTimeLeft_OneMinuteIsSingular(t *testing.T) {
+	now := time.Now()
+	for d, want := range map[time.Duration]string{90 * time.Second: "1 minute left", 10*time.Minute + time.Second: "10 minutes left", 3 * time.Hour: "3 hours left", 20 * time.Second: "Less than a minute left"} {
+		by := now.Add(d)
+		if got := timeLeft(api.Purchase{ConfirmBy: &by}, now); got != want {
+			t.Errorf("%v: %q, want %q", d, got, want)
+		}
+	}
+}
+
+func TestAgentPage_B25_RulesFormSetsConfirm(t *testing.T) {
+	post := func(extra url.Values) string {
+		g := newAgentRig(t)
+		form := url.Values{"per_purchase": {"2.00"}, "daily": {"20.00"}, "sellers": {"a.example"}, "idem": {"k"}}
+		for k, v := range extra {
+			form[k] = v
+		}
+		if rec := g.do(http.MethodPost, "/agents/"+agentID+"/rules", form, g.cookie); rec.Code != http.StatusOK {
+			t.Fatalf("rules = %d", rec.Code)
+		}
+		return g.api.bodies["PATCH /v1/agents/"+agentID]
+	}
+	for _, tc := range []struct {
+		name  string
+		form  url.Values
+		in    []string
+		notIn []string
+	}{
+		{"above", url.Values{"confirm": {"above"}, "confirm_above": {"5.00"}}, []string{`"confirm":"above"`, `"confirm_above":"5.00"`}, nil},
+		{"always", url.Values{"confirm": {"always"}, "confirm_above": {"5.00"}}, []string{`"confirm":"always"`}, []string{"confirm_above"}},
+		{"never", url.Values{"confirm": {"never"}}, []string{`"confirm":"never"`}, []string{"confirm_above"}},
+		{"not on the form", nil, nil, []string{`"confirm"`, "confirm_above"}},
+	} {
+		body := post(tc.form)
+		for _, s := range tc.in {
+			if !strings.Contains(body, s) {
+				t.Errorf("%s: %s lacks %s", tc.name, body, s)
+			}
+		}
+		for _, s := range tc.notIn {
+			if strings.Contains(body, s) {
+				t.Errorf("%s: %s has %s", tc.name, body, s)
+			}
+		}
+	}
+
+	g := newAgentRig(t)
+	g.api.agent = strings.Replace(agentJSON, `"blocked_categories":[]`, `"blocked_categories":[],"confirm":"above","confirm_above":"7.25"`, 1)
+	page := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
+	if !regexp.MustCompile(`<option value="above" selected>`).MatchString(page) || !strings.Contains(page, `name="confirm_above" value="7.25"`) {
+		t.Error("the rules form should show the saved confirm setting")
+	}
+	if !strings.Contains(page, "Ask me first") {
+		t.Error("the rules panel should say when the owner is asked")
+	}
+}
+
+func TestAgentPage_B25_PurchaseStatusText(t *testing.T) {
+	if got := purchaseStatus(api.AwaitingConfirmation); got != "Waiting for confirmation" {
+		t.Errorf("status text = %q", got)
+	}
+	if !moneyOut(api.AwaitingConfirmation) || purchaseStatusClass(api.AwaitingConfirmation) != "status-warning" {
+		t.Error("a waiting purchase holds money and is amber")
+	}
+	for reason, want := range map[string]string{
+		"confirmation_rejected": "rejected",
+		"confirmation_expired":  "not confirmed in time",
+		"seller_terms_changed":  "changed its offer",
+	} {
+		p := api.Purchase{Status: api.Declined, Reason: reason, Rule: "confirmation"}
+		if got := whyText(p); !strings.Contains(got, want) {
+			t.Errorf("%s reads %q, want %q in it", reason, got, want)
+		}
+	}
+}
+
+func TestAgentPage_B25_ActivityScriptShowsAReloadLineForPurchases(t *testing.T) {
+	g := newAgentRig(t)
+	js := g.do(http.MethodGet, "/static/activity.js", nil, nil).Body.String()
+	if !strings.Contains(js, "'purchase'") || !strings.Contains(js, "purchase-update") || strings.Contains(js, "location.reload") {
+		t.Error("activity.js should unhide #purchase-update for a purchase row and never reload by itself")
 	}
 }

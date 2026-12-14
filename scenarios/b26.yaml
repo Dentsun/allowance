@@ -1,0 +1,37 @@
+# B26: purchase events reach the owner's webhook, signed. The owner points the webhook at the sample seller's hook path,
+# which logs each delivery; each delivery step reads the seller's log and checks the signature against the secret the
+# gateway gave when the webhook was set, and the headers against the body. Three purchases give three event types: an
+# approval, a rule decline, and a purchase that waits for a confirm and then is paid.
+name: B26
+description: A purchase's events are delivered to the owner's webhook with a valid signature
+agents:
+  - id: buyer
+    rules: {per_purchase: "1.50", daily: "1.50", allowed_sellers: [seller], confirm: never}
+    fund: "5.00"
+  - id: careful
+    rules: {per_purchase: "1.50", daily: "10.00", allowed_sellers: [seller], confirm: always}
+    fund: "5.00"
+steps:
+  - owner: {webhook: "http://seller:8080/hooks/b26"}
+  - agent: buyer
+    tool: pay_x402
+    args: {url: "http://seller:8080/nft/1", request_id: b26-approved}
+    expect: {status: approved, amount: "1.50", payment_ref: "<txhash>"}
+  - {agent: buyer, delivery: {hook: b26, event: purchase.approved, request: b26-approved}}
+  # The daily limit of $1.50 is used up.
+  - agent: buyer
+    tool: pay_x402
+    args: {url: "http://seller:8080/nft/2", request_id: b26-declined}
+    expect: {status: declined, reason: limit_exceeded, purchase_id: "<nonempty>"}
+  - {agent: buyer, delivery: {hook: b26, event: purchase.declined, request: b26-declined}}
+  - agent: careful
+    tool: pay_x402
+    args: {url: "http://seller:8080/nft/3", request_id: b26-confirmed}
+    expect: {status: awaiting_confirmation, purchase_id: "<nonempty>"}
+  - {agent: careful, delivery: {hook: b26, event: purchase.awaiting_confirmation, request: b26-confirmed}}
+  - {agent: careful, owner: {confirm: b26-confirmed}}
+  - agent: careful
+    tool: pay_x402
+    args: {url: "http://seller:8080/nft/3", request_id: b26-confirmed}
+    expect: {status: approved, payment_ref: "<txhash>"}
+  - {agent: careful, delivery: {hook: b26, event: purchase.approved, request: b26-confirmed}}

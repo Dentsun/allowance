@@ -59,6 +59,7 @@ The runner routes take an agent key, not an owner token. Idempotency rows are ke
 - `tool_call`: one row per call.
 - `task`: one row per change. Changes are created, claimed, started, stopped, done, `limit_reached` and each cost report.
 - Every row is written through `tasks.Service.Record`, which redacts.
+- ADR 0091 adds a third kind, `purchase`: one row per purchase event.
 
 **The runner contract.** These routes sit outside `/v1`, as `/mcp` does, and are not in `openapi.yaml`.
 - `POST /runner/tasks/claim` with `{}`. It answers 200 with the owner API's `Task` JSON, or 404 when nothing is queued. A task already running is not queued, so two runners cannot drive one task.

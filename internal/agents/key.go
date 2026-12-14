@@ -32,14 +32,23 @@ type Key struct {
 	Prefix string
 }
 
-// NewKey returns "alw_" followed by 32 random bytes in base62, zero padded to a fixed width.
-func NewKey() (Key, error) {
+// NewToken returns prefix followed by 32 random bytes in base62, zero padded to a fixed width. Agent keys and webhook
+// secrets are made this way.
+func NewToken(prefix string) (string, error) {
 	var b [32]byte
 	if _, err := rand.Read(b[:]); err != nil {
-		return Key{}, err
+		return "", err
 	}
 	body := new(big.Int).SetBytes(b[:]).Text(62)
-	plain := keyPrefix + strings.Repeat("0", keyBodyLen-len(body)) + body
+	return prefix + strings.Repeat("0", keyBodyLen-len(body)) + body, nil
+}
+
+// NewKey returns "alw_" followed by 32 random bytes in base62, zero padded to a fixed width.
+func NewKey() (Key, error) {
+	plain, err := NewToken(keyPrefix)
+	if err != nil {
+		return Key{}, err
+	}
 	h := sha256.Sum256([]byte(plain))
 	return Key{Plain: plain, Hash: h[:], Prefix: plain[:storedPrefix]}, nil
 }

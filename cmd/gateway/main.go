@@ -19,6 +19,7 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/rpc"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/time/rate"
 
@@ -29,6 +30,7 @@ import (
 	"github.com/Dentsun/allowance/internal/config"
 	"github.com/Dentsun/allowance/internal/connections"
 	"github.com/Dentsun/allowance/internal/db"
+	"github.com/Dentsun/allowance/internal/events"
 	"github.com/Dentsun/allowance/internal/issuer"
 	"github.com/Dentsun/allowance/internal/issuer/drizzle"
 	"github.com/Dentsun/allowance/internal/links"
@@ -44,6 +46,9 @@ import (
 
 // linkSyncInterval is how often the links of agents whose issuer lags behind are brought up to date.
 const linkSyncInterval = 30 * time.Second
+
+// webhookSendInterval is how often events due for delivery are sent to the owners' webhooks.
+const webhookSendInterval = 5 * time.Second
 
 // issuerKind is one card issuer adapter the gateway has. Label is the name pages show and Test says the issuer is a
 // test service, not one that moves real money.
@@ -157,6 +162,13 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	// Hosted, webhooks are off (ADR 0091): no keystore, so the routes answer 503 and no job runs.
+	var webhookSecrets wallet.Keystore
+	if !cfg.Hosted {
+		if webhookSecrets, err = wallet.NewKeystore(cfg.MasterKey, "webhook secrets"); err != nil {
+			return err
+		}
+	}
 	owners.WarmUp()
 	// Before any outbound client is built: they read the tracer provider and propagator as they are made (ADR 0043).
 	shutdownTraces, err := telemetry.Setup(context.Background(), "allowance-gateway")
@@ -240,7 +252,7 @@ func run() error {
 	} else {
 		slog.Info("withdrawals on", "relayer_mode", relayer.Mode())
 	}
-	settings := purchases.Settings{ChainID: cfg.ChainID, Token: cfg.TokenAddress, HTTPHosts: cfg.SellerHTTPHosts, PaymentProviders: cfg.PaymentProviders, Cards: agentLinks, Relayer: relayer}
+	settings := purchases.Settings{ChainID: cfg.ChainID, Token: cfg.TokenAddress, HTTPHosts: cfg.SellerHTTPHosts, PaymentProviders: cfg.PaymentProviders, Cards: agentLinks, Relayer: relayer, ConfirmWait: cfg.ConfirmWait}
 	// Never log the pool key or its address (ADR 0055). Off, the reconciler fails any grant left pending with pool_empty.
 	var faucet *api.Faucet
 	if cfg.FaucetOn() {
@@ -263,6 +275,10 @@ func run() error {
 	// Before the router, so the activity streams end on shutdown instead of holding srv.Shutdown to its deadline.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// The background jobs write to the pool, so they must have stopped before the deferred pool.Close runs. A confirmed
+	// purchase's payment is one of them, and none starts once shutdown has begun (ADR 0090).
+	jobsCtx, stopJobs := context.WithCancel(ctx)
+	jobs := &jobTracker{}
 	// One agent limiter serves /mcp and the runner routes, so an agent has one allowance across both.
 	agentLimit := ratelimit.New(rate.Limit(cfg.AgentRPS), cfg.AgentBurst, clock.System{})
 	signupLimit := ratelimit.New(rate.Every(time.Hour/time.Duration(cfg.SignupPerHour)), cfg.SignupPerHour, clock.System{})
@@ -271,6 +287,14 @@ func run() error {
 	loginEmailLimit := ratelimit.New(loginEvery, cfg.LoginPerHour, clock.System{})
 	router := api.NewRouter(api.Deps{Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: fpKey, Replies: replies, Wallets: wallets,
 		Issuers: issuers, KnownIssuers: knownIssuers, IssuerSecrets: issuerSecrets, Links: agentLinks, Tasks: taskSvc, Balances: balances, Done: ctx.Done(), Withdrawals: pay, Faucet: faucet,
+		Webhooks: webhookSecrets, WebhooksHTTP: cfg.Env == "local", RealMoney: len(methods) > 0,
+		ResumePayment: func(id uuid.UUID) bool {
+			return jobsCtx.Err() == nil && jobs.Go(func() {
+				if err := pay.Resume(jobsCtx, id); err != nil {
+					slog.Error("resume confirmed payment", "purchase_id", id, "error", err)
+				}
+			})
+		},
 		SignupLimit: signupLimit, AgentLimit: agentLimit, TrustedProxies: cfg.TrustedProxies,
 		LoginAddressLimit: loginAddressLimit, LoginEmailLimit: loginEmailLimit,
 		MCP: mcp.NewHandler(mcp.Deps{Pool: pool, Pay: pay, Reader: balances, Tasks: taskSvc, Limit: agentLimit, Cards: offeredName != ""})})
@@ -280,9 +304,6 @@ func run() error {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
-	// The background jobs write to the pool, so they must have stopped before the deferred pool.Close runs.
-	jobsCtx, stopJobs := context.WithCancel(ctx)
-	var jobs sync.WaitGroup
 	jobs.Go(func() { purchases.NewReconciler(pay).Run(jobsCtx) })
 	jobs.Go(func() { purchases.NewReconciler(pay).RunRefunds(jobsCtx, cfg.RefundCheckInterval) })
 	jobs.Go(func() { api.RunIdempotencySweep(jobsCtx, pool, clock.System{}, time.Hour) })
@@ -292,6 +313,10 @@ func run() error {
 	})
 	jobs.Go(func() { agentLinks.Run(jobsCtx, linkSyncInterval) })
 	jobs.Go(func() { agentLinks.RunRecovery(jobsCtx, time.Minute) })
+	if webhookSecrets != nil {
+		sender := events.NewDeliverer(pool, clock.System{}, webhookSecrets, events.NewClient(cfg.Env == "local"), cfg.Env == "local")
+		jobs.Go(func() { sender.Run(jobsCtx, webhookSendInterval) })
+	}
 	defer func() {
 		stopJobs()
 		jobs.Wait()
@@ -310,4 +335,31 @@ func run() error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	return srv.Shutdown(shutdownCtx)
+}
+
+// jobTracker runs the gateway's background jobs and waits for them. Once Wait has begun it starts no new job, so no job
+// can join the wait group after the wait has started.
+type jobTracker struct {
+	mu     sync.Mutex
+	wg     sync.WaitGroup
+	closed bool
+}
+
+// Go runs fn in the background and reports false, running nothing, once Wait has begun.
+func (t *jobTracker) Go(fn func()) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closed {
+		return false
+	}
+	t.wg.Go(fn)
+	return true
+}
+
+// Wait refuses new jobs and returns when the running ones have ended.
+func (t *jobTracker) Wait() {
+	t.mu.Lock()
+	t.closed = true
+	t.mu.Unlock()
+	t.wg.Wait()
 }

@@ -31,11 +31,15 @@ const usage = `usage: allowancectl <command>
 
   signup                                     create the owner account
   agent create --name N --per-purchase 1.50 --daily 10.00 [--seller host[,host]] [--any-seller] [--expires-in 24h]
+                     [--confirm never|always|above [--confirm-above 5.00]]
   agent list
   agent freeze <id> | unfreeze <id>
   agent allow-seller <id> <host>
   agent withdraw <id> <to-address> <amount> [--key K]   withdraw USDC from the agent's wallet
   agent withdrawals <id>
+  purchase confirm <id> | reject <id>        answer a purchase that waits for you
+  webhook set <url>                          send purchase events to this URL; the signing secret is shown once
+  webhook show | remove
   fund <wallet-address> <amount>             mint mock USDC on the local chain (demo only)
   quickstart                                 make an owner and a funded test agent, print the connect command (demo only)
 
@@ -77,6 +81,16 @@ func run(ctx context.Context, args []string, getenv func(string) string, out io.
 		}
 		_, _ = fmt.Fprintln(out, "signed up", email)
 		return nil
+	case args[0] == "webhook" && len(args) > 1:
+		if err := c.Login(ctx, email, password); err != nil {
+			return err
+		}
+		return webhookCommand(ctx, c, args[1], args[2:], out)
+	case args[0] == "purchase" && len(args) == 3:
+		if err := c.Login(ctx, email, password); err != nil {
+			return err
+		}
+		return purchaseCommand(ctx, c, args[1:], out)
 	case args[0] == "agent" && len(args) > 1:
 		if err := c.Login(ctx, email, password); err != nil {
 			return err
@@ -84,6 +98,60 @@ func run(ctx context.Context, args []string, getenv func(string) string, out io.
 		return agentCommand(ctx, c, args[1], args[2:], out)
 	}
 	return errors.New(usage)
+}
+
+func purchaseCommand(ctx context.Context, c *ownerclient.Client, args []string, out io.Writer) error {
+	verb, arg := args[0], args[1] //nolint:gosec // run passes exactly two arguments
+	id, err := uuid.Parse(arg)
+	if err != nil {
+		return err
+	}
+	var p api.Purchase
+	switch verb {
+	case "confirm":
+		p, err = c.ConfirmPurchase(ctx, id)
+	case "reject":
+		p, err = c.RejectPurchase(ctx, id)
+	default:
+		return errors.New(usage)
+	}
+	if err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(out, "%s is %s\n", p.Id, p.Status)
+	return nil
+}
+
+func webhookCommand(ctx context.Context, c *ownerclient.Client, verb string, args []string, out io.Writer) error {
+	if verb == "set" && len(args) != 1 {
+		return errors.New(usage)
+	}
+	switch {
+	case verb == "set":
+		w, err := c.PutWebhook(ctx, args[0])
+		if err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(out, "webhook  %s\nsecret   %s\n(the secret is not shown again; set the webhook again to get a new one)\n", w.Url, w.Secret)
+	case verb == "show" && len(args) == 0:
+		w, err := c.GetWebhook(ctx)
+		if ownerclient.IsStatus(err, http.StatusNotFound) {
+			_, _ = fmt.Fprintln(out, "no webhook is set")
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(out, "webhook  %s\nset      %s\n", w.Url, w.CreatedAt.Format(time.RFC3339))
+	case verb == "remove" && len(args) == 0:
+		if err := c.DeleteWebhook(ctx); err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintln(out, "webhook removed")
+	default:
+		return errors.New(usage)
+	}
+	return nil
 }
 
 func agentCommand(ctx context.Context, c *ownerclient.Client, verb string, args []string, out io.Writer) error {
@@ -213,6 +281,8 @@ func create(ctx context.Context, c *ownerclient.Client, args []string, out io.Wr
 	sellers := fs.String("seller", "", "allowed seller host names, comma separated")
 	anySeller := fs.Bool("any-seller", false, "allow any seller")
 	expires := fs.Duration("expires-in", 0, "expire the agent after this long")
+	confirm := fs.String("confirm", "", "never, always or above: whether a purchase waits for you; the default is always with real money on, else never")
+	confirmAbove := fs.String("confirm-above", "", "with --confirm above, the amount over which a purchase waits, such as 5.00")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -226,6 +296,13 @@ func create(ctx context.Context, c *ownerclient.Client, args []string, out io.Wr
 	}
 	if *anySeller {
 		in.Rules.AnySeller = anySeller
+	}
+	if *confirm != "" {
+		mode := api.ConfirmMode(*confirm)
+		in.Rules.Confirm = &mode
+	}
+	if *confirmAbove != "" {
+		in.Rules.ConfirmAbove = confirmAbove
 	}
 	if *expires > 0 {
 		at := time.Now().Add(*expires)

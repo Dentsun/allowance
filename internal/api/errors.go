@@ -14,6 +14,8 @@ const (
 	reasonMethodNotAllowed    = "method_not_allowed"
 	reasonEmailTaken          = "email_taken"
 	reasonAgentClosed         = "agent_closed"
+	reasonAgentNotActive      = "agent_not_active"
+	reasonPurchaseNotWaiting  = "purchase_not_waiting"
 	reasonIdempotencyConflict = "idempotency_conflict"
 	reasonPreconditionFailed  = "precondition_failed"
 	reasonRequestTooLarge     = "request_too_large"
@@ -32,6 +34,7 @@ const (
 	reasonBalanceUnavailable  = "balance_unavailable"
 	reasonInsufficientWallet  = "insufficient_wallet_funds"
 	reasonWithdrawalsOff      = "withdrawals_off"
+	reasonWebhooksOff         = "webhooks_off"
 	reasonChainUnavailable    = "chain_unavailable"
 	reasonTooManySignups      = "too_many_signups"
 	reasonTooManyLogins       = "too_many_logins"
@@ -47,6 +50,8 @@ var messages = map[string]string{ //nolint:gosec // fixed sentences, not credent
 	reasonMethodNotAllowed:    "This method is not allowed on this path.",
 	reasonEmailTaken:          "An owner with this email already exists.",
 	reasonAgentClosed:         "This agent is closed.",
+	reasonAgentNotActive:      "This agent is frozen, closed or expired, so its purchase keeps waiting.",
+	reasonPurchaseNotWaiting:  "This purchase is not waiting for a confirmation, or its wait has run out.",
 	reasonIdempotencyConflict: "This Idempotency-Key was already used for a different request.",
 	reasonPreconditionFailed:  "The allowed-seller list changed since it was read. Read the agent again and retry.",
 	reasonRequestTooLarge:     "The request body is too large.",
@@ -65,6 +70,7 @@ var messages = map[string]string{ //nolint:gosec // fixed sentences, not credent
 	reasonBalanceUnavailable:  "The wallet balance could not be read in time. Try again.",
 	reasonInsufficientWallet:  "The wallet balance, less open reservations and pending withdrawals, is below this amount.",
 	reasonWithdrawalsOff:      "Withdrawals are not available on this gateway.",
+	reasonWebhooksOff:         "Webhooks are not available on this gateway.",
 	reasonChainUnavailable:    "The chain could not be read. Try again.",
 	reasonTooManySignups:      "Too many sign-ups from this address. Try again later.",
 	reasonTooManyLogins:       "Too many log-in attempts. Try again later.",

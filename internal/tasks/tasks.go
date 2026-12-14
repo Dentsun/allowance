@@ -36,10 +36,12 @@ const (
 	BrainOutside = "outside"
 )
 
-// Activity kinds: one tool_call row per tools/call, and one task row per change to a task.
+// Activity kinds: one tool_call row per tools/call, one task row per change to a task, and one purchase row per
+// purchase event (ADR 0083).
 const (
 	KindToolCall = "tool_call"
 	KindTask     = "task"
+	KindPurchase = "purchase"
 )
 
 var (
@@ -259,8 +261,12 @@ type Entry struct {
 	Output  any
 }
 
-// Record writes one activity row. It is the only way rows are written, and both input and output pass Redact.
-func (s *Service) Record(ctx context.Context, q *db.Queries, e Entry) error {
+// Record writes one activity row; see the package-level Record.
+func (s *Service) Record(ctx context.Context, q *db.Queries, e Entry) error { return Record(ctx, q, e) }
+
+// Record writes one activity row. It is the only way rows are written, and both input and output pass Redact. The
+// package function serves a caller with no Service, such as the purchase events.
+func Record(ctx context.Context, q *db.Queries, e Entry) error {
 	in, err := jsonObject(e.Input)
 	if err != nil {
 		return err

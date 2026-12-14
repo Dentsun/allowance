@@ -137,6 +137,7 @@ func TestV1_MutatingRoutesNeedAnIdempotencyKey(t *testing.T) {
 	e := newEnv(t)
 	ownerID, token := e.signUp("a@example.com")
 	agent := e.insertAgent(ownerID)
+	purchase := e.insertPurchase(agent)
 	n := 0
 	for _, r := range e.routesUnder("/v1/") {
 		method := r[0]
@@ -144,7 +145,11 @@ func TestV1_MutatingRoutesNeedAnIdempotencyKey(t *testing.T) {
 			continue
 		}
 		n++
-		path := strings.NewReplacer("{id}", agent.String(), "{issuer}", "drizzle").Replace(r[1])
+		id := agent
+		if strings.HasPrefix(r[1], "/v1/purchases/") {
+			id = purchase // the scope check answers 404 for an ID that is not the owner's, before the key is read
+		}
+		path := strings.NewReplacer("{id}", id.String(), "{issuer}", "drizzle").Replace(r[1])
 		for name, key := range map[string]string{"no key": "", "256 bytes": strings.Repeat("k", 256), "space": "has space"} {
 			rec := e.call(method, path, token, key, "{}")
 			if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"invalid_request"`) {
@@ -152,7 +157,7 @@ func TestV1_MutatingRoutesNeedAnIdempotencyKey(t *testing.T) {
 			}
 		}
 	}
-	if n != 17 {
+	if n != 21 {
 		t.Errorf("checked only %d mutating routes", n)
 	}
 }

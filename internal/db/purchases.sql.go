@@ -12,10 +12,53 @@ import (
 	"github.com/google/uuid"
 )
 
-const finishPurchase = `-- name: FinishPurchase :execrows
+const confirmPurchase = `-- name: ConfirmPurchase :one
+update purchases set status = 'reserved', confirmed_at = $1::timestamptz, updated_at = $1::timestamptz
+where id = $2 and status = 'awaiting_confirmation' and confirm_by > $1::timestamptz returning id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, signed_payment, raw, created_at, updated_at, request_hash, needs_confirmation, confirmed_at, confirm_by, confirm_state
+`
+
+type ConfirmPurchaseParams struct {
+	Now time.Time
+	ID  uuid.UUID
+}
+
+// The owner's yes. The new updated_at keeps the reconciler from expiring the purchase mid-payment. No row means the
+// purchase is not waiting or its wait is over.
+func (q *Queries) ConfirmPurchase(ctx context.Context, arg ConfirmPurchaseParams) (Purchase, error) {
+	row := q.db.QueryRow(ctx, confirmPurchase, arg.Now, arg.ID)
+	var i Purchase
+	err := row.Scan(
+		&i.ID,
+		&i.AgentID,
+		&i.TaskID,
+		&i.SellerHost,
+		&i.Rail,
+		&i.Source,
+		&i.DedupeKey,
+		&i.AmountMicro,
+		&i.Currency,
+		&i.Items,
+		&i.Status,
+		&i.Reason,
+		&i.PaymentRef,
+		&i.OrderID,
+		&i.SignedPayment,
+		&i.Raw,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.RequestHash,
+		&i.NeedsConfirmation,
+		&i.ConfirmedAt,
+		&i.ConfirmBy,
+		&i.ConfirmState,
+	)
+	return i, err
+}
+
+const finishPurchase = `-- name: FinishPurchase :one
 update purchases set status = $1, reason = $2, payment_ref = $3,
-  order_id = $4, raw = raw || $5::jsonb, updated_at = $6
-where id = $7 and status = $8
+  order_id = $4, raw = raw || $5::jsonb, updated_at = $6, confirm_state = null
+where id = $7 and status = $8 returning id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, signed_payment, raw, created_at, updated_at, request_hash, needs_confirmation, confirmed_at, confirm_by, confirm_state
 `
 
 type FinishPurchaseParams struct {
@@ -29,8 +72,9 @@ type FinishPurchaseParams struct {
 	OldStatus  string
 }
 
-func (q *Queries) FinishPurchase(ctx context.Context, arg FinishPurchaseParams) (int64, error) {
-	result, err := q.db.Exec(ctx, finishPurchase,
+// No row means another settler moved the purchase first. The row it returns is the one the event reports.
+func (q *Queries) FinishPurchase(ctx context.Context, arg FinishPurchaseParams) (Purchase, error) {
+	row := q.db.QueryRow(ctx, finishPurchase,
 		arg.NewStatus,
 		arg.Reason,
 		arg.PaymentRef,
@@ -40,10 +84,33 @@ func (q *Queries) FinishPurchase(ctx context.Context, arg FinishPurchaseParams) 
 		arg.ID,
 		arg.OldStatus,
 	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+	var i Purchase
+	err := row.Scan(
+		&i.ID,
+		&i.AgentID,
+		&i.TaskID,
+		&i.SellerHost,
+		&i.Rail,
+		&i.Source,
+		&i.DedupeKey,
+		&i.AmountMicro,
+		&i.Currency,
+		&i.Items,
+		&i.Status,
+		&i.Reason,
+		&i.PaymentRef,
+		&i.OrderID,
+		&i.SignedPayment,
+		&i.Raw,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.RequestHash,
+		&i.NeedsConfirmation,
+		&i.ConfirmedAt,
+		&i.ConfirmBy,
+		&i.ConfirmState,
+	)
+	return i, err
 }
 
 const getAllowedSellerPayee = `-- name: GetAllowedSellerPayee :one
@@ -62,9 +129,34 @@ func (q *Queries) GetAllowedSellerPayee(ctx context.Context, arg GetAllowedSelle
 	return payee_address, err
 }
 
+const getConfirmedPurchase = `-- name: GetConfirmedPurchase :one
+select id, agent_id, amount_micro, confirm_state from purchases
+where id = $1 and status = 'reserved' and confirmed_at is not null and confirm_state is not null
+`
+
+type GetConfirmedPurchaseRow struct {
+	ID           uuid.UUID
+	AgentID      uuid.UUID
+	AmountMicro  int64
+	ConfirmState []byte
+}
+
+// A purchase that was confirmed and is not yet paid, with the sealed state its payment resumes from.
+func (q *Queries) GetConfirmedPurchase(ctx context.Context, id uuid.UUID) (GetConfirmedPurchaseRow, error) {
+	row := q.db.QueryRow(ctx, getConfirmedPurchase, id)
+	var i GetConfirmedPurchaseRow
+	err := row.Scan(
+		&i.ID,
+		&i.AgentID,
+		&i.AmountMicro,
+		&i.ConfirmState,
+	)
+	return i, err
+}
+
 const getPurchase = `-- name: GetPurchase :one
 
-select id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, raw, created_at, updated_at
+select id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, raw, created_at, updated_at, confirm_by
 from purchases where id = $1
 `
 
@@ -86,10 +178,13 @@ type GetPurchaseRow struct {
 	Raw         []byte
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
+	ConfirmBy   *time.Time
 }
 
 // Reads never select signed_payment, except GetPurchaseSignedPayment: only the checkout reconciler reads the sealed
-// payment token back, to replay the complete call it was sent with.
+// payment token back, to replay the complete call it was sent with. Nor do they select confirm_state, the sealed state
+// a waiting purchase resumes from: it is never selected by a read the API or an event serializes, and only
+// GetConfirmedPurchase reads it, for the payment that starts after a confirm.
 func (q *Queries) GetPurchase(ctx context.Context, id uuid.UUID) (GetPurchaseRow, error) {
 	row := q.db.QueryRow(ctx, getPurchase, id)
 	var i GetPurchaseRow
@@ -111,12 +206,13 @@ func (q *Queries) GetPurchase(ctx context.Context, id uuid.UUID) (GetPurchaseRow
 		&i.Raw,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ConfirmBy,
 	)
 	return i, err
 }
 
 const getPurchaseByRequest = `-- name: GetPurchaseByRequest :one
-select id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, raw, created_at, updated_at, request_hash
+select id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, raw, created_at, updated_at, confirm_by, request_hash
 from purchases where agent_id = $1 and dedupe_key = $2
 `
 
@@ -143,6 +239,7 @@ type GetPurchaseByRequestRow struct {
 	Raw         []byte
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
+	ConfirmBy   *time.Time
 	RequestHash []byte
 }
 
@@ -167,13 +264,14 @@ func (q *Queries) GetPurchaseByRequest(ctx context.Context, arg GetPurchaseByReq
 		&i.Raw,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ConfirmBy,
 		&i.RequestHash,
 	)
 	return i, err
 }
 
 const getPurchaseForOwner = `-- name: GetPurchaseForOwner :one
-select p.id, p.agent_id, p.task_id, p.seller_host, p.rail, p.source, p.dedupe_key, p.amount_micro, p.currency, p.items, p.status, p.reason, p.payment_ref, p.order_id, p.raw, p.created_at, p.updated_at
+select p.id, p.agent_id, p.task_id, p.seller_host, p.rail, p.source, p.dedupe_key, p.amount_micro, p.currency, p.items, p.status, p.reason, p.payment_ref, p.order_id, p.raw, p.created_at, p.updated_at, p.confirm_by
 from purchases p join agents a on a.id = p.agent_id
 where p.id = $1 and a.owner_id = $2
 `
@@ -201,6 +299,7 @@ type GetPurchaseForOwnerRow struct {
 	Raw         []byte
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
+	ConfirmBy   *time.Time
 }
 
 func (q *Queries) GetPurchaseForOwner(ctx context.Context, arg GetPurchaseForOwnerParams) (GetPurchaseForOwnerRow, error) {
@@ -224,6 +323,7 @@ func (q *Queries) GetPurchaseForOwner(ctx context.Context, arg GetPurchaseForOwn
 		&i.Raw,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ConfirmBy,
 	)
 	return i, err
 }
@@ -251,7 +351,7 @@ func (q *Queries) GetWalletKey(ctx context.Context, ref string) ([]byte, error) 
 }
 
 const listDuePurchases = `-- name: ListDuePurchases :many
-select id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, raw, created_at, updated_at
+select id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, raw, created_at, updated_at, confirm_by
 from purchases where status in ('reserved', 'paying') and updated_at < $1
   and (updated_at, id) > ($2::timestamptz, $3::uuid)
   and (rail = 'x402' or status = 'reserved'
@@ -284,6 +384,7 @@ type ListDuePurchasesRow struct {
 	Raw         []byte
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
+	ConfirmBy   *time.Time
 }
 
 // A paying checkout is due only once its token has expired, so rows not yet due never fill the batch. The reconciler
@@ -320,6 +421,7 @@ func (q *Queries) ListDuePurchases(ctx context.Context, arg ListDuePurchasesPara
 			&i.Raw,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.ConfirmBy,
 		); err != nil {
 			return nil, err
 		}
@@ -331,8 +433,41 @@ func (q *Queries) ListDuePurchases(ctx context.Context, arg ListDuePurchasesPara
 	return items, nil
 }
 
+const listExpiredConfirmations = `-- name: ListExpiredConfirmations :many
+select p.id, (a.status = 'closed')::boolean as agent_closed from purchases p join agents a on a.id = p.agent_id
+where p.status = 'awaiting_confirmation' and (p.confirm_by <= $1::timestamptz or a.status = 'closed')
+order by p.confirm_by, p.id limit 100
+`
+
+type ListExpiredConfirmationsRow struct {
+	ID          uuid.UUID
+	AgentClosed bool
+}
+
+// Waiting purchases whose wait is over, and those of a closed agent: a purchase parked after the close committed is not
+// in the close's list, so this is where it ends.
+func (q *Queries) ListExpiredConfirmations(ctx context.Context, now time.Time) ([]ListExpiredConfirmationsRow, error) {
+	rows, err := q.db.Query(ctx, listExpiredConfirmations, now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListExpiredConfirmationsRow
+	for rows.Next() {
+		var i ListExpiredConfirmationsRow
+		if err := rows.Scan(&i.ID, &i.AgentClosed); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPurchasesForAgent = `-- name: ListPurchasesForAgent :many
-select p.id, p.agent_id, p.task_id, p.seller_host, p.rail, p.source, p.dedupe_key, p.amount_micro, p.currency, p.items, p.status, p.reason, p.payment_ref, p.order_id, p.raw, p.created_at, p.updated_at
+select p.id, p.agent_id, p.task_id, p.seller_host, p.rail, p.source, p.dedupe_key, p.amount_micro, p.currency, p.items, p.status, p.reason, p.payment_ref, p.order_id, p.raw, p.created_at, p.updated_at, p.confirm_by
 from purchases p join agents a on a.id = p.agent_id
 where p.agent_id = $1 and a.owner_id = $2 order by p.id desc limit $3
 `
@@ -361,6 +496,7 @@ type ListPurchasesForAgentRow struct {
 	Raw         []byte
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
+	ConfirmBy   *time.Time
 }
 
 func (q *Queries) ListPurchasesForAgent(ctx context.Context, arg ListPurchasesForAgentParams) ([]ListPurchasesForAgentRow, error) {
@@ -390,6 +526,7 @@ func (q *Queries) ListPurchasesForAgent(ctx context.Context, arg ListPurchasesFo
 			&i.Raw,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.ConfirmBy,
 		); err != nil {
 			return nil, err
 		}
@@ -443,9 +580,35 @@ func (q *Queries) ListRefundCandidates(ctx context.Context, approvedAfter time.T
 	return items, nil
 }
 
+const listWaitingForAgent = `-- name: ListWaitingForAgent :many
+select id from purchases where agent_id = $1 and status = 'awaiting_confirmation' order by id for update
+`
+
+// Locked in id order, so closing an agent holds every waiting row before it touches a reservation or a usage row, as a
+// reject or an expiry of one of them does not wait on it the other way round.
+func (q *Queries) ListWaitingForAgent(ctx context.Context, agentID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listWaitingForAgent, agentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const markPurchasePaying = `-- name: MarkPurchasePaying :execrows
 update purchases set status = 'paying', signed_payment = $1, raw = raw || $2::jsonb, updated_at = $3
-where id = $4 and status = 'reserved'
+where id = $4 and status = 'reserved' and (not needs_confirmation or confirmed_at is not null)
 `
 
 type MarkPurchasePayingParams struct {
@@ -455,7 +618,8 @@ type MarkPurchasePayingParams struct {
 	ID            uuid.UUID
 }
 
-// 0 rows means another settler moved the purchase first.
+// 0 rows means another settler moved the purchase first, or the purchase needs a confirmation it has not had (P7): this
+// statement is where the database refuses an unconfirmed payment, before the x402 paid request and the card complete call.
 func (q *Queries) MarkPurchasePaying(ctx context.Context, arg MarkPurchasePayingParams) (int64, error) {
 	result, err := q.db.Exec(ctx, markPurchasePaying,
 		arg.SignedPayment,
@@ -467,6 +631,57 @@ func (q *Queries) MarkPurchasePaying(ctx context.Context, arg MarkPurchasePaying
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const parkPurchase = `-- name: ParkPurchase :one
+update purchases set status = 'awaiting_confirmation', confirm_by = $1::timestamptz, confirm_state = $2,
+  updated_at = $3::timestamptz
+where id = $4 and status = 'reserved' and needs_confirmation and confirmed_at is null returning id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, signed_payment, raw, created_at, updated_at, request_hash, needs_confirmation, confirmed_at, confirm_by, confirm_state
+`
+
+type ParkPurchaseParams struct {
+	ConfirmBy    time.Time
+	ConfirmState []byte
+	Now          time.Time
+	ID           uuid.UUID
+}
+
+// The purchase waits for its owner (ADR 0090). The reservation is untouched. No row means another settler moved the
+// purchase first.
+func (q *Queries) ParkPurchase(ctx context.Context, arg ParkPurchaseParams) (Purchase, error) {
+	row := q.db.QueryRow(ctx, parkPurchase,
+		arg.ConfirmBy,
+		arg.ConfirmState,
+		arg.Now,
+		arg.ID,
+	)
+	var i Purchase
+	err := row.Scan(
+		&i.ID,
+		&i.AgentID,
+		&i.TaskID,
+		&i.SellerHost,
+		&i.Rail,
+		&i.Source,
+		&i.DedupeKey,
+		&i.AmountMicro,
+		&i.Currency,
+		&i.Items,
+		&i.Status,
+		&i.Reason,
+		&i.PaymentRef,
+		&i.OrderID,
+		&i.SignedPayment,
+		&i.Raw,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.RequestHash,
+		&i.NeedsConfirmation,
+		&i.ConfirmedAt,
+		&i.ConfirmBy,
+		&i.ConfirmState,
+	)
+	return i, err
 }
 
 const storePurchaseReply = `-- name: StorePurchaseReply :execrows

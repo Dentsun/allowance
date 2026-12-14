@@ -1,5 +1,5 @@
 // Package secretscan looks for secrets in text a run produced: tool results, activity rows and gateway logs (P4). It
-// finds the exact values it is told about, and anything shaped like an agent key, a JWT or a card number. A Finding
+// finds the exact values it is told about, and anything shaped like an agent key, a webhook secret, a JWT or a card number. A Finding
 // says where and what kind, never the value, so a failing scan does not copy the leak into the test output.
 package secretscan
 
@@ -11,9 +11,10 @@ import (
 
 // Kinds of finding for a value that matched by its shape.
 const (
-	KindAgentKey   = "agent key"
-	KindJWT        = "jwt"
-	KindCardNumber = "card number"
+	KindAgentKey      = "agent key"
+	KindWebhookSecret = "webhook secret"
+	KindJWT           = "jwt"
+	KindCardNumber    = "card number"
 )
 
 // minKnownLen keeps a blank or tiny known value from matching everything.
@@ -26,7 +27,8 @@ var (
 	JWT  = regexp.MustCompile(`eyJ[0-9A-Za-z_-]*\.[0-9A-Za-z_-]+\.[0-9A-Za-z_-]*`)
 	Card = regexp.MustCompile(`\b(?:\d{13,19}|\d{4} \d{4} \d{4} \d{4}(?: \d{3})?|\d{4}-\d{4}-\d{4}-\d{4}(?:-\d{3})?|\d{4} \d{6} \d{5}|\d{4}-\d{6}-\d{5})\b`)
 	// A whole key, so the 8-character prefix the gateway stores and shows is not a finding.
-	agentKey = regexp.MustCompile(`alw_[0-9A-Za-z]{43}`)
+	agentKey      = regexp.MustCompile(`alw_[0-9A-Za-z]{43}`)
+	webhookSecret = regexp.MustCompile(`whsec_[0-9A-Za-z]{43}`)
 )
 
 // Source is one named piece of text to scan.
@@ -84,6 +86,7 @@ func shapes(source string, line int, text string) []Finding {
 		}
 	}
 	add(KindAgentKey, len(agentKey.FindAllStringIndex(text, -1)))
+	add(KindWebhookSecret, len(webhookSecret.FindAllStringIndex(text, -1)))
 	add(KindJWT, len(JWT.FindAllStringIndex(text, -1)))
 	cards := 0
 	for _, run := range Card.FindAllString(text, -1) {

@@ -39,7 +39,7 @@ func (q *Queries) EnsureUsageRow(ctx context.Context, arg EnsureUsageRowParams) 
 }
 
 const getPurchaseByDedupe = `-- name: GetPurchaseByDedupe :one
-select id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, signed_payment, raw, created_at, updated_at, request_hash from purchases where agent_id = $1 and dedupe_key = $2
+select id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, signed_payment, raw, created_at, updated_at, request_hash, needs_confirmation, confirmed_at, confirm_by, confirm_state from purchases where agent_id = $1 and dedupe_key = $2
 `
 
 type GetPurchaseByDedupeParams struct {
@@ -70,6 +70,10 @@ func (q *Queries) GetPurchaseByDedupe(ctx context.Context, arg GetPurchaseByDedu
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.RequestHash,
+		&i.NeedsConfirmation,
+		&i.ConfirmedAt,
+		&i.ConfirmBy,
+		&i.ConfirmState,
 	)
 	return i, err
 }
@@ -111,24 +115,25 @@ func (q *Queries) GetUsage(ctx context.Context, arg GetUsageParams) (int64, erro
 }
 
 const insertPurchase = `-- name: InsertPurchase :one
-insert into purchases (agent_id, seller_host, rail, source, dedupe_key, amount_micro, currency, status, reason, raw, task_id, created_at, request_hash)
-values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) returning id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, signed_payment, raw, created_at, updated_at, request_hash
+insert into purchases (agent_id, seller_host, rail, source, dedupe_key, amount_micro, currency, status, reason, raw, task_id, created_at, request_hash, needs_confirmation)
+values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) returning id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, signed_payment, raw, created_at, updated_at, request_hash, needs_confirmation, confirmed_at, confirm_by, confirm_state
 `
 
 type InsertPurchaseParams struct {
-	AgentID     uuid.UUID
-	SellerHost  string
-	Rail        string
-	Source      string
-	DedupeKey   string
-	AmountMicro int64
-	Currency    string
-	Status      string
-	Reason      string
-	Raw         []byte
-	TaskID      *uuid.UUID
-	CreatedAt   time.Time
-	RequestHash []byte
+	AgentID           uuid.UUID
+	SellerHost        string
+	Rail              string
+	Source            string
+	DedupeKey         string
+	AmountMicro       int64
+	Currency          string
+	Status            string
+	Reason            string
+	Raw               []byte
+	TaskID            *uuid.UUID
+	CreatedAt         time.Time
+	RequestHash       []byte
+	NeedsConfirmation bool
 }
 
 func (q *Queries) InsertPurchase(ctx context.Context, arg InsertPurchaseParams) (Purchase, error) {
@@ -146,6 +151,7 @@ func (q *Queries) InsertPurchase(ctx context.Context, arg InsertPurchaseParams) 
 		arg.TaskID,
 		arg.CreatedAt,
 		arg.RequestHash,
+		arg.NeedsConfirmation,
 	)
 	var i Purchase
 	err := row.Scan(
@@ -168,6 +174,10 @@ func (q *Queries) InsertPurchase(ctx context.Context, arg InsertPurchaseParams) 
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.RequestHash,
+		&i.NeedsConfirmation,
+		&i.ConfirmedAt,
+		&i.ConfirmBy,
+		&i.ConfirmState,
 	)
 	return i, err
 }
@@ -271,9 +281,11 @@ func (q *Queries) ListTodayForOwner(ctx context.Context, arg ListTodayForOwnerPa
 }
 
 const lockAgent = `-- name: LockAgent :one
-select id, owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, status, expires_at, created_at from agents where id = $1 for update
+select id, owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, status, expires_at, created_at from agents where id = $1 for no key update
 `
 
+// No key update: the agent lock excludes every other agent lock, but not the key check of a row that references the agent
+// (an event, an activity row), so a settle never queues behind a payment that holds the agent across a chain read.
 func (q *Queries) LockAgent(ctx context.Context, id uuid.UUID) (Agent, error) {
 	row := q.db.QueryRow(ctx, lockAgent, id)
 	var i Agent

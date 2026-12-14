@@ -82,8 +82,8 @@ func TestUp_Integration_ConcurrentStartsApplyEachMigrationOnce(t *testing.T) {
 func TestSchema_Integration_HasEveryTable(t *testing.T) {
 	pool := dbtest.New(t)
 	want := []string{
-		"activity", "agent_issuer_links", "agents", "allowed_sellers", "faucet_days", "faucet_grants", "idempotency", "issuer_connections",
-		"limit_usage", "owner_profiles", "owners", "purchases", "reservations", "rules", "seller_descriptors", "tasks",
+		"activity", "agent_issuer_links", "agents", "allowed_sellers", "events", "faucet_days", "faucet_grants", "idempotency", "issuer_connections",
+		"limit_usage", "owner_profiles", "owner_webhooks", "owners", "purchases", "reservations", "rules", "seller_descriptors", "tasks",
 		"wallet_keys", "withdrawals",
 	}
 	rows, err := pool.Query(context.Background(),
@@ -251,6 +251,12 @@ func TestSchema_Integration_SafetyConstraints(t *testing.T) {
 			values (gen_random_uuid(), $1, 0, $2, current_date)`, []any{agentID, make([]byte, 32)}, "23514"},
 		{"faucet grant with a 31-byte nonce", `insert into faucet_grants (id, agent_id, amount_micro, nonce, usage_date)
 			values (gen_random_uuid(), $1, 1, $2, current_date)`, []any{agentID, make([]byte, 31)}, "23514"},
+		// ADR 0090: a waiting purchase is a status of its own, and the confirm amount is never negative.
+		{"purchase with an unknown status", `insert into purchases (agent_id, seller_host, rail, source, dedupe_key, amount_micro, currency, status)
+			values ($1, 'shop.test', 'x402', 'wallet', 'k-unknown', 1, 'USD', 'waiting')`, []any{agentID}, "23514"},
+		{"purchase awaiting confirmation", `insert into purchases (agent_id, seller_host, rail, source, dedupe_key, amount_micro, currency, status, needs_confirmation)
+			values ($1, 'shop.test', 'x402', 'wallet', 'k-waiting', 1, 'USD', 'awaiting_confirmation', true)`, []any{agentID}, ""},
+		{"negative confirm amount", `insert into rules (agent_id, per_purchase_micro, daily_micro, confirm_above_micro) values ($1, 1, 1, -1)`, []any{agentID}, "23514"},
 		{"second faucet grant for one agent", `insert into faucet_grants (id, agent_id, amount_micro, nonce, usage_date)
 			values (gen_random_uuid(), $1, 1, $2, current_date)`, []any{agentID, make([]byte, 32)}, ""},
 	}

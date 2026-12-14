@@ -51,7 +51,7 @@ func (r *Reconciler) Run(ctx context.Context) {
 // up to 100 open withdrawals and 100 open faucet grants that are due. One that fails is logged and the rest go on; a
 // failure to list one kind does not skip the others.
 func (r *Reconciler) Once(ctx context.Context) error {
-	return errors.Join(r.settlePurchases(ctx), r.settleWithdrawals(ctx), r.settleFaucet(ctx))
+	return errors.Join(r.settlePurchases(ctx), r.expireConfirmations(ctx), r.settleWithdrawals(ctx), r.settleFaucet(ctx))
 }
 
 // dueBatch is ListDuePurchases' limit.

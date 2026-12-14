@@ -112,7 +112,8 @@ func (s *Service) Dial(row db.IssuerConnection) (Session, error) {
 
 // Intend commits the agent's pending link before any issuer call (ADR 0070), so a crash after the issuer acted leaves
 // a record that the recovery job finishes. It runs in its own transaction on the intents pool, before the request
-// locks the agent: the request's transaction would otherwise block the insert's key check on its own agent row. It
+// locks the agent: its own agent lock would otherwise queue behind the request's, and the request pool could starve
+// under a burst of connects (the agent lock is for no key update, so the insert's key check itself never waits). It
 // writes nothing for an agent that is not the owner's, is closed, or has no active connection, and leaves the refusal
 // to the request; an agent that has a link keeps it.
 func (s *Service) Intend(ctx context.Context, owner, agentID uuid.UUID, openingMicros int64) error {
