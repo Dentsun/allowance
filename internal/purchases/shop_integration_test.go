@@ -4,6 +4,7 @@ package purchases_test
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -65,16 +66,20 @@ type testShop struct {
 	updateSeen   map[string][]byte // the update's idempotency key to the body it first came with
 	calls        []string          // read, update, token and complete, in the order the shop saw them
 
-	priceBumpAfter int                 // the total rises by 100 cents after this read of a session; 0 means never
-	updateStatus   int                 // a status the update answers instead of 200; 0 means 200
-	ignoreAddress  bool                // an update's address does not make the session ready
-	psp            string              // the provider the sessions name; empty means mock
-	code           string              // a response code that overrides the card's own
-	timeouts       int                 // completes left that authorize, keep the payment pending and answer 503
-	drop           int                 // completes left that are cut off mid-reply, unprocessed
-	tokenStatus    int                 // a status the token call answers instead of minting; 0 means mint
-	onToken        func(*http.Request) // runs before a 201 token reply is written
-	onPaid         func(*http.Request) // runs after a complete is processed and before its reply is written
+	priceBumpAfter  int    // the total rises by 100 cents after this read of a session; 0 means never
+	updateStatus    int    // a status the update answers instead of 200; 0 means 200
+	ignoreAddress   bool   // an update's address does not make the session ready
+	psp             string // the provider the sessions name; empty means mock
+	handlerID       string // the payment handler's ID the sessions name; empty means card_tokenized
+	merchantID      string // the merchant ID the sessions name; empty means shopMerchant
+	readStatus      int    // a status a session read answers instead of the session, once readStatusAfter reads were served
+	readStatusAfter int
+	code            string              // a response code that overrides the card's own
+	timeouts        int                 // completes left that authorize, keep the payment pending and answer 503
+	drop            int                 // completes left that are cut off mid-reply, unprocessed
+	tokenStatus     int                 // a status the token call answers instead of minting; 0 means mint
+	onToken         func(*http.Request) // runs before a 201 token reply is written
+	onPaid          func(*http.Request) // runs after a complete is processed and before its reply is written
 }
 
 type shopSessionState struct {
@@ -386,10 +391,7 @@ func acpError(w http.ResponseWriter, status int, code string) {
 
 // sessionBody is the ACP session as SessionBody writes it.
 func (s *testShop) sessionBody(sess *shopSessionState) map[string]any {
-	psp := s.psp
-	if psp == "" {
-		psp = "mock"
-	}
+	psp, handler, merchant := cmp.Or(s.psp, "mock"), cmp.Or(s.handlerID, "card_tokenized"), cmp.Or(s.merchantID, shopMerchant)
 	totals := []map[string]any{
 		{"type": "subtotal", "display_text": "Subtotal", "amount": sess.total},
 		{"type": "total", "display_text": "Total", "amount": sess.total},
@@ -408,10 +410,10 @@ func (s *testShop) sessionBody(sess *shopSessionState) map[string]any {
 		"id": sess.id, "protocol": map[string]string{"version": "2026-04-17"}, "status": sess.status, "currency": "usd",
 		"line_items": lineItems, "totals": totals, "messages": messages, "fulfillment_options": []any{}, "links": []any{},
 		"capabilities": map[string]any{"payment": map[string]any{"handlers": []map[string]any{{
-			"id": "card_tokenized", "name": "dev.acp.tokenized.card", "version": "2026-01-22", "spec": "https://acp.dev/handlers/tokenized.card",
+			"id": handler, "name": "dev.acp.tokenized.card", "version": "2026-01-22", "spec": "https://acp.dev/handlers/tokenized.card",
 			"requires_delegate_payment": true, "requires_pci_compliance": false, "psp": psp,
 			"config_schema": "https://acp.dev/schemas/handlers/tokenized.card/config.json", "instrument_schemas": []string{"https://acp.dev/schemas/handlers/tokenized.card/instrument.json"},
-			"config": map[string]string{"merchant_id": shopMerchant, "psp": psp},
+			"config": map[string]string{"merchant_id": merchant, "psp": psp},
 		}}}},
 	}
 }
@@ -426,6 +428,10 @@ func (s *testShop) getSession(w http.ResponseWriter, r *http.Request, id string)
 	sess := s.sessions[id]
 	if sess == nil {
 		acpError(w, http.StatusNotFound, "not_found")
+		return
+	}
+	if s.readStatus != 0 && s.sessionReads >= s.readStatusAfter {
+		acpError(w, s.readStatus, "read_refused")
 		return
 	}
 	s.sessionReads++

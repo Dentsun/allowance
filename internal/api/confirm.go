@@ -18,7 +18,7 @@ import (
 func (s *server) ConfirmPurchase(w http.ResponseWriter, r *http.Request, id Id, _ ConfirmPurchaseParams) {
 	owner, _ := ownerFrom(r.Context())
 	q := s.q(r)
-	if _, err := purchases.ConfirmIn(r.Context(), q, s.clock.Now(), owner, id); err != nil {
+	if err := purchases.ConfirmIn(r.Context(), q, s.clock.Now(), owner, id); err != nil {
 		s.confirmFailed(w, r, "confirm purchase", err)
 		return
 	}
