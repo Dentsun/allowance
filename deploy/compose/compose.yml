@@ -64,6 +64,9 @@ services:
       # Every local test and the scenario runner share one client address, so the rate limits are raised (ADR 0056).
       ALLOWANCE_SIGNUP_PER_HOUR: "1000"
       ALLOWANCE_LOGIN_PER_HOUR: "1000"
+      # How long a purchase waits for its owner's confirmation (ADR 0090). `make test-e2e` sets 60, the shortest, so B25 can
+      # watch one expire; a plain `make up` stack keeps 900 and does not pass B25.
+      ALLOWANCE_CONFIRM_SECONDS: ${ALLOWANCE_CONFIRM_SECONDS:-900}
       ALLOWANCE_AGENT_RPS: "50"
       ALLOWANCE_AGENT_BURST: "200"
     ports:

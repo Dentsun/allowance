@@ -95,9 +95,10 @@ func run(ctx context.Context, args []string, getenv func(string) string, out io.
 		// A throwaway owner for this run: nobody needs to log in as it afterwards.
 		email, password = "runner-"+randomHex(8)+"@example.com", randomHex(16)
 	}
+	faults := scenario.ComposeFaults{File: *compose} // pauses services for fault steps and reads the seller's log for delivery steps
 	return scenario.Runner{
 		Gateway: *gateway, OwnerEmail: email, OwnerPassword: password, RPCURL: *rpc, Token: *token, Hosted: hosted,
-		Faults: scenario.ComposeFaults{File: *compose}, Out: out,
+		Faults: faults, Logs: faults, Out: out,
 	}.Run(ctx, sc)
 }
 

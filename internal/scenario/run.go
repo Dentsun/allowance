@@ -49,7 +49,9 @@ type Runner struct {
 	Issuer IssuerDriver
 	// Evidence, when set, collects the tool replies and secrets of the run for a secret scan; it may be nil.
 	Evidence *Evidence
-	Out      io.Writer
+	// Logs reads the sample seller's log for a delivery step; it may be nil for a scenario that has none.
+	Logs LogReader
+	Out  io.Writer
 }
 
 // run is the state of one scenario run.
@@ -70,6 +72,10 @@ type run struct {
 	dayStatus string
 	// orders maps a session name to the order its pay_checkout made.
 	orders map[string]string
+	// purchases maps an agent and the request ID it used to the purchase its pay result named.
+	purchases map[purchaseKey]uuid.UUID
+	// webhookSecret is the secret of the webhook the last owner webhook step set.
+	webhookSecret string
 }
 
 // errSmokeOnly marks a check only the real issuer can answer, which is not run against the fake (ADR 0007).
@@ -110,7 +116,7 @@ func (r Runner) Run(ctx context.Context, sc *Scenario) (err error) {
 	}
 	x := &run{Runner: r, sc: sc, owner: ownerclient.New(r.Gateway), agents: map[string]uuid.UUID{},
 		sessions: map[string]*sdk.ClientSession{}, paused: map[string]bool{}, shop: map[string]string{},
-		allocated: map[string]int64{}, traces: map[string]string{}, orders: map[string]string{}}
+		allocated: map[string]int64{}, traces: map[string]string{}, orders: map[string]string{}, purchases: map[purchaseKey]uuid.UUID{}}
 	err = x.provision(ctx)
 	defer func() {
 		for _, s := range x.sessions {
@@ -151,6 +157,14 @@ func (s Step) describe() string {
 		return "unpause " + s.Fault.Unpause
 	case s.Wait != "":
 		return "wait " + s.Wait
+	case s.Owner != nil && s.Owner.Confirm != "":
+		return "owner confirms " + s.Owner.Confirm
+	case s.Owner != nil && s.Owner.Reject != "":
+		return "owner rejects " + s.Owner.Reject
+	case s.Owner != nil && s.Owner.Webhook != "":
+		return "owner sets the webhook" // not its URL: it is a secret
+	case s.Delivery != nil:
+		return "delivery of " + s.Delivery.Event + " for " + s.Delivery.Request
 	case s.Owner != nil && s.Owner.Connect != "":
 		return "connect " + s.Owner.Connect + " with " + s.Owner.Allocation
 	case s.Owner != nil && s.Owner.Disconnect != "":
@@ -223,6 +237,13 @@ func (r Runner) createAgent(ctx context.Context, owner *ownerclient.Client, scen
 	if len(a.Rules.AllowedSellers) > 0 {
 		in.Rules.AllowedSellers = &a.Rules.AllowedSellers
 	}
+	if a.Rules.Confirm != "" {
+		mode := api.ConfirmMode(a.Rules.Confirm)
+		in.Rules.Confirm = &mode
+	}
+	if a.Rules.ConfirmAbove != "" {
+		in.Rules.ConfirmAbove = &a.Rules.ConfirmAbove
+	}
 	if a.ExpiresIn != "" {
 		d, _ := time.ParseDuration(a.ExpiresIn) // Parse checked it
 		at := time.Now().Add(d)
@@ -273,6 +294,8 @@ func (x *run) step(ctx context.Context, s Step) error {
 			delete(x.paused, s.Fault.Unpause) // a failed unpause stays marked so the exit cleanup retries it
 		}
 		return err
+	case s.Owner != nil && (s.Owner.Confirm != "" || s.Owner.Reject != ""):
+		return x.answerPurchase(ctx, x.agentOrFirst(s.Agent), *s.Owner)
 	case s.Owner != nil:
 		return x.ownerStep(ctx, *s.Owner)
 	case s.Issuer != nil:
@@ -281,11 +304,10 @@ func (x *run) step(ctx context.Context, s Step) error {
 		return x.check(ctx, s.Agent, *s.Check)
 	case s.Shop != nil:
 		return x.shopStep(ctx, *s.Shop)
+	case s.Delivery != nil:
+		return x.deliveryStep(ctx, x.agentOrFirst(s.Agent), *s.Delivery)
 	}
-	agent := s.Agent
-	if agent == "" {
-		agent = x.sc.Agents[0].ID
-	}
+	agent := x.agentOrFirst(s.Agent)
 	if s.Session != "" {
 		id, err := x.shopSession(ctx, s.Session)
 		if err != nil {
@@ -302,6 +324,9 @@ func (x *run) step(ctx context.Context, s Step) error {
 	reply, err := x.call(context.WithValue(ctx, traceKey{}, id), x.sessions[agent], s)
 	if err == nil && s.Session != "" {
 		x.rememberOrder(s.Session, reply)
+	}
+	if err == nil {
+		x.rememberPurchase(agent, s.Args, reply)
 	}
 	return err
 }

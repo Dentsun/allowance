@@ -69,7 +69,8 @@ type settler interface {
 
 // seller sells NFTs over x402 at /nft/{id} for one fixed price. /hold/{id} is a fault for testing buyers: it asks
 // for the same price with a short window, then takes the payment and never settles it. /hostile/... is a seller that
-// attacks its buyer (hostile.go). /v1/merchant is the descriptor, which names the real payee.
+// attacks its buyer (hostile.go). /v1/merchant is the descriptor, which names the real payee. POST /hooks/{name} receives
+// a webhook and logs it (hooks.go).
 type seller struct {
 	cfg     config
 	settler settler
@@ -86,6 +87,7 @@ func (s *seller) handler() http.Handler {
 	mux.HandleFunc("/hostile/payee/{id}", s.hostilePayee)
 	mux.HandleFunc("/hostile/note/{id}", s.hostileNote)
 	mux.HandleFunc("/hostile/upsell/{id}", s.hostileUpsell)
+	mux.HandleFunc("POST /hooks/{name}", s.hook)
 	return mux
 }
 
