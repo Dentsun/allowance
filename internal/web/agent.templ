@@ -4,6 +4,7 @@ import (
 	"context"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Dentsun/allowance/internal/agents"
 	"github.com/Dentsun/allowance/internal/api"
@@ -135,6 +136,7 @@ templ agentView(p agentPage) {
 						<div><dt>Per purchase</dt><dd class="tabular">Up to { usd(p.Agent.Rules.PerPurchase) }</dd></div>
 						<div><dt>Per day</dt><dd class="tabular">Up to { usd(p.Agent.Rules.Daily) }{ whenCards(ctx, ", card and USDC together") }</dd></div>
 						<div><dt>Sellers</dt><dd>{ sellers(p.Agent.Rules) }</dd></div>
+						<div><dt>Ask me first</dt><dd class="tabular">{ confirmText(p.Agent.Rules) }</dd></div>
 						if len(p.Agent.Rules.BlockedCategories) > 0 {
 							<div><dt>Blocked categories</dt><dd>{ strings.Join(p.Agent.Rules.BlockedCategories, ", ") }</dd></div>
 						}
@@ -165,6 +167,7 @@ templ agentView(p agentPage) {
 						</label>
 						<p class="hint">{ sellersHint(ctx) }</p>
 						<label class="check"><input type="checkbox" name="any_seller" checked?={ p.RulesForm.AnySeller }/> Allow any seller</label>
+						@confirmFields(p.RulesForm.Confirm, p.RulesForm.ConfirmAbove)
 						<div><button class="btn" type="submit">Save rules</button></div>
 					</form>
 				</section>
@@ -187,6 +190,7 @@ templ agentView(p agentPage) {
 					}
 				</ul>
 			</section>
+			@waitingPanel(p)
 			@purchasesPanel(p.Purchases, pageDigits(p.Balances))
 			<script src="/static/activity.js" defer></script>
 		</div>
@@ -453,6 +457,68 @@ templ taskPanel(p agentPage) {
 	</section>
 }
 
+// confirmFields is the "ask me first" setting of the rules and create forms: a mode and, for above, an amount. Changing it
+// never bumps the rules version, so it cannot hold a card payment for the issuer to catch up.
+templ confirmFields(mode, above string) {
+	<div class="form-row">
+		<label class="input">
+			Ask me first
+			<select name="confirm">
+				<option value="never" selected?={ mode == "never" }>Never: the agent pays within its limits</option>
+				<option value="always" selected?={ mode == "always" }>Always: every purchase waits for me</option>
+				<option value="above" selected?={ mode == "above" }>Above an amount: bigger purchases wait for me</option>
+			</select>
+		</label>
+		<label class="input">
+			Amount to ask above (USD)
+			<input type="text" name="confirm_above" value={ above } inputmode="decimal" placeholder="5.00"/>
+		</label>
+	</div>
+	<p class="hint">A purchase that waits for you keeps its money reserved and is paid only after you confirm it. Fill in the amount only for "above".</p>
+}
+
+// waitingPanel lists the purchases waiting for the owner, each with its own Confirm and Reject forms, and holds the line
+// activity.js unhides when a purchase event arrives: the page does not reload by itself.
+templ waitingPanel(p agentPage) {
+	<div role="status">
+		<p class="notice" id="purchase-update" hidden>A purchase changed. <a href={ templ.URL(agentURL(p.Agent, "")) }>Reload to see it.</a></p>
+	</div>
+	if len(p.Waiting) > 0 {
+		<section class="panel" id="waiting">
+			@panelHead("Waiting for your confirmation", "Nothing is paid until you confirm")
+			<div class="table-wrap">
+				<table class="list">
+					<thead>
+						<tr><th>Purchase</th><th>Paid from</th><th class="num">Amount</th><th>Time left</th><th></th></tr>
+					</thead>
+					<tbody>
+						for _, pu := range p.Waiting {
+							<tr>
+								<td><span class="name">At { pu.SellerHost }</span></td>
+								<td>{ paidFrom(pu) }</td>
+								<td class="num tabular">{ amount(pu.Amount, pu.Currency) }</td>
+								<td>{ timeLeft(pu, p.Now) }</td>
+								<td class="num">
+									if pu.ConfirmBy != nil && pu.ConfirmBy.After(p.Now) {
+										<form method="post" action={ templ.URL(agentURL(p.Agent, "/purchases/"+pu.Id.String()+"/confirm")) }>
+											<input type="hidden" name="idem" value={ newKey() }/>
+											<button class="btn primary" type="submit" aria-label={ "Confirm the " + amount(pu.Amount, pu.Currency) + " purchase at " + pu.SellerHost }>Confirm</button>
+										</form>
+										<form method="post" action={ templ.URL(agentURL(p.Agent, "/purchases/"+pu.Id.String()+"/reject")) }>
+											<input type="hidden" name="idem" value={ newKey() }/>
+											<button class="btn" type="submit" aria-label={ "Reject the " + amount(pu.Amount, pu.Currency) + " purchase at " + pu.SellerHost }>Reject</button>
+										</form>
+									}
+								</td>
+							</tr>
+						}
+					</tbody>
+				</table>
+			</div>
+		</section>
+	}
+}
+
 templ purchasesPanel(list []api.Purchase, cardDigits string) {
 	<section class="panel">
 		@panelHead("Purchases", "Most recent first")
@@ -645,6 +711,32 @@ func fundingMeta(b *api.Balances) string {
 	return "1 source"
 }
 
+// timeLeft is how long a waiting purchase has until it is declined, from now.
+func timeLeft(p api.Purchase, now time.Time) string {
+	if p.ConfirmBy == nil || !p.ConfirmBy.After(now) {
+		return "Its wait has run out"
+	}
+	switch d := p.ConfirmBy.Sub(now); {
+	case d < time.Minute:
+		return "Less than a minute left"
+	case d < 2*time.Hour:
+		return count(int(d/time.Minute), "minute") + " left"
+	default:
+		return strconv.Itoa(int(d/time.Hour)) + " hours left"
+	}
+}
+
+// confirmText says when the agent's purchases wait for its owner.
+func confirmText(r api.Rules) string {
+	switch {
+	case r.Confirm == api.Always:
+		return "Every purchase"
+	case r.Confirm == api.Above && r.ConfirmAbove != nil:
+		return "Over " + usd(*r.ConfirmAbove)
+	}
+	return "Never"
+}
+
 func paidFromWallet(p api.Purchase) bool {
 	return p.Source == api.Wallet || (p.Source == "" && p.Rail == api.X402)
 }
@@ -659,7 +751,7 @@ func paidFrom(p api.Purchase) string {
 // moneyOut is true for a purchase that took money or holds it; a declined or expired one moved nothing.
 func moneyOut(s api.PurchaseStatus) bool {
 	switch s {
-	case api.Approved, api.PaidNoDelivery, api.Paying, api.Reserved:
+	case api.Approved, api.PaidNoDelivery, api.Paying, api.Reserved, api.AwaitingConfirmation:
 		return true
 	}
 	return false
@@ -677,7 +769,7 @@ func purchaseStatusClass(s api.PurchaseStatus) string {
 	switch s {
 	case api.Declined:
 		return "label negative"
-	case api.PaidNoDelivery, api.Paying, api.Reserved:
+	case api.PaidNoDelivery, api.Paying, api.Reserved, api.AwaitingConfirmation:
 		return "status-warning"
 	}
 	return "label"

@@ -16,10 +16,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Dentsun/allowance/internal/api"
-	"github.com/Dentsun/allowance/internal/budget"
-	"github.com/Dentsun/allowance/internal/db"
 	"github.com/Dentsun/allowance/internal/dbtest"
-	"github.com/Dentsun/allowance/internal/events"
+	"github.com/Dentsun/allowance/internal/purchasetest"
 )
 
 // B25: the owner's confirm and reject, and the rules that make a purchase wait.
@@ -54,29 +52,7 @@ const confirmAgentBody = `{"name":"Scout","rules":{"per_purchase":"1.5","daily":
 // waiting reserves a purchase for the agent and parks it, as the pay flow does when the agent's owner asks to confirm.
 func (e *env) waiting(agent uuid.UUID) uuid.UUID {
 	e.t.Helper()
-	ctx := context.Background()
-	out, err := budget.NewService(e.pool, e.clk, e.wallet).Reserve(ctx, budget.Request{AgentID: agent, DedupeKey: uuid.NewString(), Rail: "x402", Source: "wallet",
-		SellerHost: "seller.test", Currency: "USDC", AmountMicro: 1_500_000})
-	if err != nil || out.Reservation == nil || !out.Confirm {
-		e.t.Fatalf("Reserve: %+v, %v", out, err)
-	}
-	tx, err := e.pool.Begin(ctx)
-	if err != nil {
-		e.t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	q := db.New(tx)
-	p, err := q.ParkPurchase(ctx, db.ParkPurchaseParams{ID: out.Purchase.ID, ConfirmBy: e.clk.Now().Add(15 * time.Minute), ConfirmState: []byte("sealed-state-marker"), Now: e.clk.Now()})
-	if err == nil {
-		err = events.Record(ctx, q, e.clk.Now(), p)
-	}
-	if err == nil {
-		err = tx.Commit(ctx)
-	}
-	if err != nil {
-		e.t.Fatal(err)
-	}
-	return p.ID
+	return purchasetest.Waiting(e.t, e.pool, e.clk, e.wallet, agent)
 }
 
 func (e *env) eventTypes(purchase uuid.UUID) []string {

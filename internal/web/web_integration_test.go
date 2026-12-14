@@ -10,9 +10,11 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Dentsun/allowance/internal/api"
@@ -51,9 +53,13 @@ type rig struct {
 	pool      *pgxpool.Pool
 	issuer    *fake.Fake
 	links     *links.Service
+	started   atomic.Int64 // payments the confirm route started
 }
 
-func newRig(t *testing.T, maxConns int) *rig {
+func newRig(t *testing.T, maxConns int) *rig { return newRigWith(t, maxConns, nil) }
+
+// newRigWith is a rig whose gateway has real money on for the given methods, as the pages and the API are told.
+func newRigWith(t *testing.T, maxConns int, realMoney []string) *rig {
 	t.Helper()
 	pool := dbtest.NewLimited(t, maxConns)
 	tokens, err := owners.NewTokens(testKey, clock.System{})
@@ -87,9 +93,11 @@ func newRig(t *testing.T, maxConns int) *rig {
 	l := links.New(pool, intents, clock.System{}, map[string]issuer.Issuer{drizzle.Name: f}, issuerSecrets, cardKeys)
 	balances := budget.NewReader(pool, fixedBalance(12_500_000), l)
 	taskSvc := tasks.New(clock.System{}, tasks.Limits{Steps: 30, Duration: 300 * time.Second, CostMicro: 500_000})
+	r := &rig{}
 	router := api.NewRouter(api.Deps{
 		Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: api.DeriveFingerprintKey(testKey), Replies: replies, Wallets: wallets, Tasks: taskSvc, Balances: balances,
-		Issuers: map[string]api.IssuerTarget{drizzle.Name: {Verifier: f, BaseURL: "http://drizzle.test"}}, KnownIssuers: map[string]bool{drizzle.Name: true}, IssuerSecrets: issuerSecrets, Links: l, Clock: clock.System{},
+		Issuers: map[string]api.IssuerTarget{drizzle.Name: {Verifier: f, BaseURL: "http://drizzle.test"}}, KnownIssuers: map[string]bool{drizzle.Name: true}, IssuerSecrets: issuerSecrets, Links: l, Clock: clock.System{}, RealMoney: len(realMoney) > 0,
+		ResumePayment: func(uuid.UUID) bool { r.started.Add(1); return true },
 	})
 	count := func(table string) int {
 		var n int
@@ -98,7 +106,8 @@ func newRig(t *testing.T, maxConns int) *rig {
 		}
 		return n
 	}
-	return &rig{site: web.New(web.Deps{API: router, Tokens: tokens, Issuer: "drizzle", IssuerLabel: "Drizzle"}), api: router, count: count, pool: pool, issuer: f, links: l}
+	r.site, r.api, r.count, r.pool, r.issuer, r.links = web.New(web.Deps{API: router, Tokens: tokens, Issuer: "drizzle", IssuerLabel: "Drizzle", RealMoney: realMoney}), router, count, pool, f, l
+	return r
 }
 
 func post(h http.Handler, path string, form url.Values, cookie *http.Cookie) *httptest.ResponseRecorder {

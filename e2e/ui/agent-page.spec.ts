@@ -31,3 +31,22 @@ test('the run panel offers copy buttons and shows the prompt once a task is queu
   await expect(panel.locator('#run-prompt')).toContainText('start_task');
   expect((await panel.innerHTML()).includes(key), 'the run panel shows the key').toBe(false);
 });
+
+// A waiting purchase needs a seller to pay, which the scenario suite drives (B25); here only the setting that makes one wait.
+test('the rules form sets when the agent asks the owner first', async ({ page }) => {
+  await signUp(page);
+  await createAgent(page, 'ui ask first');
+  await continueToAgent(page, 'ui ask first');
+
+  const rules = page.locator('.rows', { hasText: 'Ask me first' });
+  const form = page.locator('#edit-rules');
+  await form.getByLabel('Ask me first').selectOption('above');
+  await form.getByLabel('Amount to ask above (USD)').fill('3.00');
+  await form.getByRole('button', { name: 'Save rules' }).click();
+  await expect(page.getByText('Rules saved.')).toBeVisible();
+  await expect(rules.getByText('Over $3.00')).toBeVisible();
+
+  await form.getByLabel('Ask me first').selectOption('always');
+  await form.getByRole('button', { name: 'Save rules' }).click();
+  await expect(rules.getByText('Every purchase')).toBeVisible();
+});
