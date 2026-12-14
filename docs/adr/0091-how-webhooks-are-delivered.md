@@ -4,7 +4,7 @@ status: accepted
 
 # How webhooks are delivered: a leased outbox, a guarded client and a signed body
 
-Decided by Claude while planning stream 2 of the open tool, approved by Denton 2026-12-13. Amends ADR 0083: the gateway, not the owner, makes the webhook secret. Amends ADR 0043 for the webhook client only: it is not traced.
+Decided by Claude while planning stream 2 of the open tool, approved by Denton 2026-12-13. Amends ADR 0083: the gateway, not the owner, makes the webhook secret. Amends ADR 0043 for the webhook client only: it is not traced. Amends ADR 0049: activity gains a third kind, `purchase`.
 
 ## Context
 
@@ -19,8 +19,10 @@ ADR 0083 says events are written in the same transaction as the purchase change 
 ## Decision
 
 **What an event is**
-- Types, by the status the purchase reaches: `purchase.awaiting_confirmation`, `purchase.approved`, `purchase.declined`, `purchase.expired`, `purchase.paid_no_delivery`, `purchase.refunded`. A confirmation that runs out is `purchase.declined` with the reason `confirmation_expired`; `purchase.expired` is a payment that expired. Moves to `reserved` or `paying` write no event.
+- Types, by the status the purchase reaches: `purchase.awaiting_confirmation`, `purchase.approved`, `purchase.declined`, `purchase.expired`, `purchase.paid_no_delivery`, `purchase.refunded`. A confirmation that runs out is `purchase.declined` with the reason `confirmation_expired`; `purchase.expired` is a payment that expired. Moves to `reserved` or `paying` write no event. The database allows one event per purchase and type.
 - The payload is the purchase's own fields (ID, agent, task, seller host, rail, source, amount, currency, status, reason, payment reference, order ID, times, and `confirm_by` while waiting) and the rule that declined it, with its values. It is built for events, not taken from the API's purchase reply, and never carries the seller's reply, which can echo the request body and with it the owner's delivery address.
+
+- Each event also writes an activity row of kind `purchase`, in the same transaction, so the activity stream shows it. Like every activity row it is written through the redacting `tasks.Record`.
 
 **Settings**
 - `PUT /v1/webhook {url}`, `GET /v1/webhook` and `DELETE /v1/webhook`, and the same through `allowancectl webhook set|show|remove`. Each owner has at most one webhook. The pages get no webhook form in this stream: they show waiting purchases themselves.
