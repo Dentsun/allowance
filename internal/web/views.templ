@@ -30,6 +30,7 @@ type agentsPage struct {
 type createForm struct {
 	Name, PerPurchase, Daily, Sellers string
 	AnySeller                         bool
+	Confirm, ConfirmAbove             string // "" until chosen, so the form offers the gateway's default
 }
 
 // keyPage shows an agent key once: after a create or a rotation, in the reply to the request that made it.
@@ -304,6 +305,7 @@ templ agentsView(p agentsPage) {
 				</label>
 				<p class="hint">{ sellersHint(ctx) }</p>
 				<label class="check"><input type="checkbox" name="any_seller" checked?={ p.Form.AnySeller }/> Allow any seller</label>
+				@confirmFields(createConfirm(ctx, p.Form.Confirm), p.Form.ConfirmAbove)
 				<div><button class="btn" type="submit">Create agent</button></div>
 			</form>
 		</section>
@@ -752,9 +754,24 @@ func sellers(r api.Rules) string {
 	return "Only " + strings.Join(r.AllowedSellers, ", ")
 }
 
+// createConfirm is the mode the create form starts on: the owner's choice, else what the API gives a new agent, which
+// asks about every purchase when real money is on.
+func createConfirm(ctx context.Context, typed string) string {
+	switch {
+	case typed != "":
+		return typed
+	case realMoneyOn(ctx, "wallet") || realMoneyOn(ctx, "card"):
+		return "always"
+	}
+	return "never"
+}
+
 func purchaseStatus(s api.PurchaseStatus) string {
-	if s == api.PaidNoDelivery {
+	switch s {
+	case api.PaidNoDelivery:
 		return "Paid, not delivered"
+	case api.AwaitingConfirmation:
+		return "Waiting for confirmation"
 	}
 	return capitalize(string(s))
 }

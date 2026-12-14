@@ -27,6 +27,8 @@
     const li = document.createElement('li');
     li.append(time, ' ', node('strong', row.tool || row.kind || 'task'), ' ', io(json(row.input)), ' ', io(json(row.output)));
     list.prepend(li);
+    // A purchase changed: offer a reload link, never reload by itself (the owner may be mid-click on Confirm).
+    if (row.kind === 'purchase') { const line = document.getElementById('purchase-update'); if (line) line.hidden = false; }
     while (list.children.length > 200) list.lastElementChild.remove();
   });
   source.addEventListener('error', () => {
