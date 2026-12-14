@@ -16,13 +16,14 @@ import (
 	"github.com/Dentsun/allowance/internal/budget"
 	"github.com/Dentsun/allowance/internal/db"
 	"github.com/Dentsun/allowance/internal/events"
+	"github.com/Dentsun/allowance/internal/links"
 	"github.com/Dentsun/allowance/internal/reasons"
 	"github.com/Dentsun/allowance/internal/x402"
 )
 
 // RuleConfirmation and RuleSellerTerms name the rules that decline a purchase after it waited for its owner (ADR 0090).
 const (
-	RuleConfirmation = "confirmation" // the owner rejected it, the wait ran out, or the card rail cannot wait yet
+	RuleConfirmation = "confirmation" // the owner rejected it or the wait ran out
 	RuleSellerTerms  = "seller_terms" // the seller's offer changed while the owner decided
 )
 
@@ -36,15 +37,31 @@ var (
 	ErrAgentNotActive = errors.New("purchases: the agent is not active")
 )
 
-// resumeState is what a payment needs to resume after the owner's confirm: the request the agent made, as the gateway
-// sent it to the seller, and the payee the seller's offer named. It is sealed with its own associated data, because the
-// body can hold the owner's delivery address.
+// resumeState is what a payment needs to resume after the owner's confirm: for x402, the request the agent made, as the
+// gateway sent it to the seller, and the payee the seller's offer named; for a card checkout, the session as the first
+// read saw it. It is sealed with its own associated data, because the body can hold the owner's delivery address.
 type resumeState struct {
-	URL    string `json:"url"`
-	Method string `json:"method"`
-	Body   string `json:"body"`
-	PayTo  string `json:"pay_to"`
+	URL      string          `json:"url,omitempty"`
+	Method   string          `json:"method,omitempty"`
+	Body     string          `json:"body,omitempty"`
+	PayTo    string          `json:"pay_to,omitempty"`
+	Checkout *checkoutResume `json:"checkout,omitempty"`
 }
+
+// checkoutResume is the session a card purchase was parked on: where it is, and the handler, merchant, provider and
+// total the first read gave. Resume reads the session again and declines the purchase if any of them differ.
+type checkoutResume struct {
+	Origin     string `json:"origin"`
+	SessionID  string `json:"session_id"`
+	APIVersion string `json:"api_version"`
+	HandlerID  string `json:"handler_id"`
+	MerchantID string `json:"merchant_id"`
+	Provider   string `json:"provider"`
+	TotalCents int64  `json:"total_cents"`
+}
+
+// maxCheckoutWait is the longest a card purchase waits: the shop's checkout session lives 15 minutes (ADR 0090).
+const maxCheckoutWait = 10 * time.Minute
 
 func resumeAAD(id uuid.UUID) []byte { return []byte("purchase-resume:" + id.String()) }
 
@@ -53,8 +70,8 @@ func resumeAAD(id uuid.UUID) []byte { return []byte("purchase-resume:" + id.Stri
 // waiting result; the purchase's row says what happened if another settler got there first. The agent is locked shared
 // first: closing it rejects the purchases that wait, so a purchase reserved before the close and parked after it is
 // declined here instead of waiting on an agent nobody can confirm for.
-func (s *Service) park(ctx context.Context, agentID, id uuid.UUID, r request, option x402.Requirements) (Result, error) {
-	plain, err := json.Marshal(resumeState{URL: r.url, Method: r.method, Body: r.body, PayTo: option.PayTo})
+func (s *Service) park(ctx context.Context, agentID, id uuid.UUID, st resumeState, wait time.Duration) (Result, error) {
+	plain, err := json.Marshal(st)
 	if err != nil {
 		return Result{}, err
 	}
@@ -89,7 +106,7 @@ func (s *Service) park(ctx context.Context, agentID, id uuid.UUID, r request, op
 		}
 		return s.result(ctx, id)
 	}
-	p, err := q.ParkPurchase(ctx, db.ParkPurchaseParams{ID: id, ConfirmBy: now.Add(s.ConfirmWait), ConfirmState: sealed, Now: now})
+	p, err := q.ParkPurchase(ctx, db.ParkPurchaseParams{ID: id, ConfirmBy: now.Add(wait), ConfirmState: sealed, Now: now})
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return s.result(ctx, id) // the reconciler took the purchase
@@ -128,10 +145,7 @@ func (s *Service) resume(ctx context.Context, id uuid.UUID) error {
 		return err
 	}
 	// From here the purchase is confirmed and reserved: a fault ends it with a reason rather than leaving it to expire.
-	fail := func(err error) error {
-		_, abandonErr := s.abandonOnFault(ctx, id, err)
-		return abandonErr
-	}
+	fail := func(err error) error { return s.failResume(ctx, id, err) }
 	plain, err := s.sealer.Open(row.ConfirmState, resumeAAD(id))
 	if err != nil {
 		return fail(err)
@@ -146,6 +160,9 @@ func (s *Service) resume(ctx context.Context, id uuid.UUID) error {
 	}
 	values := map[string]int64{"amount_micro": row.AmountMicro}
 	changed := budget.Decline{Reason: reasons.SellerTermsChanged, Rule: RuleSellerTerms, Values: values}
+	if st.Checkout != nil {
+		return s.resumeCheckout(ctx, agent, id, row.AmountMicro, *st.Checkout, changed)
+	}
 
 	r, _, err := s.sellerURL(st.URL)
 	if err != nil {
@@ -167,6 +184,56 @@ func (s *Service) resume(ctx context.Context, id uuid.UUID) error {
 		return err
 	}
 	_, err = s.signAndPay(ctx, agent, r, id, required, option)
+	return err
+}
+
+// failResume ends a confirmed purchase that hit an internal fault, as unknown, and returns the fault only if even that failed.
+func (s *Service) failResume(ctx context.Context, id uuid.UUID, fault error) error {
+	_, err := s.abandonOnFault(ctx, id, fault)
+	return err
+}
+
+// resumeCheckout pays a confirmed card purchase. The wait may have outlasted what the first call checked, so the
+// funding link, the issuer's sync and the owner's profile are checked again before the profile is sent; a failure ends
+// the purchase with the reason a fresh call would have had. The rest is the normal path, with any difference in the
+// session declined as seller_terms_changed.
+func (s *Service) resumeCheckout(ctx context.Context, agent db.Agent, id uuid.UUID, amount int64, ck checkoutResume, changed budget.Decline) error {
+	end := func(d budget.Decline) error {
+		d.Values = changed.Values
+		_, err := s.abandon(ctx, id, d)
+		return err
+	}
+	link, ok, err := s.fundingLink(ctx, agent.ID)
+	switch {
+	case err != nil:
+		return s.failResume(ctx, id, err)
+	case !ok || link.Status != links.StatusActive:
+		return end(budget.Decline{Reason: reasons.NoFundingSource, Rule: budget.RuleFundingSource})
+	}
+	rules, err := db.New(s.pool).GetRules(ctx, agent.ID)
+	if err != nil {
+		return s.failResume(ctx, id, err)
+	}
+	if !links.Synced(link, agent, rules) {
+		return end(budget.Decline{Reason: reasons.ProcessorUnavailable})
+	}
+	profile, err := s.checkoutProfile(ctx, agent.OwnerID)
+	if err != nil {
+		return s.failResume(ctx, id, err)
+	}
+	if missing := profile.Missing(); len(missing) > 0 {
+		return end(budget.Decline{Reason: reasons.ProfileIncomplete, Rule: RuleProfile, Subject: strings.Join(missing, ", ")})
+	}
+	providerURL, ok := s.providers[ck.Provider]
+	if !ok {
+		return end(budget.Decline{Reason: reasons.SellerError}) // P5: the card goes only to a provider the operator named
+	}
+	r, _, err := s.sellerURL(ck.Origin)
+	if err != nil {
+		return end(changed)
+	}
+	sess := shopSession{handlerID: ck.HandlerID, merchantID: ck.MerchantID, provider: ck.Provider, totalCents: ck.TotalCents}
+	_, err = s.payCheckout(ctx, r, ck.APIVersion, ck.SessionID, id, amount, profile, sess, providerURL, link, &changed)
 	return err
 }
 

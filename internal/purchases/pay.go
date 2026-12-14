@@ -304,7 +304,7 @@ func (s *Service) Pay(ctx context.Context, agent db.Agent, in Input) (Result, er
 
 	if out.Confirm {
 		// P7: the owner has not said yes, so nothing is signed until the flow is resumed by a confirm.
-		res, err := s.park(ctx, agent.ID, id, r, option)
+		res, err := s.park(ctx, agent.ID, id, resumeState{URL: r.url, Method: r.method, Body: r.body, PayTo: option.PayTo}, s.ConfirmWait)
 		if err != nil {
 			return s.abandonOnFault(ctx, id, err)
 		}
