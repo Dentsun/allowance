@@ -214,13 +214,6 @@ func (s *Service) Checkout(ctx context.Context, agent db.Agent, in CheckoutInput
 	id := out.Purchase.ID
 	values := map[string]int64{"amount_micro": amount}
 
-	if out.Confirm {
-		// The card rail cannot wait for its owner yet. Refuse before the profile goes to the shop or a token is asked for: the
-		// guard on MarkPurchasePaying comes after both.
-		slog.WarnContext(ctx, "checkout: the agent's owner asks to confirm purchases, which the card rail does not support yet", "purchase_id", id)
-		return s.abandon(ctx, id, budget.Decline{Reason: reasons.Unknown, Rule: RuleConfirmation, Values: values})
-	}
-
 	if out.Reservation.AmountMicro != amount {
 		slog.ErrorContext(ctx, "checkout: reservation differs from the session total", "purchase_id", id)
 		return s.abandon(ctx, id, budget.Decline{Reason: reasons.Unknown, Values: values})
@@ -228,19 +221,44 @@ func (s *Service) Checkout(ctx context.Context, agent db.Agent, in CheckoutInput
 	if desc.MerchantID != "" && desc.MerchantID != sess.merchantID {
 		return s.abandon(ctx, id, budget.Decline{Reason: reasons.PaymentMismatch, Rule: RuleMerchant, Values: values})
 	}
-	refusal = s.sendProfile(ctx, r, desc.ApiVersion, in.SessionID, id, profile)
+	if out.Confirm {
+		// P7: the owner has not said yes, so nothing is sent to the shop or the provider until a confirm resumes the flow.
+		res, err := s.park(ctx, agent.ID, id, resumeState{Checkout: &checkoutResume{
+			Origin: r.origin, SessionID: in.SessionID, APIVersion: desc.ApiVersion, HandlerID: sess.handlerID, MerchantID: sess.merchantID,
+			Provider: sess.provider, TotalCents: sess.totalCents,
+		}}, min(s.ConfirmWait, maxCheckoutWait))
+		if err != nil {
+			return s.abandonOnFault(ctx, id, err)
+		}
+		return res, nil
+	}
+	return s.payCheckout(ctx, r, desc.ApiVersion, in.SessionID, id, amount, profile, sess, providerURL, link, nil)
+}
+
+// payCheckout is the end of the card flow, from the profile on: the end of Checkout for a purchase that needs no
+// confirmation and of Resume for one that had it. sess is the session as the first read saw it. A difference in the
+// session after the profile is sent declines the purchase as payment_mismatch, or as the decline in changed when a
+// resume gives one.
+func (s *Service) payCheckout(ctx context.Context, r request, apiVersion, sessionID string, id uuid.UUID, amount int64, profile owners.Profile,
+	sess shopSession, providerURL string, link db.AgentIssuerLink, changed *budget.Decline) (Result, error) {
+	values := map[string]int64{"amount_micro": amount}
+	refusal := s.sendProfile(ctx, r, apiVersion, sessionID, id, profile)
 	if ctx.Err() != nil {
 		return s.result(ctx, id) // the caller left: as at the token step, the reconciler expires the reserved purchase
 	}
 	if refusal != "" {
 		return s.abandon(ctx, id, budget.Decline{Reason: refusal, Values: values})
 	}
-	again, refusal, err := s.readSession(ctx, r, desc.ApiVersion, in.SessionID, true)
+	again, refusal, err := s.readSession(ctx, r, apiVersion, sessionID, true)
 	switch {
 	case err != nil:
 		return s.abandonOnFault(ctx, id, err)
+	case refusal == reasons.SellerError && changed != nil: // no longer a session that can be paid
+		return s.abandon(ctx, id, *changed)
 	case refusal != "":
 		return s.abandon(ctx, id, budget.Decline{Reason: refusal, Values: values})
+	case again != sess && changed != nil:
+		return s.abandon(ctx, id, *changed)
 	case again != sess:
 		return s.abandon(ctx, id, budget.Decline{Reason: reasons.PaymentMismatch, Values: values})
 	}
@@ -249,7 +267,7 @@ func (s *Service) Checkout(ctx context.Context, agent db.Agent, in CheckoutInput
 		return s.abandonOnFault(ctx, id, err)
 	}
 	expiresAt := s.clock.Now().Add(tokenLife).UTC().Truncate(time.Second)
-	treq, err := tokenRequestFor(card, link.CardExpiry, sess.merchantID, in.SessionID, out.Reservation.AmountMicro, expiresAt)
+	treq, err := tokenRequestFor(card, link.CardExpiry, sess.merchantID, sessionID, amount, expiresAt)
 	if err != nil {
 		slog.ErrorContext(ctx, "checkout: the reserved amount is not a whole number of cents", "purchase_id", id)
 		return s.abandon(ctx, id, budget.Decline{Reason: reasons.Unknown, Values: values})
@@ -263,7 +281,7 @@ func (s *Service) Checkout(ctx context.Context, agent db.Agent, in CheckoutInput
 	}
 
 	rec := checkoutRecord{
-		Origin: r.origin, SessionID: in.SessionID, APIVersion: desc.ApiVersion, HandlerID: sess.handlerID, MerchantID: sess.merchantID,
+		Origin: r.origin, SessionID: sessionID, APIVersion: apiVersion, HandlerID: sess.handlerID, MerchantID: sess.merchantID,
 		Provider: sess.provider, MaxMinor: treq.Allowance.MaxAmountMinor, TokenExpiresAt: expiresAt,
 	}
 	paying, err := s.storeCheckout(ctx, id, rec, token)
