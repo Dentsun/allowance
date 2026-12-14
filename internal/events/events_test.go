@@ -39,6 +39,24 @@ func TestPayload_B26_CarriesTheDecliningRuleAndNoSellerReply(t *testing.T) {
 	}
 }
 
+// B25: the waiting event says when the wait runs out, and an event of a purchase that never waited has no such field.
+func TestPayload_B25_CarriesTheConfirmDeadlineOnlyWhenSet(t *testing.T) {
+	at := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+	by := at.Add(15 * time.Minute)
+	p := db.Purchase{ID: uuid.New(), AgentID: uuid.New(), Status: "awaiting_confirmation", CreatedAt: at, UpdatedAt: at, Raw: []byte(`{}`), ConfirmBy: &by, ConfirmState: []byte("sealed-resume")}
+	raw, err := Payload(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"confirm_by":"2026-12-13T10:15:00Z"`) || strings.Contains(string(raw), "sealed") {
+		t.Fatalf("payload = %s", raw)
+	}
+	p.ConfirmBy = nil
+	if raw, err = Payload(p); err != nil || strings.Contains(string(raw), "confirm_by") {
+		t.Fatalf("payload = %s (%v)", raw, err)
+	}
+}
+
 func TestRecord_B26_NoEventForAStatusThatIsNotAnEnding(t *testing.T) {
 	for _, status := range []string{"reserved", "paying"} {
 		if err := Record(t.Context(), nil, time.Now(), db.Purchase{Status: status}); err == nil {

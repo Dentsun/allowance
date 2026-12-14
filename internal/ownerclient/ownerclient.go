@@ -149,6 +149,19 @@ func (c *Client) CreateAgent(ctx context.Context, in api.AgentCreate) (api.Agent
 	return out, c.do(ctx, http.MethodPost, "/v1/agents", in, &out)
 }
 
+// ConfirmPurchase says yes to a purchase that waits for the owner. The gateway starts the payment and replies at once, so
+// the purchase it returns has not been paid yet.
+func (c *Client) ConfirmPurchase(ctx context.Context, id uuid.UUID) (api.Purchase, error) {
+	var out api.Purchase
+	return out, c.do(ctx, http.MethodPost, "/v1/purchases/"+id.String()+"/confirm", nil, &out)
+}
+
+// RejectPurchase says no to a purchase that waits for the owner: it is declined and nothing is paid.
+func (c *Client) RejectPurchase(ctx context.Context, id uuid.UUID) (api.Purchase, error) {
+	var out api.Purchase
+	return out, c.do(ctx, http.MethodPost, "/v1/purchases/"+id.String()+"/reject", nil, &out)
+}
+
 // ListAgents returns the owner's agents.
 func (c *Client) ListAgents(ctx context.Context) ([]api.Agent, error) {
 	var out []api.Agent

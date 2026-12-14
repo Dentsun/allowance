@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -47,6 +48,8 @@ type server struct {
 	webhooksHTTP bool
 	// loginEmailLimit limits log-ins per normalized email; nil means no limit.
 	loginEmailLimit *ratelimit.Limiter
+	resumePayment   func(uuid.UUID) bool
+	realMoney       bool
 }
 
 func (s *server) q(r *http.Request) *db.Queries {

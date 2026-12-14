@@ -92,6 +92,8 @@ type agentOpts struct {
 	blocked    []string
 	status     string
 	expires    *time.Time
+	// confirmAbove is the owner's confirm setting in micros: nil never asks, 0 always asks, N asks above N.
+	confirmAbove *int64
 }
 
 // agent stores an agent with generous rules and shop.example allowed, unless o says otherwise.
@@ -114,6 +116,11 @@ func (r *rig) agent(t fataler, o agentOpts) uuid.UUID {
 	}
 	if _, err := r.q.CreateRules(ctx, db.CreateRulesParams{AgentID: a.ID, PerPurchaseMicro: o.per, DailyMicro: o.daily, AnySeller: o.anySeller, BlockedCategories: blocked}); err != nil {
 		t.Fatal(err)
+	}
+	if o.confirmAbove != nil {
+		if _, err := r.q.SetRulesConfirm(ctx, db.SetRulesConfirmParams{AgentID: a.ID, ConfirmAboveMicro: o.confirmAbove}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, h := range o.sellers {
 		if err := r.q.AddAllowedSeller(ctx, db.AddAllowedSellerParams{AgentID: a.ID, Host: h}); err != nil {
@@ -919,5 +926,82 @@ func TestCommitIn_CommitsOnTheCallersTx(t *testing.T) {
 	}
 	if got := r.reservationStatus(t, out.Purchase.ID); got != "reserved" {
 		t.Fatalf("after rollback the reservation is %s, want reserved", got)
+	}
+}
+
+func micros(n int64) *int64 { return &n }
+
+// B25: Reserve decides whether the purchase needs the owner's confirmation, under the agent lock, and stores the answer
+// on the purchase. A decline never needs one.
+func TestReserve_B25_FlagsAPurchaseThatNeedsConfirmation(t *testing.T) {
+	r := newRig(t, dbtest.New(t))
+	for _, tc := range []struct {
+		name         string
+		confirmAbove *int64
+		amount       int64
+		want         bool
+	}{
+		{"never", nil, 3 * unit, false},
+		{"always", micros(0), 1, true},
+		{"at the amount", micros(2 * unit), 2 * unit, false},
+		{"above the amount", micros(2 * unit), 2*unit + 1, true},
+		{"below the amount", micros(2 * unit), unit, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := r.agent(t, agentOpts{confirmAbove: tc.confirmAbove})
+			rq := req(a, "wallet", tc.amount)
+			out := r.approved(t, rq)
+			if out.Confirm != tc.want || out.Purchase.NeedsConfirmation != tc.want {
+				t.Fatalf("Confirm = %v, NeedsConfirmation = %v, want %v", out.Confirm, out.Purchase.NeedsConfirmation, tc.want)
+			}
+			if again := r.reserve(t, rq); !again.Replayed || again.Confirm != tc.want {
+				t.Errorf("replay: Replayed %v, Confirm %v, want true, %v", again.Replayed, again.Confirm, tc.want)
+			}
+		})
+	}
+	t.Run("a decline is never flagged", func(t *testing.T) {
+		a := r.agent(t, agentOpts{per: unit, daily: 10 * unit, confirmAbove: micros(0)})
+		out := r.reserve(t, req(a, "wallet", 2*unit))
+		if out.Decline == nil || out.Confirm || out.Purchase.NeedsConfirmation {
+			t.Fatalf("decline %+v, Confirm %v, NeedsConfirmation %v", out.Decline, out.Confirm, out.Purchase.NeedsConfirmation)
+		}
+	})
+}
+
+func markPaying(t *testing.T, r *rig, id uuid.UUID) int64 {
+	t.Helper()
+	n, err := r.q.MarkPurchasePaying(context.Background(), db.MarkPurchasePayingParams{ID: id, SignedPayment: []byte("sealed"), Raw: []byte("{}"), UpdatedAt: t0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// P7: the one statement that moves a purchase to paying refuses a purchase that needs a confirmation and has none, and
+// passes it once it has one. A purchase that needs none is unaffected.
+func TestMarkPaying_P7_RefusesUnconfirmed(t *testing.T) {
+	r := newRig(t, dbtest.New(t))
+	ctx := context.Background()
+	a := r.agent(t, agentOpts{confirmAbove: micros(0)})
+	waiting := r.approved(t, req(a, "wallet", unit)).Purchase.ID
+	if n := markPaying(t, r, waiting); n != 0 {
+		t.Fatalf("an unconfirmed reserved purchase went to paying (%d rows)", n)
+	}
+	if _, err := r.q.ParkPurchase(ctx, db.ParkPurchaseParams{ID: waiting, ConfirmBy: t0.Add(time.Hour), ConfirmState: []byte("state"), Now: t0}); err != nil {
+		t.Fatal(err)
+	}
+	if n := markPaying(t, r, waiting); n != 0 {
+		t.Fatalf("a waiting purchase went to paying (%d rows)", n)
+	}
+	if _, err := r.q.ConfirmPurchase(ctx, db.ConfirmPurchaseParams{ID: waiting, Now: t0}); err != nil {
+		t.Fatal(err)
+	}
+	if n := markPaying(t, r, waiting); n != 1 {
+		t.Fatalf("a confirmed purchase did not go to paying (%d rows)", n)
+	}
+
+	free := r.approved(t, req(r.agent(t, agentOpts{}), "wallet", unit)).Purchase.ID
+	if n := markPaying(t, r, free); n != 1 {
+		t.Fatalf("a purchase that needs no confirmation did not go to paying (%d rows)", n)
 	}
 }

@@ -1,18 +1,20 @@
 -- Reads never select signed_payment, except GetPurchaseSignedPayment: only the checkout reconciler reads the sealed
--- payment token back, to replay the complete call it was sent with.
+-- payment token back, to replay the complete call it was sent with. Nor do they select confirm_state, the sealed state
+-- a waiting purchase resumes from: it is never selected by a read the API or an event serializes, and only
+-- GetConfirmedPurchase reads it, for the payment that starts after a confirm.
 
 -- name: GetPurchase :one
-select id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, raw, created_at, updated_at
+select id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, raw, created_at, updated_at, confirm_by
 from purchases where id = $1;
 
 -- name: GetPurchaseByRequest :one
-select id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, raw, created_at, updated_at, request_hash
+select id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, raw, created_at, updated_at, confirm_by, request_hash
 from purchases where agent_id = $1 and dedupe_key = $2;
 
 -- A paying checkout is due only once its token has expired, so rows not yet due never fill the batch. The reconciler
 -- pages with the last row's (updated_at, id); a zero cursor starts from the beginning.
 -- name: ListDuePurchases :many
-select id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, raw, created_at, updated_at
+select id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, raw, created_at, updated_at, confirm_by
 from purchases where status in ('reserved', 'paying') and updated_at < sqlc.arg(updated_before)
   and (updated_at, id) > (sqlc.arg(after_updated_at)::timestamptz, sqlc.arg(after_id)::uuid)
   and (rail = 'x402' or status = 'reserved'
@@ -29,24 +31,25 @@ where rail = 'checkout' and source = 'card' and status = 'approved' and order_id
 order by updated_at, id;
 
 -- name: ListPurchasesForAgent :many
-select p.id, p.agent_id, p.task_id, p.seller_host, p.rail, p.source, p.dedupe_key, p.amount_micro, p.currency, p.items, p.status, p.reason, p.payment_ref, p.order_id, p.raw, p.created_at, p.updated_at
+select p.id, p.agent_id, p.task_id, p.seller_host, p.rail, p.source, p.dedupe_key, p.amount_micro, p.currency, p.items, p.status, p.reason, p.payment_ref, p.order_id, p.raw, p.created_at, p.updated_at, p.confirm_by
 from purchases p join agents a on a.id = p.agent_id
 where p.agent_id = $1 and a.owner_id = $2 order by p.id desc limit $3;
 
 -- name: GetPurchaseForOwner :one
-select p.id, p.agent_id, p.task_id, p.seller_host, p.rail, p.source, p.dedupe_key, p.amount_micro, p.currency, p.items, p.status, p.reason, p.payment_ref, p.order_id, p.raw, p.created_at, p.updated_at
+select p.id, p.agent_id, p.task_id, p.seller_host, p.rail, p.source, p.dedupe_key, p.amount_micro, p.currency, p.items, p.status, p.reason, p.payment_ref, p.order_id, p.raw, p.created_at, p.updated_at, p.confirm_by
 from purchases p join agents a on a.id = p.agent_id
 where p.id = $1 and a.owner_id = $2;
 
--- 0 rows means another settler moved the purchase first.
+-- 0 rows means another settler moved the purchase first, or the purchase needs a confirmation it has not had (P7): this
+-- statement is where the database refuses an unconfirmed payment, before the x402 paid request and the card complete call.
 -- name: MarkPurchasePaying :execrows
 update purchases set status = 'paying', signed_payment = sqlc.arg(signed_payment), raw = raw || sqlc.arg(raw)::jsonb, updated_at = sqlc.arg(updated_at)
-where id = sqlc.arg(id) and status = 'reserved';
+where id = sqlc.arg(id) and status = 'reserved' and (not needs_confirmation or confirmed_at is not null);
 
 -- No row means another settler moved the purchase first. The row it returns is the one the event reports.
 -- name: FinishPurchase :one
 update purchases set status = sqlc.arg(new_status), reason = sqlc.arg(reason), payment_ref = sqlc.arg(payment_ref),
-  order_id = sqlc.arg(order_id), raw = raw || sqlc.arg(raw)::jsonb, updated_at = sqlc.arg(updated_at)
+  order_id = sqlc.arg(order_id), raw = raw || sqlc.arg(raw)::jsonb, updated_at = sqlc.arg(updated_at), confirm_state = null
 where id = sqlc.arg(id) and status = sqlc.arg(old_status) returning *;
 
 -- Stores the seller's reply on a purchase still paying, before settlement (ADR 0068). 0 rows means another settler
@@ -66,3 +69,29 @@ select payee_address from allowed_sellers where agent_id = $1 and host = $2;
 
 -- name: GetWalletKey :one
 select key_enc from wallet_keys where ref = $1;
+
+-- The purchase waits for its owner (ADR 0090). The reservation is untouched. No row means another settler moved the
+-- purchase first.
+-- name: ParkPurchase :one
+update purchases set status = 'awaiting_confirmation', confirm_by = sqlc.arg(confirm_by)::timestamptz, confirm_state = sqlc.arg(confirm_state),
+  updated_at = sqlc.arg(now)::timestamptz
+where id = sqlc.arg(id) and status = 'reserved' and needs_confirmation and confirmed_at is null returning *;
+
+-- The owner's yes. The new updated_at keeps the reconciler from expiring the purchase mid-payment. No row means the
+-- purchase is not waiting or its wait is over.
+-- name: ConfirmPurchase :one
+update purchases set status = 'reserved', confirmed_at = sqlc.arg(now)::timestamptz, updated_at = sqlc.arg(now)::timestamptz
+where id = sqlc.arg(id) and status = 'awaiting_confirmation' and confirm_by > sqlc.arg(now)::timestamptz returning *;
+
+-- A purchase that was confirmed and is not yet paid, with the sealed state its payment resumes from.
+-- name: GetConfirmedPurchase :one
+select id, agent_id, amount_micro, confirm_state from purchases
+where id = $1 and status = 'reserved' and confirmed_at is not null and confirm_state is not null;
+
+-- name: ListExpiredConfirmations :many
+select id from purchases where status = 'awaiting_confirmation' and confirm_by <= sqlc.arg(now)::timestamptz order by confirm_by, id limit 100;
+
+-- name: ListWaitingForAgent :many
+-- Locked in id order, so closing an agent holds every waiting row before it touches a reservation or a usage row, as a
+-- reject or an expiry of one of them does not wait on it the other way round.
+select id from purchases where agent_id = $1 and status = 'awaiting_confirmation' order by id for update;

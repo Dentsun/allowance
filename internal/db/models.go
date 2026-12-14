@@ -149,25 +149,29 @@ type OwnerWebhook struct {
 }
 
 type Purchase struct {
-	ID            uuid.UUID
-	AgentID       uuid.UUID
-	TaskID        *uuid.UUID
-	SellerHost    string
-	Rail          string
-	Source        string
-	DedupeKey     string
-	AmountMicro   int64
-	Currency      string
-	Items         []byte
-	Status        string
-	Reason        string
-	PaymentRef    string
-	OrderID       string
-	SignedPayment []byte
-	Raw           []byte
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
-	RequestHash   []byte
+	ID                uuid.UUID
+	AgentID           uuid.UUID
+	TaskID            *uuid.UUID
+	SellerHost        string
+	Rail              string
+	Source            string
+	DedupeKey         string
+	AmountMicro       int64
+	Currency          string
+	Items             []byte
+	Status            string
+	Reason            string
+	PaymentRef        string
+	OrderID           string
+	SignedPayment     []byte
+	Raw               []byte
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+	RequestHash       []byte
+	NeedsConfirmation bool
+	ConfirmedAt       *time.Time
+	ConfirmBy         *time.Time
+	ConfirmState      []byte
 }
 
 type Reservation struct {
@@ -188,6 +192,7 @@ type Rule struct {
 	AnySeller         bool
 	BlockedCategories []string
 	Version           int64
+	ConfirmAboveMicro *int64
 }
 
 type SellerDescriptor struct {

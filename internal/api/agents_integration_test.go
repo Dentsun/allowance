@@ -75,7 +75,7 @@ func TestCreateAgent_ReturnsKeyAndAddressOnce(t *testing.T) {
 	}
 	want := api.Rules{
 		PerPurchase: "1.50", Daily: "10.00", BlockedCategories: []string{"gambling"},
-		AllowedSellers: []string{"api.example.org", "seller.test"}, Version: 1,
+		AllowedSellers: []string{"api.example.org", "seller.test"}, Confirm: api.Never, Version: 1,
 	}
 	if got, _ := json.Marshal(a.Rules); string(got) != mustJSON(want) {
 		t.Errorf("rules = %s, want %s", got, mustJSON(want))

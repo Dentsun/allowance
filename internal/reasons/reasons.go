@@ -1,4 +1,4 @@
-// Package reasons holds the twelve reasons an agent can be given for a declined or failed payment, with their
+// Package reasons holds the fifteen reasons an agent can be given for a declined or failed payment, with their
 // retry flags, and the tables that map HTTP replies, transport errors, issuer errors and card response codes onto them.
 package reasons
 
@@ -27,12 +27,16 @@ const (
 	ProcessorUnavailable Reason = "processor_unavailable"
 	Unknown              Reason = "unknown"
 	ProfileIncomplete    Reason = "profile_incomplete" // the owner's checkout profile lacks a required field (ADR 0074)
+	// The owner's answer to a purchase that waited for a confirmation, and a seller that changed its offer meanwhile (ADR 0082).
+	ConfirmationRejected Reason = "confirmation_rejected"
+	ConfirmationExpired  Reason = "confirmation_expired"
+	SellerTermsChanged   Reason = "seller_terms_changed"
 )
 
 // Retryable reports whether the same request may succeed if sent again later.
 func (r Reason) Retryable() bool {
 	switch r {
-	case SellerError, PaymentExpired, ProcessorUnavailable:
+	case SellerError, PaymentExpired, ProcessorUnavailable, ConfirmationExpired, SellerTermsChanged:
 		return true
 	}
 	return false

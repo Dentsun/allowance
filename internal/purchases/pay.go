@@ -6,6 +6,7 @@
 package purchases
 
 import (
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -77,6 +78,8 @@ type Settings struct {
 	// or a nil Relayer, fails every pending grant with pool_empty.
 	Faucet     *wallet.Chain
 	FaucetPool common.Address
+	// ConfirmWait is how long a purchase waits for its owner's confirmation. Zero means 15 minutes (ADR 0090).
+	ConfirmWait time.Duration
 }
 
 // CardOpener opens the card number sealed on an agent's issuer link and says whether the gateway still offers the
@@ -108,6 +111,8 @@ type Service struct {
 	PollEvery time.Duration
 	// AwaitFor is how long a duplicate call waits for the purchase it found before it answers pending.
 	AwaitFor time.Duration
+	// ConfirmWait is how long a purchase waits for its owner's confirmation; a deadline is fixed when the purchase parks.
+	ConfirmWait time.Duration
 }
 
 // NewService returns a Service. sealer seals each signed payment before it is stored. fpKey keys the fingerprint
@@ -117,7 +122,7 @@ func NewService(pool *pgxpool.Pool, clk clock.Clock, b *budget.Service, chain Ch
 		pool: pool, clock: clk, budget: b, chain: chain, sealer: sealer, fpKey: fpKey,
 		network: x402.Network(cfg.ChainID), asset: cfg.Token.Hex(), httpHosts: cfg.HTTPHosts, client: newSellerClient(),
 		providers: cfg.PaymentProviders, cards: cfg.Cards, relayer: cfg.Relayer, faucet: cfg.Faucet, faucetPool: cfg.FaucetPool,
-		PollEvery: defaultPollEvery, AwaitFor: defaultAwaitFor,
+		PollEvery: defaultPollEvery, AwaitFor: defaultAwaitFor, ConfirmWait: cmp.Or(cfg.ConfirmWait, defaultConfirmWait),
 	}
 }
 
@@ -297,6 +302,20 @@ func (s *Service) Pay(ctx context.Context, agent db.Agent, in Input) (Result, er
 		return s.abandon(ctx, id, budget.Decline{Reason: reasons.PaymentMismatch, Rule: RulePayee, Values: map[string]int64{"amount_micro": amount}})
 	}
 
+	if out.Confirm {
+		// P7: the owner has not said yes, so nothing is signed until the flow is resumed by a confirm.
+		res, err := s.park(ctx, agent.ID, id, r, option)
+		if err != nil {
+			return s.abandonOnFault(ctx, id, err)
+		}
+		return res, nil
+	}
+	return s.signAndPay(ctx, agent, r, id, required, option)
+}
+
+// signAndPay signs the seller's offer, stores the payment, sends the request that carries it and settles the purchase.
+// It is the end of the flow for a purchase that needs no confirmation and the end of Resume for one that had it.
+func (s *Service) signAndPay(ctx context.Context, agent db.Agent, r request, id uuid.UUID, required x402.PaymentRequired, option x402.Requirements) (Result, error) {
 	signed, err := s.chain.SignX402(ctx, agent.WalletKeyRef, agent.WalletAddress, option, id)
 	if err != nil {
 		if errors.Is(err, wallet.ErrUnsupportedRequirements) {

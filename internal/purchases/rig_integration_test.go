@@ -49,6 +49,7 @@ type faultChain struct {
 	onInvalidate func()
 	beforeSign   func(ctx context.Context) // runs when Pay asks for a signature, before the real one
 	signErr      error
+	signCalls    int // every signature asked for, whether it was made or not
 }
 
 func (f *faultChain) set(fn func(*faultChain)) {
@@ -70,6 +71,7 @@ func (f *faultChain) Domain(ctx context.Context) (wallet.Domain, error) {
 func (f *faultChain) SignX402(ctx context.Context, ref, from string, req x402.Requirements, id uuid.UUID) (x402.ExactEVMPayload, error) {
 	f.mu.Lock()
 	hook, err := f.beforeSign, f.signErr
+	f.signCalls++
 	f.mu.Unlock()
 	if hook != nil {
 		hook(ctx)
@@ -78,6 +80,12 @@ func (f *faultChain) SignX402(ctx context.Context, ref, from string, req x402.Re
 		return x402.ExactEVMPayload{}, err
 	}
 	return f.Chain.SignX402(ctx, ref, from, req, id)
+}
+
+func (f *faultChain) signCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.signCalls
 }
 
 func (f *faultChain) AuthorizationUsed(ctx context.Context, from string, nonce [32]byte) (bool, error) {
@@ -152,7 +160,7 @@ func newRigOn(t *testing.T, pool *pgxpool.Pool) *rig {
 		t.Fatal(err)
 	}
 	// The chain's block times are real, so the fake clock starts at the real time and only moves forward from it.
-	clk := clock.NewFake(time.Now())
+	clk := clock.NewFake(time.Now().Truncate(time.Millisecond)) // whole milliseconds, so a stored time compares equal
 	anvil := chaintest.New(t)
 	walletKS, err := wallet.NewKeystore(testKey, "wallet keys")
 	if err != nil {
@@ -183,6 +191,8 @@ type agentOpts struct {
 	status     string
 	blocked    []string // blocked categories
 	anySeller  bool
+	// confirmAbove is the owner's confirm setting in micros: nil never asks, 0 always asks, N asks above N.
+	confirmAbove *int64
 }
 
 // agent stores an agent with its own sealed wallet key, rules that allow the test seller and funds in its wallet.
@@ -217,6 +227,9 @@ func (r *rig) agent(o agentOpts) db.Agent {
 	}
 	if err == nil {
 		_, err = r.q.CreateRules(ctx, db.CreateRulesParams{AgentID: a.ID, PerPurchaseMicro: o.per, DailyMicro: o.daily, AnySeller: o.anySeller, BlockedCategories: append([]string{}, o.blocked...)})
+	}
+	if err == nil && o.confirmAbove != nil {
+		_, err = r.q.SetRulesConfirm(ctx, db.SetRulesConfirmParams{AgentID: a.ID, ConfirmAboveMicro: o.confirmAbove})
 	}
 	for _, h := range o.sellers {
 		if err == nil {
@@ -381,7 +394,7 @@ func (r *rig) assertBooksBalance() {
 	err := r.pool.QueryRow(ctx, `select count(*) from purchases p join reservations r on r.purchase_id = p.id
 		where not ((p.status in ('approved', 'paid_no_delivery') and r.status = 'committed')
 		        or (p.status in ('declined', 'expired', 'refunded') and r.status = 'released')
-		        or (p.status in ('reserved', 'paying') and r.status = 'reserved'))`).Scan(&bad)
+		        or (p.status in ('reserved', 'awaiting_confirmation', 'paying') and r.status = 'reserved'))`).Scan(&bad)
 	if err != nil {
 		r.t.Fatal(err)
 	}

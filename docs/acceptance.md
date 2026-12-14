@@ -49,3 +49,4 @@ Each has a property or integration test that runs on every change and in release
 | P4 | No key, card number or secret appears in a tool result, an activity row or a log line | Secret scan over the end-to-end run |
 | P5 | A card is only ever sent to a payment provider on `ALLOWANCE_PAYMENT_PROVIDERS` | Injection test with an unknown provider |
 | P6 | One owner can't read or change another's data | One test per resource |
+| P7 | A purchase that needs a confirmation is never signed or paid without one | Property test with random confirms, rejects and expiries (`TestP7_NeverPaidWithoutConfirmation` in `internal/budget`), the same on the wallet rail (`TestP7_NeverPaidWithoutConfirmation` in `internal/purchases`) and the statement's own test (`TestMarkPaying_P7_RefusesUnconfirmed`) |
