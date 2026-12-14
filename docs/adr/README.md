@@ -62,7 +62,7 @@ Some ADRs name working files that are not in this repository: the design spec, `
 - 0036 Card checkout: one open purchase per session, tied to it by the purchase key (amends 0029 for an unclear complete)
 - 0037 The Drizzle adapter, a Drizzle-shaped fake server for the gateway check, and three issuer-suite adjustments
 - 0038 make smoke runs Drizzle and Pour as its own Compose project, joined by one network (amends 0031)
-- 0070 An issuer link is written as an intent first, and a recovery job finishes it (amends 0035)
+- 0070 An issuer link is written as an intent first, and a recovery job finishes it (amends 0035; amended by 0092)
 - 0074 The owner's checkout profile, sent to the shop by the gateway after the reservation (amends 0017)
 
 ## Tasks, the log, refunds and withdrawals
@@ -120,6 +120,7 @@ Some ADRs name working files that are not in this repository: the design spec, `
 - 0089 The built-in runner works with any model (amends 0042)
 - 0090 How a confirmation works: the owner's confirm pays in the background, and the database refuses an unconfirmed payment (adds to 0082)
 - 0091 How webhooks are delivered: a leased outbox, a guarded client and a signed body (amends 0083, 0049 and, for the webhook client, 0043)
+- 0092 Agent locks are `for no key update`, so writing a row that points at an agent never waits on them (amends 0070)
 
 ## Adding one
 

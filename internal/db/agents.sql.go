@@ -363,7 +363,7 @@ func (q *Queries) ListRulesForOwner(ctx context.Context, ownerID uuid.UUID) ([]R
 }
 
 const lockAgentForOwner = `-- name: LockAgentForOwner :one
-select id, owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, status, expires_at, created_at from agents where id = $1 and owner_id = $2 for update
+select id, owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, status, expires_at, created_at from agents where id = $1 and owner_id = $2 for no key update
 `
 
 type LockAgentForOwnerParams struct {
@@ -390,7 +390,7 @@ func (q *Queries) LockAgentForOwner(ctx context.Context, arg LockAgentForOwnerPa
 }
 
 const lockAgentForRecovery = `-- name: LockAgentForRecovery :one
-select id, owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, status, expires_at, created_at from agents where id = $1 for update skip locked
+select id, owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, status, expires_at, created_at from agents where id = $1 for no key update skip locked
 `
 
 // No row means a request or another pass holds the agent: it is left to them.

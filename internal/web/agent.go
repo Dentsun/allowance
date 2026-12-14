@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -91,7 +92,7 @@ type activityRow struct {
 
 func (a activityRow) Label() string {
 	if a.Tool == "" {
-		return "task"
+		return cmp.Or(a.Kind, "task")
 	}
 	return a.Tool
 }

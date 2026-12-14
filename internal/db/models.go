@@ -57,6 +57,20 @@ type AllowedSeller struct {
 	PayeeAddress string
 }
 
+type Event struct {
+	ID            uuid.UUID
+	OwnerID       uuid.UUID
+	AgentID       uuid.UUID
+	PurchaseID    uuid.UUID
+	Type          string
+	Payload       []byte
+	CreatedAt     time.Time
+	Attempts      int32
+	NextAttemptAt *time.Time
+	DeliveredAt   *time.Time
+	GaveUpAt      *time.Time
+}
+
 type FaucetDay struct {
 	UsageDate time.Time
 	Granted   int32

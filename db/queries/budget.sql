@@ -1,5 +1,7 @@
+-- No key update: the agent lock excludes every other agent lock, but not the key check of a row that references the agent
+-- (an event, an activity row), so a settle never queues behind a payment that holds the agent across a chain read.
 -- name: LockAgent :one
-select * from agents where id = $1 for update;
+select * from agents where id = $1 for no key update;
 
 -- name: GetPurchaseByDedupe :one
 select * from purchases where agent_id = $1 and dedupe_key = $2;

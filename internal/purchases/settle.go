@@ -3,14 +3,17 @@ package purchases
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/Dentsun/allowance/internal/budget"
 	"github.com/Dentsun/allowance/internal/db"
+	"github.com/Dentsun/allowance/internal/events"
 	"github.com/Dentsun/allowance/internal/reasons"
 	"github.com/Dentsun/allowance/internal/wallet"
 	"github.com/Dentsun/allowance/internal/x402"
@@ -114,10 +117,14 @@ func (s *Service) transition(ctx context.Context, id uuid.UUID, t transition) er
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	q := db.New(tx)
-	n, err := q.FinishPurchase(ctx, db.FinishPurchaseParams{
-		ID: id, OldStatus: t.from, NewStatus: t.to, Reason: t.reason, PaymentRef: t.ref, OrderID: t.order, Raw: t.raw, UpdatedAt: s.clock.Now(),
+	now := s.clock.Now()
+	p, err := q.FinishPurchase(ctx, db.FinishPurchaseParams{
+		ID: id, OldStatus: t.from, NewStatus: t.to, Reason: t.reason, PaymentRef: t.ref, OrderID: t.order, Raw: t.raw, UpdatedAt: now,
 	})
-	if err != nil || n == 0 {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
 	switch {
@@ -129,6 +136,9 @@ func (s *Service) transition(ctx context.Context, id uuid.UUID, t transition) er
 		_, err = budget.ReleaseIn(ctx, q, id)
 	}
 	if err != nil {
+		return err
+	}
+	if err := events.Record(ctx, q, now, p); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

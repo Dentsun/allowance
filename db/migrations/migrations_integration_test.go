@@ -82,7 +82,7 @@ func TestUp_Integration_ConcurrentStartsApplyEachMigrationOnce(t *testing.T) {
 func TestSchema_Integration_HasEveryTable(t *testing.T) {
 	pool := dbtest.New(t)
 	want := []string{
-		"activity", "agent_issuer_links", "agents", "allowed_sellers", "faucet_days", "faucet_grants", "idempotency", "issuer_connections",
+		"activity", "agent_issuer_links", "agents", "allowed_sellers", "events", "faucet_days", "faucet_grants", "idempotency", "issuer_connections",
 		"limit_usage", "owner_profiles", "owners", "purchases", "reservations", "rules", "seller_descriptors", "tasks",
 		"wallet_keys", "withdrawals",
 	}

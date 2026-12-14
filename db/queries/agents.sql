@@ -22,11 +22,11 @@ select * from agents where key_hash = $1;
 select * from agents where id = $1 and owner_id = $2;
 
 -- name: LockAgentForOwner :one
-select * from agents where id = $1 and owner_id = $2 for update;
+select * from agents where id = $1 and owner_id = $2 for no key update;
 
 -- name: LockAgentForRecovery :one
 -- No row means a request or another pass holds the agent: it is left to them.
-select * from agents where id = $1 for update skip locked;
+select * from agents where id = $1 for no key update skip locked;
 
 -- name: ListAgentsForOwner :many
 select * from agents where owner_id = $1 order by id;
