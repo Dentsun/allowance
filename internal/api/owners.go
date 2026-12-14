@@ -42,6 +42,9 @@ type server struct {
 	done         <-chan struct{}
 	withdrawals  *purchases.Service
 	faucet       *Faucet
+	// webhooks seals webhook secrets; nil means webhooks are off. webhooksHTTP allows an http webhook URL.
+	webhooks     wallet.Keystore
+	webhooksHTTP bool
 	// loginEmailLimit limits log-ins per normalized email; nil means no limit.
 	loginEmailLimit *ratelimit.Limiter
 }

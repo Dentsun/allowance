@@ -26,6 +26,9 @@ type gateway struct {
 	// signup, login and create are the last bodies sent to those routes; failCreate makes agent creation answer 500.
 	signup, login, create map[string]any
 	failCreate            bool
+	// webhook is the URL last set; webhookKeys is the Idempotency-Key of every webhook change; none makes a read answer 404.
+	webhook     string
+	webhookKeys []string
 }
 
 func newGateway(t *testing.T) *gateway {
@@ -71,6 +74,26 @@ func newGateway(t *testing.T) *gateway {
 	mux.HandleFunc("GET /v1/agents/{id}/wallet/withdrawals", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("[" + withdrawalJSON("confirmed", "0xfeed") + "]"))
 	})
+	mux.HandleFunc("PUT /v1/webhook", func(w http.ResponseWriter, r *http.Request) {
+		var in map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		g.webhook = in["url"]
+		g.webhookKeys = append(g.webhookKeys, r.Header.Get("Idempotency-Key"))
+		_, _ = w.Write([]byte(`{"url":"` + g.webhook + `","secret":"whsec_SECRET","created_at":"2030-01-01T00:00:00Z"}`))
+	})
+	mux.HandleFunc("GET /v1/webhook", func(w http.ResponseWriter, _ *http.Request) {
+		if g.webhook == "" {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"reason":"not_found"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"url":"` + g.webhook + `","created_at":"2030-01-01T00:00:00Z"}`))
+	})
+	mux.HandleFunc("DELETE /v1/webhook", func(w http.ResponseWriter, r *http.Request) {
+		g.webhook = ""
+		g.webhookKeys = append(g.webhookKeys, r.Header.Get("Idempotency-Key"))
+		w.WriteHeader(http.StatusNoContent)
+	})
 	g.Server = httptest.NewServer(mux)
 	t.Cleanup(g.Close)
 	return g
@@ -101,6 +124,32 @@ func TestCreate_PrintsTheKeyOnce(t *testing.T) {
 	list, err := do(g, "agent", "list")
 	if err != nil || strings.Contains(list, "SECRET") || !strings.Contains(list, "buyer") || !strings.Contains(list, "alw_AAAA") {
 		t.Errorf("list %q, %v: want the name and key prefix, never a key", list, err)
+	}
+}
+
+func TestWebhook_SetShowRemove(t *testing.T) {
+	g := newGateway(t)
+	if out, err := do(g, "webhook", "show"); err != nil || !strings.Contains(out, "no webhook") {
+		t.Fatalf("show with none: %q, %v", out, err)
+	}
+	out, err := do(g, "webhook", "set", "https://hooks.example.com/a")
+	if err != nil || g.webhook != "https://hooks.example.com/a" || !strings.Contains(out, "whsec_SECRET") || !strings.Contains(out, "not shown again") {
+		t.Fatalf("set: %q, %v; want the secret and a warning", out, err)
+	}
+	out, err = do(g, "webhook", "show")
+	if err != nil || !strings.Contains(out, "https://hooks.example.com/a") || strings.Contains(out, "SECRET") {
+		t.Fatalf("show: %q, %v; want the URL and never the secret", out, err)
+	}
+	if out, err = do(g, "webhook", "remove"); err != nil || g.webhook != "" || !strings.Contains(out, "removed") {
+		t.Fatalf("remove: %q, %v", out, err)
+	}
+	if len(g.webhookKeys) != 2 || g.webhookKeys[0] == "" || g.webhookKeys[0] == g.webhookKeys[1] {
+		t.Fatalf("idempotency keys = %v, want a fresh one for each change", g.webhookKeys)
+	}
+	for _, bad := range [][]string{{"webhook"}, {"webhook", "set"}, {"webhook", "set", "a", "b"}, {"webhook", "bogus"}, {"webhook", "show", "x"}} {
+		if _, err := do(g, bad...); err == nil || !strings.Contains(err.Error(), "usage") {
+			t.Errorf("%v: err = %v, want the usage", bad, err)
+		}
 	}
 }
 

@@ -83,7 +83,7 @@ func TestSchema_Integration_HasEveryTable(t *testing.T) {
 	pool := dbtest.New(t)
 	want := []string{
 		"activity", "agent_issuer_links", "agents", "allowed_sellers", "events", "faucet_days", "faucet_grants", "idempotency", "issuer_connections",
-		"limit_usage", "owner_profiles", "owners", "purchases", "reservations", "rules", "seller_descriptors", "tasks",
+		"limit_usage", "owner_profiles", "owner_webhooks", "owners", "purchases", "reservations", "rules", "seller_descriptors", "tasks",
 		"wallet_keys", "withdrawals",
 	}
 	rows, err := pool.Query(context.Background(),
