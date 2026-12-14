@@ -76,7 +76,7 @@ Some ADRs name working files that are not in this repository: the design spec, `
 - 0046 Refunds: the reconciler reads the shop's order hourly and releases the reservation once
 - 0047 The Drizzle adapter follows Drizzle's sub-account contract (drizzle ADR 0077)
 - 0048 Two balances: one shared read, and every chain or issuer read bounded at 5 seconds
-- 0049 The task gate is one SDK middleware with a conditional step; runners claim and report cost by agent key
+- 0049 The task gate is one SDK middleware with a conditional step; runners claim and report cost by agent key (amended by 0091: a `purchase` activity kind)
 - 0050 A hostile seller as paths on the sample seller, and a secret scan over tool results, activity rows and logs
 - 0051 The agent page: a balances route, a cookie-carried live stream and a form-size cap on its own routes
 - 0052 The design system: shared tokens and bundled fonts, a new stylesheet, server-rendered fragments for the interactions (amends 0020 and 0051; amended by 0076: flat panels without header bands or icon chips, the Allowance tokens edited by hand)
@@ -118,6 +118,8 @@ Some ADRs name working files that are not in this repository: the design spec, `
 - 0087 Real money needs an explicit switch
 - 0088 A first run needs only Docker, and PostgreSQL stays
 - 0089 The built-in runner works with any model (amends 0042)
+- 0090 How a confirmation works: the owner's confirm pays in the background, and the database refuses an unconfirmed payment (adds to 0082)
+- 0091 How webhooks are delivered: a leased outbox, a guarded client and a signed body (amends 0083, 0049 and, for the webhook client, 0043)
 
 ## Adding one
 
