@@ -16,6 +16,7 @@ import (
 
 // Defines values for ActivityKind.
 const (
+	ActivityKindPurchase ActivityKind = "purchase"
 	ActivityKindTask     ActivityKind = "task"
 	ActivityKindToolCall ActivityKind = "tool_call"
 )
@@ -23,6 +24,8 @@ const (
 // Valid indicates whether the value is a known member of the ActivityKind enum.
 func (e ActivityKind) Valid() bool {
 	switch e {
+	case ActivityKindPurchase:
+		return true
 	case ActivityKindTask:
 		return true
 	case ActivityKindToolCall:
@@ -322,17 +325,17 @@ type Activity struct {
 	CreatedAt time.Time          `json:"created_at"`
 	Id        openapi_types.UUID `json:"id"`
 
-	// Input The tool's arguments, or what happened to the task, with secrets redacted.
+	// Input The tool's arguments, what happened to the task, or the purchase event type and ID, with secrets redacted.
 	Input any          `json:"input"`
 	Kind  ActivityKind `json:"kind"`
 
-	// Output What the tool returned, or the task's state after the change, with secrets redacted.
+	// Output What the tool returned, the task's state after the change, or the purchase as the event reports it, with secrets redacted.
 	Output any `json:"output"`
 
-	// TaskId The task the row belongs to, or null for a tool call made with no task.
+	// TaskId The task the row belongs to, or null for a tool call or purchase made with no task.
 	TaskId *openapi_types.UUID `json:"task_id"`
 
-	// Tool The tool called, or empty for a task row.
+	// Tool The tool called, or empty for a task or purchase row.
 	Tool string `json:"tool"`
 }
 

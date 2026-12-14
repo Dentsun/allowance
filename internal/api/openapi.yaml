@@ -1564,17 +1564,17 @@ components:
           type: string
           format: uuid
           nullable: true
-          description: The task the row belongs to, or null for a tool call made with no task.
+          description: The task the row belongs to, or null for a tool call or purchase made with no task.
         kind:
           type: string
-          enum: [tool_call, task]
+          enum: [tool_call, task, purchase]
         tool:
           type: string
-          description: The tool called, or empty for a task row.
+          description: The tool called, or empty for a task or purchase row.
         input:
-          description: The tool's arguments, or what happened to the task, with secrets redacted.
+          description: The tool's arguments, what happened to the task, or the purchase event type and ID, with secrets redacted.
         output:
-          description: What the tool returned, or the task's state after the change, with secrets redacted.
+          description: What the tool returned, the task's state after the change, or the purchase as the event reports it, with secrets redacted.
         created_at:
           type: string
           format: date-time

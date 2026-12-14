@@ -12,10 +12,10 @@ import (
 	"github.com/google/uuid"
 )
 
-const finishPurchase = `-- name: FinishPurchase :execrows
+const finishPurchase = `-- name: FinishPurchase :one
 update purchases set status = $1, reason = $2, payment_ref = $3,
   order_id = $4, raw = raw || $5::jsonb, updated_at = $6
-where id = $7 and status = $8
+where id = $7 and status = $8 returning id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, signed_payment, raw, created_at, updated_at, request_hash
 `
 
 type FinishPurchaseParams struct {
@@ -29,8 +29,9 @@ type FinishPurchaseParams struct {
 	OldStatus  string
 }
 
-func (q *Queries) FinishPurchase(ctx context.Context, arg FinishPurchaseParams) (int64, error) {
-	result, err := q.db.Exec(ctx, finishPurchase,
+// No row means another settler moved the purchase first. The row it returns is the one the event reports.
+func (q *Queries) FinishPurchase(ctx context.Context, arg FinishPurchaseParams) (Purchase, error) {
+	row := q.db.QueryRow(ctx, finishPurchase,
 		arg.NewStatus,
 		arg.Reason,
 		arg.PaymentRef,
@@ -40,10 +41,29 @@ func (q *Queries) FinishPurchase(ctx context.Context, arg FinishPurchaseParams) 
 		arg.ID,
 		arg.OldStatus,
 	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+	var i Purchase
+	err := row.Scan(
+		&i.ID,
+		&i.AgentID,
+		&i.TaskID,
+		&i.SellerHost,
+		&i.Rail,
+		&i.Source,
+		&i.DedupeKey,
+		&i.AmountMicro,
+		&i.Currency,
+		&i.Items,
+		&i.Status,
+		&i.Reason,
+		&i.PaymentRef,
+		&i.OrderID,
+		&i.SignedPayment,
+		&i.Raw,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.RequestHash,
+	)
+	return i, err
 }
 
 const getAllowedSellerPayee = `-- name: GetAllowedSellerPayee :one

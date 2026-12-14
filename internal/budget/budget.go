@@ -18,6 +18,7 @@ import (
 	"github.com/Dentsun/allowance/internal/agents"
 	"github.com/Dentsun/allowance/internal/clock"
 	"github.com/Dentsun/allowance/internal/db"
+	"github.com/Dentsun/allowance/internal/events"
 	"github.com/Dentsun/allowance/internal/links"
 	"github.com/Dentsun/allowance/internal/reasons"
 )
@@ -310,6 +311,9 @@ func record(ctx context.Context, q *db.Queries, req Request, now, day time.Time,
 		return Outcome{}, err
 	}
 	if d != nil {
+		if err := events.Record(ctx, q, now, purchase); err != nil {
+			return Outcome{}, err
+		}
 		return Outcome{Purchase: purchase, Decline: d}, nil
 	}
 	r, err := q.InsertReservation(ctx, db.InsertReservationParams{

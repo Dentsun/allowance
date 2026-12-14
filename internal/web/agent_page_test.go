@@ -1075,3 +1075,19 @@ func TestAgentPage_TodayBandHasAnInfoControl(t *testing.T) {
 		}
 	}
 }
+
+// B26: a purchase event has no tool, so its row is labelled by its kind, as a task row is.
+func TestActivityRow_B26_LabelsByKind(t *testing.T) {
+	for _, tc := range []struct {
+		row  activityRow
+		want string
+	}{
+		{activityRow{Kind: "tool_call", Tool: "pay_x402"}, "pay_x402"},
+		{activityRow{Kind: "task"}, "task"},
+		{activityRow{Kind: "purchase"}, "purchase"},
+	} {
+		if got := tc.row.Label(); got != tc.want {
+			t.Errorf("Label of %+v = %q, want %q", tc.row, got, tc.want)
+		}
+	}
+}

@@ -25,7 +25,7 @@
     const time = node('time', String(row.created_at).slice(11, 19));
     time.dateTime = String(row.created_at).slice(0, 19) + 'Z';
     const li = document.createElement('li');
-    li.append(time, ' ', node('strong', row.tool || 'task'), ' ', io(json(row.input)), ' ', io(json(row.output)));
+    li.append(time, ' ', node('strong', row.tool || row.kind || 'task'), ' ', io(json(row.input)), ' ', io(json(row.output)));
     list.prepend(li);
     while (list.children.length > 200) list.lastElementChild.remove();
   });

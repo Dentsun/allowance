@@ -43,10 +43,11 @@ where p.id = $1 and a.owner_id = $2;
 update purchases set status = 'paying', signed_payment = sqlc.arg(signed_payment), raw = raw || sqlc.arg(raw)::jsonb, updated_at = sqlc.arg(updated_at)
 where id = sqlc.arg(id) and status = 'reserved';
 
--- name: FinishPurchase :execrows
+-- No row means another settler moved the purchase first. The row it returns is the one the event reports.
+-- name: FinishPurchase :one
 update purchases set status = sqlc.arg(new_status), reason = sqlc.arg(reason), payment_ref = sqlc.arg(payment_ref),
   order_id = sqlc.arg(order_id), raw = raw || sqlc.arg(raw)::jsonb, updated_at = sqlc.arg(updated_at)
-where id = sqlc.arg(id) and status = sqlc.arg(old_status);
+where id = sqlc.arg(id) and status = sqlc.arg(old_status) returning *;
 
 -- Stores the seller's reply on a purchase still paying, before settlement (ADR 0068). 0 rows means another settler
 -- finished it.
