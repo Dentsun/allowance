@@ -18,6 +18,8 @@ import (
 const (
 	StatusFree    = "free"    // the seller did not ask for payment, so nothing was bought and nothing is recorded
 	StatusPending = "pending" // the payment is not settled yet: send the same request ID (or checkout session) to ask again
+	// StatusAwaitingConfirmation is the purchase's own status: it waits for the owner's confirmation, and nothing is paid until then.
+	StatusAwaitingConfirmation = "awaiting_confirmation"
 )
 
 // The Decline rules the pay flows add to budget's.
@@ -139,6 +141,9 @@ func resultFor(p db.GetPurchaseRow) Result {
 		if r.Retryable {
 			r.Message += advice(p.Rail, false)
 		}
+	case "awaiting_confirmation":
+		r.Status = StatusAwaitingConfirmation
+		r.Message = "Your owner has to confirm this purchase before it is paid, and nothing has been paid yet." + advice(p.Rail, true)
 	case "reserved", "paying":
 		r.Status, r.Reason, r.Retryable = StatusPending, reasons.ProcessorUnavailable, true
 		r.Message = "The payment is still being settled." + advice(p.Rail, true)
@@ -225,6 +230,12 @@ func MessageFor(d budget.Decline, currency string) string {
 		return "The payment service did not answer in time."
 	case reasons.ProfileIncomplete:
 		return "Your owner's checkout profile is incomplete, so goods cannot be shipped."
+	case reasons.ConfirmationRejected:
+		return "Your owner rejected this purchase, so nothing was paid."
+	case reasons.ConfirmationExpired:
+		return "Your owner did not answer in time, so this purchase was cancelled and nothing was paid."
+	case reasons.SellerTermsChanged:
+		return "The seller's offer changed while your owner was deciding, so nothing was paid."
 	}
 	return "The payment failed for a reason the gateway does not recognise."
 }

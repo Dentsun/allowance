@@ -214,6 +214,13 @@ func (s *Service) Checkout(ctx context.Context, agent db.Agent, in CheckoutInput
 	id := out.Purchase.ID
 	values := map[string]int64{"amount_micro": amount}
 
+	if out.Confirm {
+		// The card rail cannot wait for its owner yet. Refuse before the profile goes to the shop or a token is asked for: the
+		// guard on MarkPurchasePaying comes after both.
+		slog.WarnContext(ctx, "checkout: the agent's owner asks to confirm purchases, which the card rail does not support yet", "purchase_id", id)
+		return s.abandon(ctx, id, budget.Decline{Reason: reasons.Unknown, Rule: RuleConfirmation, Values: values})
+	}
+
 	if out.Reservation.AmountMicro != amount {
 		slog.ErrorContext(ctx, "checkout: reservation differs from the session total", "purchase_id", id)
 		return s.abandon(ctx, id, budget.Decline{Reason: reasons.Unknown, Values: values})

@@ -50,6 +50,7 @@ func setEnv(t *testing.T, databaseURL, httpPort string) {
 	t.Setenv("ALLOWANCE_TASK_MAX_STEPS", "")
 	t.Setenv("ALLOWANCE_TASK_MAX_SECONDS", "")
 	t.Setenv("ALLOWANCE_TASK_MAX_COST", "")
+	t.Setenv("ALLOWANCE_CONFIRM_SECONDS", "")
 	t.Setenv("ALLOWANCE_RELAYER_KEY", "")
 	t.Setenv("ALLOWANCE_HOSTED", "")
 	t.Setenv("ALLOWANCE_REAL_MONEY", "")
@@ -526,6 +527,27 @@ func TestLoadTaskLimits(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// ADR 0090: how long a purchase waits for its owner's confirmation.
+func TestLoadConfirmSeconds(t *testing.T) {
+	setEnv(t, "", "")
+	cfg, err := config.Load()
+	if err != nil || cfg.ConfirmWait != 15*time.Minute {
+		t.Fatalf("default: %v, %v; want 15 minutes", cfg.ConfirmWait, err)
+	}
+	for value, want := range map[string]time.Duration{"60": time.Minute, "86400": 24 * time.Hour} {
+		t.Setenv("ALLOWANCE_CONFIRM_SECONDS", value)
+		if cfg, err = config.Load(); err != nil || cfg.ConfirmWait != want {
+			t.Fatalf("%s: %v, %v; want %v", value, cfg.ConfirmWait, err, want)
+		}
+	}
+	for _, bad := range []string{"0", "59", "86401", "-5", "abc", "1.5"} {
+		t.Setenv("ALLOWANCE_CONFIRM_SECONDS", bad)
+		if _, err := config.Load(); err == nil {
+			t.Errorf("ALLOWANCE_CONFIRM_SECONDS=%q was accepted", bad)
+		}
 	}
 }
 

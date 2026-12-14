@@ -79,6 +79,7 @@ type purchase struct {
 	Decline    *decline   `json:"decline,omitempty"`
 	PaymentRef string     `json:"payment_ref"`
 	OrderID    string     `json:"order_id"`
+	ConfirmBy  *time.Time `json:"confirm_by,omitempty"`
 	CreatedAt  time.Time  `json:"created_at"`
 	UpdatedAt  time.Time  `json:"updated_at"`
 }
@@ -91,9 +92,14 @@ func Payload(p db.Purchase) (json.RawMessage, error) {
 	if err := json.Unmarshal(p.Raw, &raw); err != nil {
 		return nil, fmt.Errorf("events: purchase %s has unreadable detail: %w", p.ID, err)
 	}
+	var confirmBy *time.Time
+	if p.ConfirmBy != nil {
+		at := p.ConfirmBy.UTC()
+		confirmBy = &at
+	}
 	return json.Marshal(purchase{
 		ID: p.ID, AgentID: p.AgentID, TaskID: p.TaskID, SellerHost: p.SellerHost, Rail: p.Rail, Source: p.Source,
 		Amount: money.Format(p.AmountMicro), Currency: p.Currency, Status: p.Status, Reason: p.Reason, Decline: raw.Decline,
-		PaymentRef: p.PaymentRef, OrderID: p.OrderID, CreatedAt: p.CreatedAt.UTC(), UpdatedAt: p.UpdatedAt.UTC(),
+		PaymentRef: p.PaymentRef, OrderID: p.OrderID, ConfirmBy: confirmBy, CreatedAt: p.CreatedAt.UTC(), UpdatedAt: p.UpdatedAt.UTC(),
 	})
 }

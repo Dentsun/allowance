@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
@@ -115,4 +116,31 @@ func TestCardMoney_B23(t *testing.T) {
 			}
 		})
 	}
+}
+
+// B25: a confirmed purchase's payment is a job. Wait waits for the one that runs, and once Wait has begun none starts.
+func TestJobTracker_B25_RefusesJobsOnceWaitBegins(t *testing.T) {
+	var jobs jobTracker
+	release := make(chan struct{})
+	ran := make(chan struct{})
+	if !jobs.Go(func() { close(ran); <-release }) {
+		t.Fatal("a job was refused before Wait")
+	}
+	<-ran
+	waited := make(chan struct{})
+	go func() { jobs.Wait(); close(waited) }()
+	for !func() bool { jobs.mu.Lock(); defer jobs.mu.Unlock(); return jobs.closed }() {
+		time.Sleep(time.Millisecond)
+	}
+	started := false
+	if jobs.Go(func() { started = true }) || started {
+		t.Fatal("a job started after Wait began")
+	}
+	select {
+	case <-waited:
+		t.Fatal("Wait returned with a job still running")
+	default:
+	}
+	close(release)
+	<-waited
 }

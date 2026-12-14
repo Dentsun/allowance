@@ -119,6 +119,27 @@ func (e AgentWithKeyStatus) Valid() bool {
 	}
 }
 
+// Defines values for ConfirmMode.
+const (
+	Above  ConfirmMode = "above"
+	Always ConfirmMode = "always"
+	Never  ConfirmMode = "never"
+)
+
+// Valid indicates whether the value is a known member of the ConfirmMode enum.
+func (e ConfirmMode) Valid() bool {
+	switch e {
+	case Above:
+		return true
+	case Always:
+		return true
+	case Never:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for IssuerConnectionStatus.
 const (
 	IssuerConnectionStatusActive  IssuerConnectionStatus = "active"
@@ -178,19 +199,22 @@ func (e PurchaseSource) Valid() bool {
 
 // Defines values for PurchaseStatus.
 const (
-	Approved       PurchaseStatus = "approved"
-	Declined       PurchaseStatus = "declined"
-	Expired        PurchaseStatus = "expired"
-	PaidNoDelivery PurchaseStatus = "paid_no_delivery"
-	Paying         PurchaseStatus = "paying"
-	Refunded       PurchaseStatus = "refunded"
-	Reserved       PurchaseStatus = "reserved"
+	Approved             PurchaseStatus = "approved"
+	AwaitingConfirmation PurchaseStatus = "awaiting_confirmation"
+	Declined             PurchaseStatus = "declined"
+	Expired              PurchaseStatus = "expired"
+	PaidNoDelivery       PurchaseStatus = "paid_no_delivery"
+	Paying               PurchaseStatus = "paying"
+	Refunded             PurchaseStatus = "refunded"
+	Reserved             PurchaseStatus = "reserved"
 )
 
 // Valid indicates whether the value is a known member of the PurchaseStatus enum.
 func (e PurchaseStatus) Valid() bool {
 	switch e {
 	case Approved:
+		return true
+	case AwaitingConfirmation:
 		return true
 	case Declined:
 		return true
@@ -475,6 +499,9 @@ type CardBalance struct {
 	Status *string `json:"status,omitempty"`
 }
 
+// ConfirmMode Whether a purchase waits for the owner's confirmation before it is paid. never: the agent pays on its own within its limits. always: every purchase waits. above: a purchase of more than confirm_above waits.
+type ConfirmMode string
+
 // Credentials defines model for Credentials.
 type Credentials struct {
 	Email    string `json:"email"`
@@ -614,9 +641,12 @@ type Purchase struct {
 	AgentId openapi_types.UUID `json:"agent_id"`
 
 	// Amount A decimal string with at least 2 decimals, in the currency below.
-	Amount    string    `json:"amount"`
-	CreatedAt time.Time `json:"created_at"`
-	Currency  string    `json:"currency"`
+	Amount string `json:"amount"`
+
+	// ConfirmBy The time a purchase that waits for the owner's confirmation is declined if nobody answers. Set once the purchase has waited.
+	ConfirmBy *time.Time `json:"confirm_by,omitempty"`
+	CreatedAt time.Time  `json:"created_at"`
+	Currency  string     `json:"currency"`
 
 	// Detail The raw detail the gateway stored: the decline, the non-secret record of the signed payment, how it was settled, and the seller's reply as data. It never holds a signature or a key.
 	Detail any                `json:"detail"`
@@ -626,7 +656,7 @@ type Purchase struct {
 	PaymentRef string       `json:"payment_ref"`
 	Rail       PurchaseRail `json:"rail"`
 
-	// Reason One of the twelve reasons an agent is given, or empty when the purchase was not declined or failed.
+	// Reason One of the fifteen reasons an agent is given, or empty when the purchase was not declined or failed.
 	Reason string `json:"reason"`
 
 	// Rule The rule that declined it (for example per_purchase_cap), or empty.
@@ -661,12 +691,20 @@ type Rules struct {
 	AnySeller         bool     `json:"any_seller"`
 	BlockedCategories []string `json:"blocked_categories"`
 
+	// Confirm Whether a purchase waits for the owner's confirmation before it is paid. never: the agent pays on its own within its limits. always: every purchase waits. above: a purchase of more than confirm_above waits.
+	Confirm ConfirmMode `json:"confirm"`
+
+	// ConfirmAbove With confirm above, the amount over which a purchase waits for the owner, a decimal string. Absent otherwise.
+	ConfirmAbove *string `json:"confirm_above,omitempty"`
+
 	// Daily Cap on one UTC day's spending, both funding sources together.
 	Daily string `json:"daily"`
 
 	// PerPurchase Cap on one purchase in USD or USDC, a decimal string with at least 2 decimals.
 	PerPurchase string `json:"per_purchase"`
-	Version     int64  `json:"version"`
+
+	// Version Rises when the cap, the daily limit, the seller list or the blocked categories change. A change to the confirm setting alone leaves it as it is.
+	Version int64 `json:"version"`
 }
 
 // RulesInput defines model for RulesInput.
@@ -674,8 +712,14 @@ type RulesInput struct {
 	AllowedSellers    *[]string `json:"allowed_sellers,omitempty"`
 	AnySeller         *bool     `json:"any_seller,omitempty"`
 	BlockedCategories *[]string `json:"blocked_categories,omitempty"`
-	Daily             string    `json:"daily"`
-	PerPurchase       string    `json:"per_purchase"`
+
+	// Confirm Whether a purchase waits for the owner's confirmation before it is paid. never: the agent pays on its own within its limits. always: every purchase waits. above: a purchase of more than confirm_above waits.
+	Confirm *ConfirmMode `json:"confirm,omitempty"`
+
+	// ConfirmAbove Required with confirm above, and refused with any other. Without confirm, a new agent gets always when the gateway runs with real money on, else never.
+	ConfirmAbove *string `json:"confirm_above,omitempty"`
+	Daily        string  `json:"daily"`
+	PerPurchase  string  `json:"per_purchase"`
 }
 
 // RulesPatch defines model for RulesPatch.
@@ -683,8 +727,14 @@ type RulesPatch struct {
 	AllowedSellers    *[]string `json:"allowed_sellers,omitempty"`
 	AnySeller         *bool     `json:"any_seller,omitempty"`
 	BlockedCategories *[]string `json:"blocked_categories,omitempty"`
-	Daily             *string   `json:"daily,omitempty"`
-	PerPurchase       *string   `json:"per_purchase,omitempty"`
+
+	// Confirm Whether a purchase waits for the owner's confirmation before it is paid. never: the agent pays on its own within its limits. always: every purchase waits. above: a purchase of more than confirm_above waits.
+	Confirm *ConfirmMode `json:"confirm,omitempty"`
+
+	// ConfirmAbove Required with confirm above, and refused with any other.
+	ConfirmAbove *string `json:"confirm_above,omitempty"`
+	Daily        *string `json:"daily,omitempty"`
+	PerPurchase  *string `json:"per_purchase,omitempty"`
 }
 
 // Session defines model for Session.
@@ -842,6 +892,9 @@ type TaskId = openapi_types.UUID
 
 // ConflictAgentOrKey defines model for ConflictAgentOrKey.
 type ConflictAgentOrKey = Error
+
+// ConflictPurchaseWaiting defines model for ConflictPurchaseWaiting.
+type ConflictPurchaseWaiting = Error
 
 // IdempotencyConflict defines model for IdempotencyConflict.
 type IdempotencyConflict = Error
@@ -1011,6 +1064,18 @@ type PutProfileParams struct {
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
 }
 
+// ConfirmPurchaseParams defines parameters for ConfirmPurchase.
+type ConfirmPurchaseParams struct {
+	// IdempotencyKey 1 to 255 visible ASCII characters (0x21 to 0x7E, no spaces). Sign-up keys share one namespace, so send a random key such as a UUID. The same key with the same request replays the first reply.
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
+// RejectPurchaseParams defines parameters for RejectPurchase.
+type RejectPurchaseParams struct {
+	// IdempotencyKey 1 to 255 visible ASCII characters (0x21 to 0x7E, no spaces). Sign-up keys share one namespace, so send a random key such as a UUID. The same key with the same request replays the first reply.
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
 // CreateSessionParams defines parameters for CreateSession.
 type CreateSessionParams struct {
 	// IdempotencyKey Accepted and ignored.
@@ -1163,6 +1228,12 @@ type ServerInterface interface {
 	// GetPurchase Read one purchase
 	// (GET /v1/purchases/{id})
 	GetPurchase(w http.ResponseWriter, r *http.Request, id Id)
+	// ConfirmPurchase Confirm a purchase that is waiting for the owner
+	// (POST /v1/purchases/{id}/confirm)
+	ConfirmPurchase(w http.ResponseWriter, r *http.Request, id Id, params ConfirmPurchaseParams)
+	// RejectPurchase Reject a purchase that is waiting for the owner
+	// (POST /v1/purchases/{id}/reject)
+	RejectPurchase(w http.ResponseWriter, r *http.Request, id Id, params RejectPurchaseParams)
 	// CreateSession Log in
 	// (POST /v1/sessions)
 	CreateSession(w http.ResponseWriter, r *http.Request, params CreateSessionParams)
@@ -1363,6 +1434,18 @@ func (_ Unimplemented) PutProfile(w http.ResponseWriter, r *http.Request, params
 // GetPurchase Read one purchase
 // (GET /v1/purchases/{id})
 func (_ Unimplemented) GetPurchase(w http.ResponseWriter, r *http.Request, id Id) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ConfirmPurchase Confirm a purchase that is waiting for the owner
+// (POST /v1/purchases/{id}/confirm)
+func (_ Unimplemented) ConfirmPurchase(w http.ResponseWriter, r *http.Request, id Id, params ConfirmPurchaseParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// RejectPurchase Reject a purchase that is waiting for the owner
+// (POST /v1/purchases/{id}/reject)
+func (_ Unimplemented) RejectPurchase(w http.ResponseWriter, r *http.Request, id Id, params RejectPurchaseParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -2738,6 +2821,114 @@ func (siw *ServerInterfaceWrapper) GetPurchase(w http.ResponseWriter, r *http.Re
 	handler.ServeHTTP(w, r)
 }
 
+// ConfirmPurchase operation middleware
+func (siw *ServerInterfaceWrapper) ConfirmPurchase(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id Id
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ConfirmPurchaseParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = IdempotencyKey
+
+	} else {
+		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ConfirmPurchase(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// RejectPurchase operation middleware
+func (siw *ServerInterfaceWrapper) RejectPurchase(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id Id
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params RejectPurchaseParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = IdempotencyKey
+
+	} else {
+		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RejectPurchase(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // CreateSession operation middleware
 func (siw *ServerInterfaceWrapper) CreateSession(w http.ResponseWriter, r *http.Request) {
 
@@ -3089,6 +3280,12 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/v1/purchases/{id}", wrapper.GetPurchase)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/v1/purchases/{id}/confirm", wrapper.ConfirmPurchase)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/v1/purchases/{id}/reject", wrapper.RejectPurchase)
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/v1/issuer-connections", wrapper.ListIssuerConnections)

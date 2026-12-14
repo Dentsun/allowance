@@ -19,6 +19,7 @@ Each holds at all times and has a test. [`docs/acceptance.md`](docs/acceptance.m
 - No tool takes an amount, a payee, a card number or an address from the model. Those always come from the seller's own record or the owner's rules.
 - Keys, card numbers and secrets are never logged, never returned after creation and never placed in a tool result.
 - A card is sent only to a payment provider on the gateway's own configured list.
+- A purchase that needs its owner's confirmation is never signed or paid without one: the flow parks before signing, and the statement that moves a purchase to paying refuses one with no confirmation (P7).
 
 ## Boundaries
 

@@ -29,6 +29,8 @@ type gateway struct {
 	// webhook is the URL last set; webhookKeys is the Idempotency-Key of every webhook change; none makes a read answer 404.
 	webhook     string
 	webhookKeys []string
+	// purchaseCalls is "verb key" for every confirm and reject request, in order.
+	purchaseCalls []string
 }
 
 func newGateway(t *testing.T) *gateway {
@@ -94,6 +96,16 @@ func newGateway(t *testing.T) *gateway {
 		g.webhookKeys = append(g.webhookKeys, r.Header.Get("Idempotency-Key"))
 		w.WriteHeader(http.StatusNoContent)
 	})
+	const purchase = `{"id":"0190a000-0000-7000-8000-0000000000b1","agent_id":"0190a000-0000-7000-8000-000000000001","status":"STATUS"}`
+	mux.HandleFunc("POST /v1/purchases/{id}/{verb}", func(w http.ResponseWriter, r *http.Request) {
+		g.purchaseCalls = append(g.purchaseCalls, r.PathValue("verb")+" "+r.Header.Get("Idempotency-Key"))
+		if r.PathValue("verb") == "confirm" {
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(strings.Replace(purchase, "STATUS", "reserved", 1)))
+			return
+		}
+		_, _ = w.Write([]byte(strings.Replace(purchase, "STATUS", "declined", 1)))
+	})
 	g.Server = httptest.NewServer(mux)
 	t.Cleanup(g.Close)
 	return g
@@ -124,6 +136,44 @@ func TestCreate_PrintsTheKeyOnce(t *testing.T) {
 	list, err := do(g, "agent", "list")
 	if err != nil || strings.Contains(list, "SECRET") || !strings.Contains(list, "buyer") || !strings.Contains(list, "alw_AAAA") {
 		t.Errorf("list %q, %v: want the name and key prefix, never a key", list, err)
+	}
+}
+
+// B25: the confirm setting goes out as the API takes it, and a purchase that waits can be confirmed or rejected.
+func TestCreate_B25_SendsTheConfirmSetting(t *testing.T) {
+	g := newGateway(t)
+	args := []string{"agent", "create", "--name", "b", "--per-purchase", "1", "--daily", "2"}
+	if _, err := do(g, args...); err != nil {
+		t.Fatal(err)
+	}
+	if rules, _ := g.create["rules"].(map[string]any); rules["confirm"] != nil || rules["confirm_above"] != nil {
+		t.Fatalf("no flag, but the body asks for %v", rules)
+	}
+	if _, err := do(g, append(args, "--confirm", "above", "--confirm-above", "2.50")...); err != nil {
+		t.Fatal(err)
+	}
+	if rules, _ := g.create["rules"].(map[string]any); rules["confirm"] != "above" || rules["confirm_above"] != "2.50" {
+		t.Fatalf("body rules %v", rules)
+	}
+}
+
+func TestPurchase_B25_ConfirmAndReject(t *testing.T) {
+	g := newGateway(t)
+	id := "0190a000-0000-7000-8000-0000000000b1"
+	if out, err := do(g, "purchase", "confirm", id); err != nil || !strings.Contains(out, "is reserved") {
+		t.Fatalf("confirm: %q, %v", out, err)
+	}
+	if out, err := do(g, "purchase", "reject", id); err != nil || !strings.Contains(out, "is declined") {
+		t.Fatalf("reject: %q, %v", out, err)
+	}
+	if len(g.purchaseCalls) != 2 || !strings.HasPrefix(g.purchaseCalls[0], "confirm ") || !strings.HasPrefix(g.purchaseCalls[1], "reject ") ||
+		strings.TrimPrefix(g.purchaseCalls[0], "confirm ") == "" {
+		t.Fatalf("calls %v, want a confirm and a reject, each with a key", g.purchaseCalls)
+	}
+	for _, bad := range [][]string{{"purchase"}, {"purchase", "confirm"}, {"purchase", "bogus", id}, {"purchase", "confirm", "not-a-uuid"}} {
+		if _, err := do(g, bad...); err == nil {
+			t.Errorf("%v: want an error", bad)
+		}
 	}
 }
 

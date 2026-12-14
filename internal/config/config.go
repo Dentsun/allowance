@@ -28,10 +28,12 @@ const (
 	minJWTKeyLen    = 32
 	minMasterKeyLen = 32
 
-	maxCheckSeconds = 24 * 60 * 60
-	maxTaskSteps    = 1000
-	maxTaskSeconds  = 24 * 60 * 60
-	maxRate         = 1_000_000
+	maxCheckSeconds   = 24 * 60 * 60
+	maxTaskSteps      = 1000
+	maxTaskSeconds    = 24 * 60 * 60
+	minConfirmSeconds = 60
+	maxConfirmSeconds = 24 * 60 * 60
+	maxRate           = 1_000_000
 
 	minFaucetGrant  = 100_000    // 0.10
 	maxFaucetGrant  = 10_000_000 // 10.00
@@ -73,6 +75,8 @@ type Config struct {
 	TaskMaxSteps     int32
 	TaskMaxDuration  time.Duration
 	TaskMaxCostMicro int64
+	// ConfirmWait is how long a purchase waits for its owner's confirmation before it is declined (ADR 0090).
+	ConfirmWait time.Duration
 	// RelayerKey pays the gas of withdrawals: it is never printed, logged or put in an error. Nil means unset (ADR 0045).
 	RelayerKey *ecdsa.PrivateKey
 	// Hosted makes the gateway the public demo (ADR 0053): no model key, an https public URL, Secure session cookies.
@@ -156,7 +160,8 @@ func issuers(local bool) (map[string]string, error) {
 // connections. ALLOWANCE_PAYMENT_PROVIDERS (default none) is a comma list of
 // name=url pairs, each URL checked as the issuer URL is. ALLOWANCE_TASK_MAX_STEPS (default 30, 1-1000),
 // ALLOWANCE_TASK_MAX_SECONDS (default 300, 1-86400) and ALLOWANCE_TASK_MAX_COST (default 0.50, a decimal above zero)
-// bound one task. ALLOWANCE_RELAYER_KEY (default none) is the withdrawal relayer's
+// bound one task. ALLOWANCE_CONFIRM_SECONDS (default 900, 60-86400) is how long a purchase waits for its owner's
+// confirmation. ALLOWANCE_RELAYER_KEY (default none) is the withdrawal relayer's
 // key, 64 hex characters with or without 0x; unset, withdrawals use Anvil's unlocked account on chain 31337 and are off
 // on any other chain. ALLOWANCE_REFUND_CHECK_SECONDS (default 3600) is the pause between reads of the
 // shop's orders for refunds. ALLOWANCE_HOSTED (default false) makes the gateway the hosted demo, and
@@ -277,6 +282,11 @@ func Load() (Config, error) {
 	if cfg.TaskMaxCostMicro, err = money.Parse(env("ALLOWANCE_TASK_MAX_COST", "0.50")); err != nil || cfg.TaskMaxCostMicro <= 0 {
 		return Config{}, errors.New("config: ALLOWANCE_TASK_MAX_COST must be a decimal amount above zero, such as 0.50")
 	}
+	confirmSecs, err := strconv.Atoi(env("ALLOWANCE_CONFIRM_SECONDS", "900"))
+	if err != nil || confirmSecs < minConfirmSeconds || confirmSecs > maxConfirmSeconds {
+		return Config{}, fmt.Errorf("config: ALLOWANCE_CONFIRM_SECONDS must be %d-%d", minConfirmSeconds, maxConfirmSeconds)
+	}
+	cfg.ConfirmWait = time.Duration(confirmSecs) * time.Second
 	if cfg.RelayerKey, err = hexKey("ALLOWANCE_RELAYER_KEY", os.Getenv("ALLOWANCE_RELAYER_KEY")); err != nil {
 		return Config{}, err
 	}

@@ -197,7 +197,7 @@ func TestMessageFor_Table(t *testing.T) {
 	all := []reasons.Reason{
 		reasons.InsufficientFunds, reasons.LimitExceeded, reasons.SellerNotAllowed, reasons.AgentFrozen, reasons.AgentExpired,
 		reasons.NoFundingSource, reasons.PaymentMismatch, reasons.SellerError, reasons.PaymentExpired, reasons.ProcessorUnavailable, reasons.Unknown,
-		reasons.ProfileIncomplete,
+		reasons.ProfileIncomplete, reasons.ConfirmationRejected, reasons.ConfirmationExpired, reasons.SellerTermsChanged,
 	}
 	values := map[string]int64{"amount_micro": 1_500_000, "cap_micro": 1_000_000, "limit_micro": 5_000_000, "used_micro": 4_000_000, "available_micro": 250_000}
 	rules := []struct {

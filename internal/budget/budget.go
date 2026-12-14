@@ -95,12 +95,14 @@ type Decline struct {
 	Values  map[string]int64 `json:"values"`
 }
 
-// Outcome is the stored result of a Reserve call: a reserved purchase or a declined one.
+// Outcome is the stored result of a Reserve call: a reserved purchase or a declined one. Confirm says the purchase needs
+// its owner's confirmation before it is paid (ADR 0090); it is read from the purchase, so a replay answers as the first call did.
 type Outcome struct {
 	Purchase    db.Purchase
 	Reservation *db.Reservation
 	Decline     *Decline
 	Replayed    bool
+	Confirm     bool
 }
 
 // Reserve checks the agent's rules for the request and, if they all pass, reserves the amount. A decline is
@@ -171,7 +173,9 @@ func (s *Service) Reserve(ctx context.Context, req Request) (Outcome, error) {
 		}
 	}
 
-	out, err := record(ctx, q, req, now, day, d)
+	// Read under the agent lock with the other rules, so a purchase never gains or loses the flag later.
+	confirm := d == nil && rules.ConfirmAboveMicro != nil && req.AmountMicro > *rules.ConfirmAboveMicro
+	out, err := record(ctx, q, req, now, day, d, confirm)
 	if err != nil {
 		return Outcome{}, err
 	}
@@ -292,12 +296,12 @@ func (s *Service) CheckWalletFunds(ctx context.Context, q *db.Queries, agent db.
 }
 
 // record writes the purchase (and its reservation when approved) and returns the Outcome.
-func record(ctx context.Context, q *db.Queries, req Request, now, day time.Time, d *Decline) (Outcome, error) {
+func record(ctx context.Context, q *db.Queries, req Request, now, day time.Time, d *Decline, confirm bool) (Outcome, error) {
 	p := db.InsertPurchaseParams{
 		AgentID: req.AgentID, SellerHost: req.SellerHost, Rail: req.Rail, Source: req.Source, DedupeKey: req.DedupeKey,
 		AmountMicro: req.AmountMicro, Currency: req.Currency, Status: "reserved", Raw: []byte("{}"), TaskID: req.TaskID,
-		RequestHash: req.RequestHash,
-		CreatedAt:   now, // the clock's, so the Today read counts a decline on the day the clock says
+		RequestHash: req.RequestHash, NeedsConfirmation: confirm,
+		CreatedAt: now, // the clock's, so the Today read counts a decline on the day the clock says
 	}
 	if d != nil {
 		raw, err := json.Marshal(map[string]*Decline{"decline": d})
@@ -321,11 +325,11 @@ func record(ctx context.Context, q *db.Queries, req Request, now, day time.Time,
 	if err != nil {
 		return Outcome{}, err
 	}
-	return Outcome{Purchase: purchase, Reservation: &r}, nil
+	return Outcome{Purchase: purchase, Reservation: &r, Confirm: purchase.NeedsConfirmation}, nil
 }
 
 func replay(ctx context.Context, q *db.Queries, p db.Purchase) (Outcome, error) {
-	out := Outcome{Purchase: p, Replayed: true}
+	out := Outcome{Purchase: p, Replayed: true, Confirm: p.NeedsConfirmation}
 	if p.Status == "declined" {
 		var raw struct {
 			Decline *Decline `json:"decline"`

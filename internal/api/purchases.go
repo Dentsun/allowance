@@ -26,6 +26,10 @@ func purchaseBody(p db.GetPurchaseRow) Purchase {
 		PaymentRef: p.PaymentRef, Values: map[string]int64{}, Detail: json.RawMessage(p.Raw),
 		CreatedAt: p.CreatedAt.UTC(), UpdatedAt: p.UpdatedAt.UTC(),
 	}
+	if p.ConfirmBy != nil {
+		by := p.ConfirmBy.UTC()
+		body.ConfirmBy = &by
+	}
 	if d := purchases.DeclineOf(p.Raw); d != nil {
 		body.Rule, body.Subject = d.Rule, d.Subject
 		if d.Values != nil {

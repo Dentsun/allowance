@@ -587,6 +587,23 @@ func TestPayCheckout_BrokenConnection_NoFundingSource(t *testing.T) {
 	wantCounts(t, c.shop, 0, 0, 0)
 }
 
+// P7: the card rail cannot wait for an owner's confirmation yet, so an agent whose owner asks to confirm is declined at
+// once and nothing goes to the shop or the payment provider: no profile, no token request, no payment.
+func TestPayCheckout_P7_AgentThatNeedsConfirmationIsNotPaid(t *testing.T) {
+	c := newCheckoutRig(t)
+	a := c.cardAgent(agentOpts{confirmAbove: always()})
+	session := c.shop.newSession(sessionCents)
+	res := c.checkout(a, session)
+	wantDeclined(t, res, reasons.Unknown, false)
+	if p := c.attempt(a, session, 1); p.ReservationStatus != "released" || p.Status != "declined" {
+		t.Errorf("purchase %+v", p)
+	}
+	if n := c.shop.updates(); n != 0 {
+		t.Errorf("the shop got %d profile updates", n)
+	}
+	wantCounts(t, c.shop, 0, 0, 0)
+}
+
 // B22: an agent linked before its issuer was turned off cannot pay by card: the decline is the one a broken connection
 // gives, the payment provider hears nothing and the daily counter does not move.
 func TestCheckout_B22_SwitchedOffIssuerCannotPay(t *testing.T) {

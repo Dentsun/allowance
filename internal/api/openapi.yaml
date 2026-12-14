@@ -316,8 +316,10 @@ paths:
       operationId: updateAgent
       summary: Change one agent's rules or freeze it
       description: >
-        Rules are merged field by field; allowed_sellers replaces the whole list. The rules version rises when any rule
-        changes. With If-Match, the change applies only while the allowed-seller list still has that ETag, checked under
+        Rules are merged field by field; allowed_sellers replaces the whole list. The rules version rises when the cap,
+        the daily limit, the seller list or the blocked categories change; a change to the confirm setting alone leaves it
+        as it is, because the issuer never sees that setting. confirm_above goes with confirm above and with nothing
+        else. With If-Match, the change applies only while the allowed-seller list still has that ETag, checked under
         the agent's row lock; without it, the change applies as before.
       parameters:
         - $ref: '#/components/parameters/Id'
@@ -882,6 +884,57 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+  /v1/purchases/{id}/confirm:
+    post:
+      operationId: confirmPurchase
+      summary: Confirm a purchase that is waiting for the owner
+      description: >
+        Says yes to a purchase in status awaiting_confirmation. It replies 202 with the purchase at once and the gateway
+        then reads the seller's offer again and pays in the background: a changed amount or payee, or a seller that no
+        longer asks for payment, declines the purchase (reason seller_terms_changed). Read the purchase, or wait for its
+        event, to see the outcome. A frozen, closed or expired agent cannot be confirmed for (reason agent_not_active) and
+        its purchase keeps waiting. A purchase that is not waiting, or whose wait has run out, is refused (reason
+        purchase_not_waiting), as is the loser of a race with a reject or with the expiry.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202':
+          description: The purchase, confirmed; its payment starts in the background.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Purchase'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/ConflictPurchaseWaiting'
+  /v1/purchases/{id}/reject:
+    post:
+      operationId: rejectPurchase
+      summary: Reject a purchase that is waiting for the owner
+      description: >
+        Says no to a purchase in status awaiting_confirmation. The purchase is declined (reason confirmation_rejected) and
+        its reservation released. A purchase that is not waiting, or whose wait has run out, is refused (reason
+        purchase_not_waiting).
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: The declined purchase.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Purchase'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/ConflictPurchaseWaiting'
   /v1/issuer-connections:
     get:
       operationId: listIssuerConnections
@@ -1193,7 +1246,7 @@ components:
           format: date-time
     Rules:
       type: object
-      required: [per_purchase, daily, any_seller, blocked_categories, allowed_sellers, version]
+      required: [per_purchase, daily, any_seller, blocked_categories, allowed_sellers, confirm, version]
       properties:
         per_purchase:
           type: string
@@ -1213,9 +1266,21 @@ components:
           description: Seller host names, lower case, no port. Every port of a host is the same seller.
           items:
             type: string
+        confirm:
+          $ref: '#/components/schemas/ConfirmMode'
+        confirm_above:
+          type: string
+          description: With confirm above, the amount over which a purchase waits for the owner, a decimal string. Absent otherwise.
         version:
           type: integer
           format: int64
+          description: Rises when the cap, the daily limit, the seller list or the blocked categories change. A change to the confirm setting alone leaves it as it is.
+    ConfirmMode:
+      type: string
+      enum: [never, always, above]
+      description: >
+        Whether a purchase waits for the owner's confirmation before it is paid. never: the agent pays on its own within
+        its limits. always: every purchase waits. above: a purchase of more than confirm_above waits.
     RulesInput:
       type: object
       required: [per_purchase, daily]
@@ -1236,6 +1301,11 @@ components:
           maxItems: 100
           items:
             type: string
+        confirm:
+          $ref: '#/components/schemas/ConfirmMode'
+        confirm_above:
+          type: string
+          description: Required with confirm above, and refused with any other. Without confirm, a new agent gets always when the gateway runs with real money on, else never.
     RulesPatch:
       type: object
       properties:
@@ -1255,6 +1325,11 @@ components:
           maxItems: 100
           items:
             type: string
+        confirm:
+          $ref: '#/components/schemas/ConfirmMode'
+        confirm_above:
+          type: string
+          description: Required with confirm above, and refused with any other.
     AgentCreate:
       type: object
       required: [name, rules]
@@ -1498,10 +1573,10 @@ components:
           type: string
         status:
           type: string
-          enum: [reserved, paying, approved, declined, expired, paid_no_delivery, refunded]
+          enum: [reserved, awaiting_confirmation, paying, approved, declined, expired, paid_no_delivery, refunded]
         reason:
           type: string
-          description: One of the twelve reasons an agent is given, or empty when the purchase was not declined or failed.
+          description: One of the fifteen reasons an agent is given, or empty when the purchase was not declined or failed.
         rule:
           type: string
           description: The rule that declined it (for example per_purchase_cap), or empty.
@@ -1517,6 +1592,10 @@ components:
         payment_ref:
           type: string
           description: The transaction hash of an x402 payment, or empty.
+        confirm_by:
+          type: string
+          format: date-time
+          description: The time a purchase that waits for the owner's confirmation is declined if nobody answers. Set once the purchase has waited.
         detail:
           description: >
             The raw detail the gateway stored: the decline, the non-secret record of the signed payment, how it was
@@ -1723,6 +1802,15 @@ components:
             $ref: '#/components/schemas/Error'
     RequestTooLarge:
       description: The body is over 1 MiB (reason request_too_large).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ConflictPurchaseWaiting:
+      description: >
+        The purchase is not waiting for a confirmation, or its wait has run out (reason purchase_not_waiting); the agent is
+        frozen, closed or expired, so the purchase keeps waiting (reason agent_not_active, confirm only); or the
+        Idempotency-Key was used for a different request (reason idempotency_conflict).
       content:
         application/json:
           schema:
