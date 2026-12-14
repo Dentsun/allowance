@@ -1,6 +1,10 @@
 package scenario
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -95,7 +99,7 @@ func TestMatch(t *testing.T) {
 }
 
 func TestShippedScenariosParse(t *testing.T) {
-	for _, name := range []string{"b4", "b5", "b6", "b7", "b8", "b9", "demo", "nft", "b10", "b11", "b12", "b13", "b14", "b15", "b16", "b17", "b18", "b19", "b20", "b21"} {
+	for _, name := range []string{"b4", "b5", "b6", "b7", "b8", "b9", "demo", "nft", "b10", "b11", "b12", "b13", "b14", "b15", "b16", "b17", "b18", "b19", "b20", "b21", "b25", "b26"} {
 		data, err := os.ReadFile(filepath.Join("..", "..", "scenarios", name+".yaml")) //nolint:gosec // fixed names
 		if err != nil {
 			t.Fatal(err)
@@ -290,5 +294,91 @@ func TestDemoScenario_NeedsNoFundsAndNoIssuer(t *testing.T) {
 	}
 	if sc.Issuer != nil {
 		t.Error("the demo has an issuer setup")
+	}
+}
+
+const confirmHead = "name: x\nagents:\n  - {id: a, rules: {per_purchase: \"5.00\", daily: \"9.00\", %s}}\nsteps:\n  - wait: 1s\n"
+
+func TestParse_ConfirmRules(t *testing.T) {
+	for _, rule := range []string{"confirm: always", "confirm: never", "confirm: above, confirm_above: \"2.00\""} {
+		sc, err := Parse([]byte(fmt.Sprintf(confirmHead, rule)))
+		if err != nil || sc.Agents[0].Rules.Confirm == "" {
+			t.Errorf("%s: %+v, %v", rule, sc, err)
+		}
+	}
+	for name, rule := range map[string]string{
+		"an unknown mode":              "confirm: sometimes",
+		"above without an amount":      "confirm: above",
+		"an amount with always":        "confirm: always, confirm_above: \"2.00\"",
+		"an amount with no mode":       "confirm_above: \"2.00\"",
+		"an amount that is not amount": "confirm: above, confirm_above: lots",
+	} {
+		if _, err := Parse([]byte(fmt.Sprintf(confirmHead, rule))); err == nil {
+			t.Errorf("%s: parsed", name)
+		}
+	}
+}
+
+const webhookHead = "name: x\nagents:\n  - {id: a, rules: {per_purchase: \"5.00\", daily: \"9.00\"}}\nsteps:\n"
+
+func TestParse_PurchaseOwnerStepsAndDeliveryNeedNoIssuer(t *testing.T) {
+	sc, err := Parse([]byte(webhookHead + `  - owner: {confirm: r1}
+  - owner: {reject: r2}
+  - owner: {webhook: "http://seller:8080/hooks/x"}
+  - delivery: {hook: x, event: purchase.approved, request: r1, within: 20s}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := sc.Steps
+	if st[0].Owner.Confirm != "r1" || st[1].Owner.Reject != "r2" || st[2].Owner.Webhook != "http://seller:8080/hooks/x" || st[3].Delivery.Request != "r1" {
+		t.Errorf("steps = %+v %+v %+v %+v", st[0].Owner, st[1].Owner, st[2].Owner, st[3].Delivery)
+	}
+}
+
+func TestParse_RefusesBadPurchaseOwnerStepsAndDeliveries(t *testing.T) {
+	for name, step := range map[string]string{
+		"confirm and reject":          "  - owner: {confirm: r1, reject: r1}\n",
+		"confirm and a webhook":       "  - owner: {confirm: r1, webhook: \"http://x/y\"}\n",
+		"a webhook that is no URL":    "  - owner: {webhook: seller}\n",
+		"an allocation with confirm":  "  - owner: {confirm: r1, allocation: \"1.00\"}\n",
+		"a delivery with an action":   "  - {wait: 1s, delivery: {hook: x, event: purchase.approved, request: r1}}\n",
+		"a delivery without a hook":   "  - delivery: {event: purchase.approved, request: r1}\n",
+		"a delivery without request":  "  - delivery: {hook: x, event: purchase.approved}\n",
+		"a delivery of an odd event":  "  - delivery: {hook: x, event: purchase.lost, request: r1}\n",
+		"a delivery with a bad wait":  "  - delivery: {hook: x, event: purchase.approved, request: r1, within: soon}\n",
+		"a connect without an issuer": "  - owner: {connect: a}\n",
+	} {
+		if _, err := Parse([]byte(webhookHead + step)); err == nil {
+			t.Errorf("%s: parsed", name)
+		}
+	}
+}
+
+func TestVerifyDelivery(t *testing.T) {
+	body := `{"id":"evt_1","type":"purchase.approved","data":{"purchase":{"id":"p1"}}}`
+	mac := hmac.New(sha256.New, []byte("whsec_abc"))
+	mac.Write([]byte("1700000000." + body))
+	good := delivery{Signature: "t=1700000000,v1=" + hex.EncodeToString(mac.Sum(nil)), EventID: "evt_1", EventType: "purchase.approved", Body: body}
+	if err := verifyDelivery("whsec_abc", good); err != nil {
+		t.Fatalf("a good delivery: %v", err)
+	}
+	for name, mutate := range map[string]func(*delivery){
+		"a changed time":        func(d *delivery) { d.Signature = "t=1700000001" + d.Signature[len("t=1700000000"):] },
+		"a changed body":        func(d *delivery) { d.Body += " " },
+		"no signature":          func(d *delivery) { d.Signature = "" },
+		"a signature with no t": func(d *delivery) { d.Signature = d.Signature[len("t=1700000000,"):] },
+		"a different event ID":  func(d *delivery) { d.EventID = "evt_2" },
+		"a different type":      func(d *delivery) { d.EventType = "purchase.declined" },
+		"a body with no ID":     func(d *delivery) { d.Body = `{"type":"purchase.approved"}` },
+	} {
+		d := good
+		mutate(&d)
+		if err := verifyDelivery("whsec_abc", d); err == nil {
+			t.Errorf("%s: verified", name)
+		}
+	}
+	if err := verifyDelivery("whsec_other", good); err == nil {
+		t.Error("another secret: verified")
 	}
 }

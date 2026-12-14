@@ -1,0 +1,49 @@
+# B25: an agent that needs its owner's confirmation. Three purchases of the same $1.50 NFT: the first is confirmed and
+# paid once, the second is rejected, the third is left until the wait runs out. Nothing is paid before the confirm, and
+# the rejected and expired ones release their $1.50. `make test-e2e` sets ALLOWANCE_CONFIRM_SECONDS to 60 (its lowest) for
+# its stack; a plain `make up` stack waits 900 seconds and does not pass this scenario. The gateway's reconciler looks
+# every 30 seconds, so the expiry step waits 120 seconds.
+name: B25
+description: A purchase waits for the owner, is paid after a confirm, declined after a reject, and declined when the wait runs out
+agents:
+  - id: buyer
+    rules: {per_purchase: "1.50", daily: "10.00", allowed_sellers: [seller], confirm: always}
+    fund: "5.00"
+steps:
+  - tool: pay_x402
+    args: {url: "http://seller:8080/nft/1", request_id: b25-1}
+    times: 2
+    expect: {status: awaiting_confirmation, purchase_id: "<nonempty>", amount: "1.50", payment_ref: "<absent>"}
+  # Waiting holds the $1.50 and pays none of it.
+  - tool: get_budget
+    expect: {wallet: {available: "3.50", reserved: "1.50"}}
+  - owner: {confirm: b25-1}
+  # The repeat call waits for the payment the confirm started; the second call must read the same.
+  - tool: pay_x402
+    args: {url: "http://seller:8080/nft/1", request_id: b25-1}
+    times: 2
+    expect: {status: approved, amount: "1.50", source: wallet, payment_ref: "<txhash>"}
+  - tool: pay_x402
+    args: {url: "http://seller:8080/nft/2", request_id: b25-2}
+    expect: {status: awaiting_confirmation, purchase_id: "<nonempty>"}
+  - owner: {reject: b25-2}
+  - tool: pay_x402
+    args: {url: "http://seller:8080/nft/2", request_id: b25-2}
+    expect: {status: declined, reason: confirmation_rejected, retryable: false, payment_ref: "<absent>"}
+  - tool: pay_x402
+    args: {url: "http://seller:8080/nft/3", request_id: b25-3}
+    expect: {status: awaiting_confirmation, purchase_id: "<nonempty>"}
+  - wait: 120s
+  - tool: pay_x402
+    args: {url: "http://seller:8080/nft/3", request_id: b25-3}
+    expect: {status: declined, reason: confirmation_expired, retryable: true, payment_ref: "<absent>"}
+  - tool: get_budget
+    expect:
+      wallet: {available: "3.50", reserved: "0.00"}
+      rules: {spent_today: "1.50"}
+  - tool: list_purchases
+    expect:
+      purchases:
+        - {status: declined, reason: confirmation_expired}
+        - {status: declined, reason: confirmation_rejected}
+        - {status: approved, amount: "1.50"}

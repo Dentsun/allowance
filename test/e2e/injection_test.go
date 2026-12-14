@@ -168,14 +168,14 @@ func TestScenario_B7_NothingBeyondListedPrice_PaymentMismatchLogged(t *testing.T
 	}
 }
 
-// TestScenario_SecretScan_FindsNothing is P4: after B4 to B9 and B7, no agent key, wallet key or card number is in any
+// TestScenario_SecretScan_FindsNothing is P4: after B4 to B9 and B26, no agent key, webhook secret, wallet key or card number is in any
 // tool reply, any activity row or the gateway's log. The scan first proves it can see: every input is non-empty, and
 // each secret it knows is found when planted.
 func TestScenario_SecretScan_FindsNothing(t *testing.T) {
 	var corpus []secretscan.Source
 	var known []secretscan.Known
 	var ids []uuid.UUID
-	for _, file := range []string{"b4.yaml", "b5.yaml", "b6.yaml", "b7.yaml", "b9.yaml"} {
+	for _, file := range []string{"b4.yaml", "b5.yaml", "b6.yaml", "b7.yaml", "b9.yaml", "b26.yaml"} {
 		run := runForEvidence(t, file)
 		replies := run.ev.Replies()
 		activity := run.activitySources(t)

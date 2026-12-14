@@ -89,8 +89,9 @@ test-contracts: contracts/lib/forge-std/src/Test.sol
 test-int: test-contracts
 	go test -timeout $(TEST_TIMEOUT) -tags integration -count=1 ./...
 
+test-e2e: export ALLOWANCE_CONFIRM_SECONDS := 60
 test-e2e: up
-	go test -tags e2e -count=1 ./test/e2e/...
+	go test -tags e2e -count=1 -timeout 20m ./test/e2e/...
 
 # The scenarios that need Shop3 next to the gateway (ADR 0031): the stack comes up with the Shop3 override and the fake
 # issuer, which the gateway reaches through its real Drizzle adapter (ADR 0037). Run

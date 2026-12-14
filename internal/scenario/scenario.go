@@ -8,10 +8,13 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/Dentsun/allowance/internal/api"
+	"github.com/Dentsun/allowance/internal/events"
 	"github.com/Dentsun/allowance/internal/money"
 )
 
@@ -22,6 +25,9 @@ var tools = []string{"get_budget", "pay_x402", "pay_checkout", "list_purchases"}
 var (
 	issuerRules  = []string{"merchant_not_allowed", "over_cap", "frozen"}
 	fakeOutcomes = []string{"approved", "insufficient_funds", "over_limit", "not_permitted", "restricted", "timeout"}
+	// confirmModes are the owner's confirm settings, and eventTypes the webhook events a delivery step may wait for (ADR 0091).
+	confirmModes = []string{string(api.Never), string(api.Always), string(api.Above)}
+	eventTypes   = []string{events.TypeAwaitingConfirmation, events.TypeApproved, events.TypeDeclined, events.TypeExpired, events.TypePaidNoDelivery, events.TypeRefunded}
 )
 
 // Scenario is one scenario file.
@@ -66,11 +72,14 @@ type Rules struct {
 	Daily          string   `yaml:"daily"`
 	AnySeller      bool     `yaml:"any_seller"`
 	AllowedSellers []string `yaml:"allowed_sellers"`
+	// Confirm is never, always or above; above takes ConfirmAbove (USD). Empty leaves the gateway's default for a new agent.
+	Confirm      string `yaml:"confirm"`
+	ConfirmAbove string `yaml:"confirm_above"`
 }
 
-// Step is one thing the harness does. Exactly one of Tool, Fault, Wait, Owner, Issuer, Check and Shop is set.
+// Step is one thing the harness does. Exactly one of Tool, Fault, Wait, Owner, Issuer, Check, Shop and Delivery is set.
 type Step struct {
-	// Agent names who makes the call, or whom an issuer step or a check is about; a call defaults to the first agent.
+	// Agent names who makes the call, or whom an issuer step, a check, an owner confirm or reject or a delivery is about. A call, an owner confirm or reject and a delivery default to the first agent.
 	Agent string         `yaml:"agent"`
 	Tool  string         `yaml:"tool"`
 	Args  map[string]any `yaml:"args"`
@@ -88,6 +97,18 @@ type Step struct {
 	Issuer  *IssuerAction `yaml:"issuer"`
 	Check   *IssuerCheck  `yaml:"check"`
 	Shop    *ShopAction   `yaml:"shop"`
+	// Delivery reads the sample seller's log for a webhook delivery.
+	Delivery *Delivery `yaml:"delivery"`
+}
+
+// Delivery waits until the sample seller's log shows the delivery of Event about the purchase the step's agent made under the
+// request ID Request, to the seller's /hooks/<Hook> path, and checks it as a receiver would: the signature against the
+// secret of the owner's webhook step, and the headers against the body. Within (default 30s) bounds the wait.
+type Delivery struct {
+	Hook    string `yaml:"hook"`
+	Event   string `yaml:"event"`
+	Request string `yaml:"request"`
+	Within  string `yaml:"within"`
 }
 
 // ShopAction is an admin step at Shop3 on the order a pay_checkout session made, which the shop's operator would do
@@ -99,8 +120,13 @@ type ShopAction struct {
 	Refund string `yaml:"refund"`
 }
 
-// OwnerAction is one owner call about the issuer. Exactly one field is set (Allocation goes with Connect).
+// OwnerAction is one owner call. Exactly one field is set (Allocation goes with Connect).
 type OwnerAction struct {
+	// Confirm and Reject answer the purchase the step's agent asked for under that request ID, which must be waiting.
+	Confirm string `yaml:"confirm"`
+	Reject  string `yaml:"reject"`
+	// Webhook sets the owner's webhook to this URL, and keeps the secret the gateway answers with for a delivery step.
+	Webhook string `yaml:"webhook"`
 	// Connect connects the agent to the issuer with Allocation (USD) moved to its card.
 	Connect    string `yaml:"connect"`
 	Allocation string `yaml:"allocation"`
@@ -186,6 +212,9 @@ func Parse(data []byte) (*Scenario, error) {
 		if a.Card != nil && !slices.Contains(fakeOutcomes, a.Card.FakeOutcome) {
 			return nil, fmt.Errorf("scenario: agent %s: unknown fake_outcome %q", a.ID, a.Card.FakeOutcome)
 		}
+		if err := a.Rules.checkConfirm(); err != nil {
+			return nil, fmt.Errorf("scenario: agent %s: %w", a.ID, err)
+		}
 	}
 	for i, s := range sc.Steps {
 		if err := s.check(ids, sc.Issuer != nil); err != nil {
@@ -195,15 +224,31 @@ func Parse(data []byte) (*Scenario, error) {
 	return &sc, nil
 }
 
+func (r Rules) checkConfirm() error {
+	switch {
+	case r.Confirm == "" && r.ConfirmAbove == "":
+		return nil
+	case !slices.Contains(confirmModes, r.Confirm):
+		return fmt.Errorf("confirm is one of %v", confirmModes)
+	case (r.Confirm == "above") != (r.ConfirmAbove != ""):
+		return errors.New("confirm_above goes with confirm: above, and only with it")
+	case r.ConfirmAbove != "":
+		if _, err := money.Parse(r.ConfirmAbove); err != nil {
+			return fmt.Errorf("confirm_above: %w", err)
+		}
+	}
+	return nil
+}
+
 func (s Step) check(ids map[string]bool, hasIssuer bool) error {
-	if count(s.Tool != "", s.Fault != nil, s.Wait != "", s.Owner != nil, s.Issuer != nil, s.Check != nil, s.Shop != nil) != 1 {
-		return errors.New("set exactly one of tool, fault, wait, owner, issuer, check and shop")
+	if count(s.Tool != "", s.Fault != nil, s.Wait != "", s.Owner != nil, s.Issuer != nil, s.Check != nil, s.Shop != nil, s.Delivery != nil) != 1 {
+		return errors.New("set exactly one of tool, fault, wait, owner, issuer, check, shop and delivery")
 	}
 	if s.Agent != "" && !ids[s.Agent] {
 		return fmt.Errorf("agent %q is not declared", s.Agent)
 	}
-	if (s.Owner != nil || s.Issuer != nil || s.Check != nil) && !hasIssuer {
-		return errors.New("owner, issuer and check steps need the scenario's issuer setup")
+	if ((s.Owner != nil && s.Owner.needsIssuer()) || s.Issuer != nil || s.Check != nil) && !hasIssuer {
+		return errors.New("issuer-side owner steps, issuer steps and check steps need the scenario's issuer setup")
 	}
 	if s.Session != "" && s.Tool != "pay_checkout" {
 		return errors.New("session goes only with pay_checkout")
@@ -213,6 +258,8 @@ func (s Step) check(ids map[string]bool, hasIssuer bool) error {
 		if (s.Shop.Ship == "") == (s.Shop.Refund == "") {
 			return errors.New("shop needs exactly one of ship and refund, each naming a session")
 		}
+	case s.Delivery != nil:
+		return s.Delivery.check()
 	case s.Owner != nil:
 		return s.Owner.check(ids)
 	case s.Issuer != nil:
@@ -247,9 +294,30 @@ func count(conds ...bool) int {
 	return n
 }
 
+// needsIssuer reports whether the action is about the issuer, as against the owner's purchases and webhook.
+func (o OwnerAction) needsIssuer() bool { return o.Connect != "" || o.Disconnect != "" || o.NewPair }
+
+func (d Delivery) check() error {
+	switch {
+	case d.Hook == "" || d.Request == "":
+		return errors.New("delivery needs a hook and the request ID of the purchase")
+	case !slices.Contains(eventTypes, d.Event):
+		return fmt.Errorf("delivery event is one of %v", eventTypes)
+	}
+	if d.Within != "" {
+		if _, err := time.ParseDuration(d.Within); err != nil {
+			return fmt.Errorf("within: %w", err)
+		}
+	}
+	return nil
+}
+
 func (o OwnerAction) check(ids map[string]bool) error {
-	if count(o.Connect != "", o.Disconnect != "", o.NewPair) != 1 {
-		return errors.New("owner needs exactly one of connect, disconnect and new_pair")
+	if count(o.Connect != "", o.Disconnect != "", o.NewPair, o.Confirm != "", o.Reject != "", o.Webhook != "") != 1 {
+		return errors.New("owner needs exactly one of connect, disconnect, new_pair, confirm, reject and webhook")
+	}
+	if o.Webhook != "" && !strings.HasPrefix(o.Webhook, "http://") && !strings.HasPrefix(o.Webhook, "https://") {
+		return errors.New("webhook is a URL")
 	}
 	if o.Allocation != "" && o.Connect == "" {
 		return errors.New("allocation goes only with connect")
