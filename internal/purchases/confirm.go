@@ -67,59 +67,46 @@ func resumeAAD(id uuid.UUID) []byte { return []byte("purchase-resume:" + id.Stri
 
 // park moves a reserved purchase that needs its owner's confirmation to awaiting_confirmation, with the sealed state to
 // resume from, and writes its event in the same transaction. The reservation is untouched. The agent hears the
-// waiting result; the purchase's row says what happened if another settler got there first. The agent is locked shared
-// first: closing it rejects the purchases that wait, so a purchase reserved before the close and parked after it is
-// declined here instead of waiting on an agent nobody can confirm for.
-func (s *Service) park(ctx context.Context, agentID, id uuid.UUID, st resumeState, wait time.Duration) (Result, error) {
+// waiting result; the purchase's row says what happened if another settler got there first. It does not lock the agent:
+// a purchase parked for an agent that was closed in the meantime is rejected by the reconciler's next pass. A database
+// error leaves the purchase reserved for the reconciler, which expires it as payment_expired, a reason the agent may
+// retry; a state that cannot be sealed is a fault and ends it as unknown.
+func (s *Service) park(ctx context.Context, id uuid.UUID, st resumeState, wait time.Duration) (Result, error) {
 	plain, err := json.Marshal(st)
 	if err != nil {
-		return Result{}, err
+		return s.abandonOnFault(ctx, id, err)
 	}
 	sealed, err := s.sealer.Seal(plain, resumeAAD(id))
 	if err != nil {
-		return Result{}, err
+		return s.abandonOnFault(ctx, id, err)
 	}
+	if err := s.parkSealed(ctx, id, sealed, wait); err != nil {
+		slog.ErrorContext(ctx, "pay: could not park a purchase; it stays reserved for the reconciler", "purchase_id", id, "error", err)
+	}
+	return s.result(ctx, id)
+}
+
+func (s *Service) parkSealed(ctx context.Context, id uuid.UUID, sealed []byte, wait time.Duration) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dbTimeout)
 	defer cancel()
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return Result{}, err
+		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	q := db.New(tx)
 	now := s.clock.Now()
-	agent, err := q.LockAgentShared(ctx, agentID)
-	if err != nil {
-		return Result{}, err
-	}
-	if agent.Status == agents.StatusClosed {
-		t, err := waitingDecline(reasons.ConfirmationRejected)
-		if err != nil {
-			return Result{}, err
-		}
-		t.from = "reserved"
-		if _, err := transitionIn(ctx, q, now, id, t); err != nil {
-			return Result{}, err
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return Result{}, err
-		}
-		return s.result(ctx, id)
-	}
 	p, err := q.ParkPurchase(ctx, db.ParkPurchaseParams{ID: id, ConfirmBy: now.Add(wait), ConfirmState: sealed, Now: now})
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		return s.result(ctx, id) // the reconciler took the purchase
+		return nil // the reconciler took the purchase
 	case err != nil:
-		return Result{}, err
+		return err
 	}
 	if err := events.Record(ctx, q, now, p); err != nil {
-		return Result{}, err
+		return err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return Result{}, err
-	}
-	return s.result(ctx, id)
+	return tx.Commit(ctx)
 }
 
 // Resume pays a purchase the owner confirmed. It reads the seller's offer again: an amount or payee that differs from
@@ -145,18 +132,17 @@ func (s *Service) resume(ctx context.Context, id uuid.UUID) error {
 		return err
 	}
 	// From here the purchase is confirmed and reserved: a fault ends it with a reason rather than leaving it to expire.
-	fail := func(err error) error { return s.failResume(ctx, id, err) }
 	plain, err := s.sealer.Open(row.ConfirmState, resumeAAD(id))
 	if err != nil {
-		return fail(err)
+		return s.failResume(ctx, id, err)
 	}
 	var st resumeState
 	if err := json.Unmarshal(plain, &st); err != nil {
-		return fail(err)
+		return s.failResume(ctx, id, err)
 	}
 	agent, err := db.New(s.pool).GetAgent(ctx, row.AgentID)
 	if err != nil {
-		return fail(err)
+		return s.failResume(ctx, id, err)
 	}
 	values := map[string]int64{"amount_micro": row.AmountMicro}
 	changed := budget.Decline{Reason: reasons.SellerTermsChanged, Rule: RuleSellerTerms, Values: values}
@@ -178,6 +164,10 @@ func (s *Service) resume(ctx context.Context, id uuid.UUID) error {
 		_, err = s.abandon(ctx, id, budget.Decline{Reason: reasons.FromTransport(err), Values: values})
 		return err
 	}
+	if reply.status == http.StatusTooManyRequests || reply.status == http.StatusRequestTimeout || reply.status >= http.StatusInternalServerError {
+		_, err = s.abandon(ctx, id, budget.Decline{Reason: reasons.FromHTTPStatus(reply.status), Values: values}) // trouble, not changed terms
+		return err
+	}
 	required, option, amount, ok := reoffer(reply, s.network, s.asset)
 	if !ok || amount != row.AmountMicro || !strings.EqualFold(option.PayTo, st.PayTo) {
 		_, err = s.abandon(ctx, id, changed)
@@ -195,8 +185,9 @@ func (s *Service) failResume(ctx context.Context, id uuid.UUID, fault error) err
 
 // resumeCheckout pays a confirmed card purchase. The wait may have outlasted what the first call checked, so the
 // funding link, the issuer's sync and the owner's profile are checked again before the profile is sent; a failure ends
-// the purchase with the reason a fresh call would have had. The rest is the normal path, with any difference in the
-// session declined as seller_terms_changed.
+// the purchase with the reason a fresh call would have had. The session is read again before the profile is sent, and
+// a changed total, merchant, handler or provider, or one that cannot be paid any more, declines as seller_terms_changed.
+// The rest is the normal path, with the same check once the profile is sent.
 func (s *Service) resumeCheckout(ctx context.Context, agent db.Agent, id uuid.UUID, amount int64, ck checkoutResume, changed budget.Decline) error {
 	end := func(d budget.Decline) error {
 		d.Values = changed.Values
@@ -233,6 +224,17 @@ func (s *Service) resumeCheckout(ctx context.Context, agent db.Agent, id uuid.UU
 		return end(changed)
 	}
 	sess := shopSession{handlerID: ck.HandlerID, merchantID: ck.MerchantID, provider: ck.Provider, totalCents: ck.TotalCents}
+	// The profile is the owner's personal data: it goes to the shop only for a session that is still the one the owner saw.
+	body, refusal, err := s.fetchSession(ctx, r, ck.APIVersion, ck.SessionID)
+	switch {
+	case err != nil:
+		return s.failResume(ctx, id, err)
+	case refusal != "":
+		return end(budget.Decline{Reason: refusal})
+	}
+	if seen, ok := parseSession(body, false); !ok || seen != sess {
+		return end(changed)
+	}
 	_, err = s.payCheckout(ctx, r, ck.APIVersion, ck.SessionID, id, amount, profile, sess, providerURL, link, &changed)
 	return err
 }
@@ -258,26 +260,26 @@ func reoffer(reply sellerReply, network, asset string) (x402.PaymentRequired, x4
 // past its expiry (the purchase keeps waiting), and moves the purchase from awaiting_confirmation back to reserved,
 // stamping confirmed_at and updated_at, only while its wait has not run out. It does not start the payment: the caller
 // starts Resume once the transaction has committed. A purchase that is not the owner's is pgx.ErrNoRows.
-func ConfirmIn(ctx context.Context, q *db.Queries, now time.Time, owner, id uuid.UUID) (db.Purchase, error) {
+func ConfirmIn(ctx context.Context, q *db.Queries, now time.Time, owner, id uuid.UUID) error {
 	row, err := q.GetPurchaseForOwner(ctx, db.GetPurchaseForOwnerParams{ID: id, OwnerID: owner})
 	if err != nil {
-		return db.Purchase{}, err
+		return err
 	}
 	if row.Status != "awaiting_confirmation" || row.ConfirmBy == nil || !row.ConfirmBy.After(now) {
-		return db.Purchase{}, ErrNotWaiting
+		return ErrNotWaiting
 	}
 	agent, err := q.LockAgentForOwner(ctx, db.LockAgentForOwnerParams{ID: row.AgentID, OwnerID: owner})
 	if err != nil {
-		return db.Purchase{}, err
+		return err
 	}
 	if agent.Status != agents.StatusActive || (agent.ExpiresAt != nil && !now.Before(*agent.ExpiresAt)) {
-		return db.Purchase{}, ErrAgentNotActive
+		return ErrAgentNotActive
 	}
-	p, err := q.ConfirmPurchase(ctx, db.ConfirmPurchaseParams{ID: id, Now: now})
+	_, err = q.ConfirmPurchase(ctx, db.ConfirmPurchaseParams{ID: id, Now: now})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return db.Purchase{}, ErrNotWaiting
+		return ErrNotWaiting
 	}
-	return p, err
+	return err
 }
 
 // RejectIn is the owner's no, on the caller's queries: a waiting purchase whose wait has not run out is declined as
@@ -330,29 +332,30 @@ func waitingDecline(reason reasons.Reason) (transition, error) {
 	return transition{from: "awaiting_confirmation", to: "declined", reason: string(reason), raw: raw}, err
 }
 
-// expireConfirmations declines the waiting purchases whose wait has run out, releasing their reservations. A purchase
-// that was confirmed or rejected in the meantime is left to the winner.
+// expireConfirmations declines the waiting purchases whose wait has run out, as confirmation_expired, and those whose
+// agent was closed, as confirmation_rejected (one parked after the close could not see it), releasing their
+// reservations. A purchase that was confirmed or rejected in the meantime is left to the winner.
 func (r *Reconciler) expireConfirmations(ctx context.Context) error {
 	s := r.s
-	ids, err := db.New(s.pool).ListExpiredConfirmations(ctx, s.clock.Now())
+	rows, err := db.New(s.pool).ListExpiredConfirmations(ctx, s.clock.Now())
 	if err != nil {
 		return err
 	}
-	for _, id := range ids {
+	for _, row := range rows {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err := s.expireConfirmation(ctx, id); err != nil {
-			slog.ErrorContext(ctx, "reconciler: could not expire a waiting purchase", "purchase_id", id, "error", err)
+		reason := reasons.ConfirmationExpired
+		if row.AgentClosed {
+			reason = reasons.ConfirmationRejected
+		}
+		t, err := waitingDecline(reason)
+		if err == nil {
+			err = s.transition(ctx, row.ID, t)
+		}
+		if err != nil {
+			slog.ErrorContext(ctx, "reconciler: could not end a waiting purchase", "purchase_id", row.ID, "error", err)
 		}
 	}
 	return nil
-}
-
-func (s *Service) expireConfirmation(ctx context.Context, id uuid.UUID) error {
-	t, err := waitingDecline(reasons.ConfirmationExpired)
-	if err != nil {
-		return err
-	}
-	return s.transition(ctx, id, t)
 }

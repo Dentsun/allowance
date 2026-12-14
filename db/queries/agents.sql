@@ -24,10 +24,6 @@ select * from agents where id = $1 and owner_id = $2;
 -- name: LockAgentForOwner :one
 select * from agents where id = $1 and owner_id = $2 for no key update;
 
--- Shared, so it waits for a close in flight (which holds the agent for no key update) and the close waits for it.
--- name: LockAgentShared :one
-select * from agents where id = $1 for share;
-
 -- name: LockAgentForRecovery :one
 -- No row means a request or another pass holds the agent: it is left to them.
 select * from agents where id = $1 for no key update skip locked;

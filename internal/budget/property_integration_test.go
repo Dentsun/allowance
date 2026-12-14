@@ -256,12 +256,18 @@ func TestP7_NeverPaidWithoutConfirmation(t *testing.T) {
 		}
 		// Every run first takes one purchase that needs a confirmation through park, confirm and pay, and one that does
 		// not through pay, so the counters below are never zero by luck of the draw. The random steps follow.
+		// ids[1] needs a confirmation too and is never confirmed here: the pay step must refuse it before and after its park.
 		for _, s := range []struct {
-			id   uuid.UUID
-			step stepOn
-		}{{ids[0], park}, {ids[0], confirmIt}, {ids[0], payIt}, {ids[2], payIt}} {
-			if paid, err := runStep(ctx, r, s.id, s.step); err != nil || (s.step == payIt && !paid) {
-				t.Fatalf("step %d of the guaranteed path: paid %v, %v", s.step, paid, err)
+			id      uuid.UUID
+			step    stepOn
+			refused bool
+		}{
+			{ids[0], park, false}, {ids[0], confirmIt, false}, {ids[0], payIt, false}, {ids[2], payIt, false},
+			{ids[1], payIt, true}, {ids[1], park, false}, {ids[1], payIt, true},
+		} {
+			paid, err := runStep(ctx, r, s.id, s.step)
+			if err != nil || (s.step == payIt && paid == s.refused) {
+				t.Fatalf("step %d of the guaranteed path on purchase %s: paid %v (want refused %v), %v", s.step, s.id, paid, s.refused, err)
 			}
 		}
 		type op struct {

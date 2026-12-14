@@ -434,22 +434,31 @@ func (q *Queries) ListDuePurchases(ctx context.Context, arg ListDuePurchasesPara
 }
 
 const listExpiredConfirmations = `-- name: ListExpiredConfirmations :many
-select id from purchases where status = 'awaiting_confirmation' and confirm_by <= $1::timestamptz order by confirm_by, id limit 100
+select p.id, (a.status = 'closed')::boolean as agent_closed from purchases p join agents a on a.id = p.agent_id
+where p.status = 'awaiting_confirmation' and (p.confirm_by <= $1::timestamptz or a.status = 'closed')
+order by p.confirm_by, p.id limit 100
 `
 
-func (q *Queries) ListExpiredConfirmations(ctx context.Context, now time.Time) ([]uuid.UUID, error) {
+type ListExpiredConfirmationsRow struct {
+	ID          uuid.UUID
+	AgentClosed bool
+}
+
+// Waiting purchases whose wait is over, and those of a closed agent: a purchase parked after the close committed is not
+// in the close's list, so this is where it ends.
+func (q *Queries) ListExpiredConfirmations(ctx context.Context, now time.Time) ([]ListExpiredConfirmationsRow, error) {
 	rows, err := q.db.Query(ctx, listExpiredConfirmations, now)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []uuid.UUID
+	var items []ListExpiredConfirmationsRow
 	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
+		var i ListExpiredConfirmationsRow
+		if err := rows.Scan(&i.ID, &i.AgentClosed); err != nil {
 			return nil, err
 		}
-		items = append(items, id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

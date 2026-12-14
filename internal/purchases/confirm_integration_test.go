@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +18,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Dentsun/allowance/internal/budget"
 	"github.com/Dentsun/allowance/internal/db"
@@ -38,7 +41,7 @@ func (r *rig) confirmAt(owner, id uuid.UUID, now time.Time) error {
 		r.t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := purchases.ConfirmIn(ctx, db.New(tx), now, owner, id); err != nil {
+	if err := purchases.ConfirmIn(ctx, db.New(tx), now, owner, id); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -741,14 +744,14 @@ func TestRejectWaiting_B25_ClosingAnAgentRejectsItsWaitingPurchases(t *testing.T
 	}
 }
 
-// A purchase reserved before its agent was closed and parked after must not wait for a confirmation nobody can give:
-// the close cannot see it, so the park declines it.
-func TestPay_B25_AClosedAgentsPurchaseIsNotParked(t *testing.T) {
+// A purchase reserved before its agent was closed and parked after waits for a confirmation nobody can give: the close
+// could not see it. The agent cannot confirm it, and the reconciler's next pass rejects it, so it is never paid.
+func TestPay_B25_AClosedAgentsParkedPurchaseIsRejectedByTheReconciler(t *testing.T) {
 	r := newRig(t)
 	s := newSeller(t, r.anvil)
 	a := r.agent(agentOpts{confirmAbove: always()})
 	// The close commits together with the reserve, as one that came in just after it would: the purchase is reserved
-	// for a closed agent, and only the park can still stop it from waiting.
+	// for a closed agent, and only the reconciler can still stop it from waiting.
 	for _, stmt := range []string{
 		`create function close_agent() returns trigger language plpgsql as 'begin update agents set status = ''closed'' where id = new.agent_id; return new; end'`,
 		`create trigger close_agent after insert on purchases for each row execute function close_agent()`,
@@ -758,12 +761,220 @@ func TestPay_B25_AClosedAgentsPurchaseIsNotParked(t *testing.T) {
 		}
 	}
 	res := r.pay(a, s.url("/nft/1"), "closed-before-park")
-	c := r.confirmRow(res.PurchaseID)
-	if res.Status != "declined" || res.Reason != reasons.ConfirmationRejected || c.Status != "declined" || c.HasConfirmSet || c.HasSignedPayment || c.ConfirmBy != nil {
-		t.Fatalf("result %+v, row %+v", res, c)
+	if res.Status != "awaiting_confirmation" || res.PurchaseID == uuid.Nil {
+		t.Fatalf("result %+v, want the purchase parked", res)
 	}
-	wantTypes(t, r, res.PurchaseID, "purchase.declined")
+	if err := r.confirm(res.PurchaseID); !errors.Is(err, purchases.ErrAgentNotActive) {
+		t.Fatalf("confirm = %v, want ErrAgentNotActive", err)
+	}
+	if err := r.rec.Once(context.Background()); err != nil { // the wait has not run out: the agent's closing is the reason
+		t.Fatal(err)
+	}
+	c := r.confirmRow(res.PurchaseID)
+	if c.Status != "declined" || c.Reason != string(reasons.ConfirmationRejected) || c.HasConfirmSet || c.HasSignedPayment || r.reservationOf(res.PurchaseID) != "released" || r.used(a) != 0 {
+		t.Fatalf("row %+v, reservation %s, counter %d", c, r.reservationOf(res.PurchaseID), r.used(a))
+	}
+	wantTypes(t, r, res.PurchaseID, "purchase.awaiting_confirmation", "purchase.declined")
+	if err := r.rec.Once(context.Background()); err != nil { // a second pass changes nothing
+		t.Fatal(err)
+	}
+	wantTypes(t, r, res.PurchaseID, "purchase.awaiting_confirmation", "purchase.declined")
+	if final := r.pay(a, s.url("/nft/1"), "closed-before-park"); final.Status != "declined" || final.Reason != reasons.ConfirmationRejected || final.Retryable {
+		t.Fatalf("the agent's replay: %+v", final)
+	}
 	if r.chain.signCount() != 0 || s.signed.Load() != 0 {
 		t.Fatalf("%d signatures, %d signed requests", r.chain.signCount(), s.signed.Load())
+	}
+}
+
+// refuseParks makes the database refuse the update that parks a purchase, as a failing connection would.
+func refuseParks(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	for _, stmt := range []string{
+		`create function refuse_park() returns trigger language plpgsql as 'begin raise exception ''park refused''; end'`,
+		`create trigger refuse_park before update on purchases for each row when (new.status = 'awaiting_confirmation') execute function refuse_park()`,
+	} {
+		if _, err := pool.Exec(context.Background(), stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A park that fails on the database leaves the purchase reserved and the answer pending and retryable, and the
+// reconciler expires it as payment_expired, which is retryable too: an unknown decline would never be.
+func TestPay_B25_AFailedParkLeavesThePurchaseReservedForTheReconciler(t *testing.T) {
+	r := newRig(t)
+	s := newSeller(t, r.anvil)
+	a := r.agent(agentOpts{confirmAbove: always()})
+	refuseParks(t, r.pool)
+	res := r.pay(a, s.url("/nft/1"), "park-fails")
+	if res.Status != purchases.StatusPending || res.Reason != reasons.ProcessorUnavailable || !res.Retryable || res.PurchaseID == uuid.Nil {
+		t.Fatalf("result = %+v", res)
+	}
+	if c := r.confirmRow(res.PurchaseID); c.Status != "reserved" || c.HasConfirmSet || c.HasSignedPayment || r.reservationOf(res.PurchaseID) != "reserved" {
+		t.Fatalf("row %+v, reservation %s", c, r.reservationOf(res.PurchaseID))
+	}
+	r.clk.Advance(3 * time.Minute)
+	if err := r.rec.Once(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	final := r.pay(a, s.url("/nft/1"), "park-fails")
+	if final.Status != "expired" || final.Reason != reasons.PaymentExpired || !final.Retryable {
+		t.Fatalf("after the reconciler: %+v", final)
+	}
+	if r.reservationOf(res.PurchaseID) != "released" || r.used(a) != 0 || r.chain.signCount() != 0 || s.signed.Load() != 0 {
+		t.Fatalf("reservation %s, counter %d, %d signatures", r.reservationOf(res.PurchaseID), r.used(a), r.chain.signCount())
+	}
+}
+
+// A seller that answers the re-read with a timeout or an error status is a seller in trouble, not one whose terms
+// changed: the purchase ends with the reason the HTTP status table gives.
+func TestResume_B25_SellerErrorStatusKeepsItsOwnReason(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		want   reasons.Reason
+	}{
+		{http.StatusInternalServerError, reasons.SellerError},
+		{http.StatusServiceUnavailable, reasons.SellerError},
+		{http.StatusTooManyRequests, reasons.SellerError},
+		{http.StatusGatewayTimeout, reasons.ProcessorUnavailable},
+		{http.StatusRequestTimeout, reasons.ProcessorUnavailable},
+	} {
+		t.Run(strconv.Itoa(tc.status), func(t *testing.T) {
+			r := newRig(t)
+			s := newSeller(t, r.anvil)
+			a := r.agent(agentOpts{confirmAbove: always()})
+			res := r.parked(a, s.url("/nft/1"), "status-1")
+			s.setProbeStatus(tc.status)
+			if err := r.confirm(res.PurchaseID); err != nil {
+				t.Fatal(err)
+			}
+			r.resume(res.PurchaseID)
+
+			final := r.pay(a, s.url("/nft/1"), "status-1")
+			if final.Status != "declined" || final.Reason != tc.want || !final.Retryable {
+				t.Fatalf("result = %+v, want declined %s", final, tc.want)
+			}
+			if r.reservationOf(res.PurchaseID) != "released" || r.used(a) != 0 || s.signed.Load() != 0 {
+				t.Fatalf("reservation %s, counter %d", r.reservationOf(res.PurchaseID), r.used(a))
+			}
+		})
+	}
+}
+
+// What a payment resumes from is sealed. State that cannot be opened (damaged, or another purchase's) ends the
+// purchase with a reason and releases its reservation, instead of leaving it for the reconciler to expire.
+func TestResume_B25_UnreadableStateDeclinesAndReleases(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		corrupt func(r *rig, id, other uuid.UUID)
+	}{
+		{"damaged", func(r *rig, id, _ uuid.UUID) {
+			if _, err := r.pool.Exec(context.Background(), "update purchases set confirm_state = '\\x0011' where id = $1", id); err != nil {
+				r.t.Fatal(err)
+			}
+		}},
+		{"another purchase's state", func(r *rig, id, other uuid.UUID) {
+			if _, err := r.pool.Exec(context.Background(), "update purchases set confirm_state = (select confirm_state from purchases where id = $2) where id = $1", id, other); err != nil {
+				r.t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			s := newSeller(t, r.anvil)
+			a := r.agent(agentOpts{confirmAbove: always(), daily: 100 * unit})
+			res := r.parked(a, s.url("/nft/1"), "state-1")
+			other := r.parked(a, s.url("/nft/2"), "state-2")
+			tc.corrupt(r, res.PurchaseID, other.PurchaseID)
+			if err := r.confirm(res.PurchaseID); err != nil {
+				t.Fatal(err)
+			}
+			r.resume(res.PurchaseID)
+
+			final := r.pay(a, s.url("/nft/1"), "state-1")
+			if final.Status != "declined" || final.Reason != reasons.Unknown || final.Retryable {
+				t.Fatalf("result = %+v", final)
+			}
+			if c := r.confirmRow(res.PurchaseID); c.Status != "declined" || c.HasSignedPayment || c.HasConfirmSet {
+				t.Fatalf("row %+v", c)
+			}
+			if r.reservationOf(res.PurchaseID) != "released" || r.used(a) != 1_500_000 || s.signed.Load() != 0 || r.chain.signCount() != 0 {
+				t.Fatalf("reservation %s, counter %d, %d signatures", r.reservationOf(res.PurchaseID), r.used(a), r.chain.signCount())
+			}
+			wantTypes(t, r, res.PurchaseID, "purchase.awaiting_confirmation", "purchase.declined")
+			if c := r.confirmRow(other.PurchaseID); c.Status != "awaiting_confirmation" {
+				t.Fatalf("the other purchase: %+v", c)
+			}
+		})
+	}
+}
+
+// Closing an agent and rejecting its waiting purchases one by one at the same moment neither deadlocks nor ends a
+// purchase twice: each ends rejected, with one event and a released reservation.
+func TestCloseAgentAndReject_B25_TwoWaitingPurchasesEndOnce(t *testing.T) {
+	r := newRigOn(t, dbtest.NewLimited(t, 4))
+	s := newSeller(t, r.anvil)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	for round := range 8 {
+		a := r.agent(agentOpts{confirmAbove: always(), daily: 100 * unit})
+		one := r.parked(a, s.url("/nft/1"), fmt.Sprintf("cr-%d-1", round))
+		two := r.parked(a, s.url("/nft/2"), fmt.Sprintf("cr-%d-2", round))
+		now := r.clk.Now()
+		closeIt := func() error {
+			tx, err := r.pool.Begin(ctx)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			q := db.New(tx)
+			if _, err := q.LockAgentForOwner(ctx, db.LockAgentForOwnerParams{ID: a.ID, OwnerID: r.owner}); err != nil {
+				return err
+			}
+			if _, err := q.SetAgentStatus(ctx, db.SetAgentStatusParams{ID: a.ID, Status: "closed"}); err != nil {
+				return err
+			}
+			if err := purchases.RejectWaitingIn(ctx, q, now, a.ID); err != nil {
+				return err
+			}
+			return tx.Commit(ctx)
+		}
+		calls := []func() error{
+			closeIt,
+			func() error { return r.rejectAt(one.PurchaseID, now) },
+			func() error { return r.rejectAt(two.PurchaseID, now) },
+		}
+		errs := make([]error, len(calls))
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for i, call := range calls {
+			wg.Go(func() {
+				<-start
+				errs[i] = call()
+			})
+		}
+		close(start)
+		wg.Wait()
+		if ctx.Err() != nil {
+			t.Fatal("the calls did not finish within 60 seconds: a deadlock")
+		}
+		if errs[0] != nil {
+			t.Fatalf("round %d: the close failed: %v", round, errs[0])
+		}
+		for _, err := range errs[1:] {
+			if err != nil && !errors.Is(err, purchases.ErrNotWaiting) {
+				t.Fatalf("round %d: a reject failed: %v", round, err)
+			}
+		}
+		for _, id := range []uuid.UUID{one.PurchaseID, two.PurchaseID} {
+			if c := r.confirmRow(id); c.Status != "declined" || c.Reason != string(reasons.ConfirmationRejected) || r.reservationOf(id) != "released" {
+				t.Fatalf("round %d, purchase %s: %+v, reservation %s", round, id, c, r.reservationOf(id))
+			}
+			wantTypes(t, r, id, "purchase.awaiting_confirmation", "purchase.declined")
+		}
+		if r.used(a) != 0 {
+			t.Fatalf("round %d: counter %d, want 0", round, r.used(a))
+		}
 	}
 }

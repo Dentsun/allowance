@@ -88,8 +88,12 @@ where id = sqlc.arg(id) and status = 'awaiting_confirmation' and confirm_by > sq
 select id, agent_id, amount_micro, confirm_state from purchases
 where id = $1 and status = 'reserved' and confirmed_at is not null and confirm_state is not null;
 
+-- Waiting purchases whose wait is over, and those of a closed agent: a purchase parked after the close committed is not
+-- in the close's list, so this is where it ends.
 -- name: ListExpiredConfirmations :many
-select id from purchases where status = 'awaiting_confirmation' and confirm_by <= sqlc.arg(now)::timestamptz order by confirm_by, id limit 100;
+select p.id, (a.status = 'closed')::boolean as agent_closed from purchases p join agents a on a.id = p.agent_id
+where p.status = 'awaiting_confirmation' and (p.confirm_by <= sqlc.arg(now)::timestamptz or a.status = 'closed')
+order by p.confirm_by, p.id limit 100;
 
 -- name: ListWaitingForAgent :many
 -- Locked in id order, so closing an agent holds every waiting row before it touches a reservation or a usage row, as a

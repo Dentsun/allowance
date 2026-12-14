@@ -430,6 +430,7 @@ type testSeller struct {
 	descStatus int    // the status of GET /v1/merchant; 0 means 404
 	descBody   string // its body, with a 200
 	requests   []seenRequest
+	probeCode  int // the status an unsigned request answers instead of the offer; 0 means the offer
 }
 
 // seenRequest is a request to a path other than /v1/merchant.
@@ -466,6 +467,13 @@ func (s *testSeller) setMode(m string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.mode = m
+}
+
+// setProbeStatus makes the seller answer every request that carries no payment with status.
+func (s *testSeller) setProbeStatus(status int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.probeCode = status
 }
 
 func (s *testSeller) setOption(fn func(*x402.Requirements)) {
@@ -549,6 +557,13 @@ func (s *testSeller) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	header := r.Header.Get(x402.HeaderSignature)
 	if header == "" {
 		s.probes.Add(1)
+		s.mu.Lock()
+		code := s.probeCode
+		s.mu.Unlock()
+		if code != 0 {
+			http.Error(w, "seller trouble", code)
+			return
+		}
 		if mode == mode402NoHeader {
 			w.WriteHeader(http.StatusPaymentRequired)
 			return

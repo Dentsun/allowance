@@ -223,14 +223,10 @@ func (s *Service) Checkout(ctx context.Context, agent db.Agent, in CheckoutInput
 	}
 	if out.Confirm {
 		// P7: the owner has not said yes, so nothing is sent to the shop or the provider until a confirm resumes the flow.
-		res, err := s.park(ctx, agent.ID, id, resumeState{Checkout: &checkoutResume{
+		return s.park(ctx, id, resumeState{Checkout: &checkoutResume{
 			Origin: r.origin, SessionID: in.SessionID, APIVersion: desc.ApiVersion, HandlerID: sess.handlerID, MerchantID: sess.merchantID,
 			Provider: sess.provider, TotalCents: sess.totalCents,
 		}}, min(s.ConfirmWait, maxCheckoutWait))
-		if err != nil {
-			return s.abandonOnFault(ctx, id, err)
-		}
-		return res, nil
 	}
 	return s.payCheckout(ctx, r, desc.ApiVersion, in.SessionID, id, amount, profile, sess, providerURL, link, nil)
 }
@@ -249,16 +245,19 @@ func (s *Service) payCheckout(ctx context.Context, r request, apiVersion, sessio
 	if refusal != "" {
 		return s.abandon(ctx, id, budget.Decline{Reason: refusal, Values: values})
 	}
-	again, refusal, err := s.readSession(ctx, r, apiVersion, sessionID, true)
+	body, refusal, err := s.fetchSession(ctx, r, apiVersion, sessionID)
 	switch {
 	case err != nil:
 		return s.abandonOnFault(ctx, id, err)
-	case refusal == reasons.SellerError && changed != nil: // no longer a session that can be paid
-		return s.abandon(ctx, id, *changed)
 	case refusal != "":
 		return s.abandon(ctx, id, budget.Decline{Reason: refusal, Values: values})
-	case again != sess && changed != nil:
+	}
+	again, payable := parseSession(body, true)
+	switch {
+	case (!payable || again != sess) && changed != nil: // no longer a session that can be paid, or not the one the owner saw
 		return s.abandon(ctx, id, *changed)
+	case !payable:
+		return s.abandon(ctx, id, budget.Decline{Reason: reasons.SellerError, Values: values})
 	case again != sess:
 		return s.abandon(ctx, id, budget.Decline{Reason: reasons.PaymentMismatch, Values: values})
 	}
@@ -418,25 +417,35 @@ func (s *Service) sendProfile(ctx context.Context, r request, apiVersion, sessio
 	return reasons.SellerError
 }
 
+// fetchSession reads the checkout session and returns the body of a 200 reply. Otherwise it returns the reason to
+// answer with: the transport's or the HTTP status's own.
+func (s *Service) fetchSession(ctx context.Context, r request, apiVersion, sessionID string) ([]byte, reasons.Reason, error) {
+	reply, err := s.call(ctx, request{method: http.MethodGet, url: r.origin + "/checkout_sessions/" + sessionID, header: acpHeader(apiVersion, "")}, "", firstCallTimeout)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, "", ctx.Err()
+		}
+		return nil, reasons.FromTransport(err), nil
+	}
+	if reply.status != http.StatusOK {
+		if reason := reasons.FromHTTPStatus(reply.status); reason != reasons.Unknown {
+			return nil, reason, nil
+		}
+		return nil, reasons.SellerError, nil
+	}
+	return reply.body, "", nil
+}
+
 // readSession reads the checkout session and checks it can be paid by card: in US dollars, with a total and a payment
 // handler that names a provider and a merchant, and ready for payment. With ready false it also accepts a session not
 // ready for payment yet, as a goods session is until the gateway sends the address. A refusal is the reason to answer
 // with.
 func (s *Service) readSession(ctx context.Context, r request, apiVersion, sessionID string, ready bool) (shopSession, reasons.Reason, error) {
-	reply, err := s.call(ctx, request{method: http.MethodGet, url: r.origin + "/checkout_sessions/" + sessionID, header: acpHeader(apiVersion, "")}, "", firstCallTimeout)
-	if err != nil {
-		if ctx.Err() != nil {
-			return shopSession{}, "", ctx.Err()
-		}
-		return shopSession{}, reasons.FromTransport(err), nil
+	body, refusal, err := s.fetchSession(ctx, r, apiVersion, sessionID)
+	if err != nil || refusal != "" {
+		return shopSession{}, refusal, err
 	}
-	if reply.status != http.StatusOK {
-		if reason := reasons.FromHTTPStatus(reply.status); reason != reasons.Unknown {
-			return shopSession{}, reason, nil
-		}
-		return shopSession{}, reasons.SellerError, nil
-	}
-	sess, ok := parseSession(reply.body, ready)
+	sess, ok := parseSession(body, ready)
 	if !ok {
 		return shopSession{}, reasons.SellerError, nil
 	}
