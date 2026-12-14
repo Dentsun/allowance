@@ -4,6 +4,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -18,6 +20,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/Dentsun/allowance/internal/agents"
 	"github.com/Dentsun/allowance/internal/api"
 	"github.com/Dentsun/allowance/internal/devchain"
 	"github.com/Dentsun/allowance/internal/money"
@@ -34,8 +37,10 @@ const usage = `usage: allowancectl <command>
   agent withdraw <id> <to-address> <amount> [--key K]   withdraw USDC from the agent's wallet
   agent withdrawals <id>
   fund <wallet-address> <amount>             mint mock USDC on the local chain (demo only)
+  quickstart                                 make an owner and a funded test agent, print the connect command (demo only)
 
-environment: ALLOWANCE_GATEWAY_URL (default http://127.0.0.1:8081), ALLOWANCE_OWNER_EMAIL, ALLOWANCE_OWNER_PASSWORD`
+environment: ALLOWANCE_GATEWAY_URL (default http://127.0.0.1:8081), ALLOWANCE_OWNER_EMAIL, ALLOWANCE_OWNER_PASSWORD
+quickstart reads ALLOWANCE_CHAIN_RPC_URL and ALLOWANCE_PUBLIC_URL instead of the owner's email and password`
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -56,6 +61,9 @@ func run(ctx context.Context, args []string, getenv func(string) string, out io.
 	gateway := getenv("ALLOWANCE_GATEWAY_URL")
 	if gateway == "" {
 		gateway = "http://127.0.0.1:8081"
+	}
+	if args[0] == "quickstart" {
+		return quickstart(ctx, gateway, getenv, out)
 	}
 	email, password := getenv("ALLOWANCE_OWNER_EMAIL"), getenv("ALLOWANCE_OWNER_PASSWORD")
 	if email == "" || password == "" {
@@ -239,6 +247,15 @@ func fund(ctx context.Context, args []string, getenv func(string) string, out io
 	if err != nil {
 		return fmt.Errorf("amount: %w", err)
 	}
+	if err := mint(ctx, getenv, args[0], micros); err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(out, "minted %s to %s\n", money.Format(micros), args[0])
+	return nil
+}
+
+// mint creates test USDC at to on the local chain, which ALLOWANCE_CHAIN_RPC_URL and ALLOWANCE_TOKEN_ADDRESS may move.
+func mint(ctx context.Context, getenv func(string) string, to string, micros int64) error {
 	rpc, token := getenv("ALLOWANCE_CHAIN_RPC_URL"), getenv("ALLOWANCE_TOKEN_ADDRESS")
 	if rpc == "" {
 		rpc = devchain.LocalRPCURL
@@ -246,9 +263,52 @@ func fund(ctx context.Context, args []string, getenv func(string) string, out io
 	if token == "" {
 		token = devchain.LocalMockUSDC
 	}
-	if err := devchain.Mint(ctx, rpc, token, args[0], micros); err != nil {
+	return devchain.Mint(ctx, rpc, token, to, micros)
+}
+
+// quickstart makes a new owner and a funded test agent on the local stack and prints how to connect to it. Nothing is
+// printed unless every step worked, so a failed run never shows a key. The owner's password is shown so the pages can
+// be opened; it protects a local test stack only.
+func quickstart(ctx context.Context, gateway string, getenv func(string) string, out io.Writer) error {
+	public := strings.TrimRight(getenv("ALLOWANCE_PUBLIC_URL"), "/")
+	if public == "" {
+		public = gateway
+	}
+	suffix := make([]byte, 4)
+	if _, err := rand.Read(suffix); err != nil {
 		return err
 	}
-	_, _ = fmt.Fprintf(out, "minted %s to %s\n", money.Format(micros), args[0])
+	email, password := "quickstart-"+hex.EncodeToString(suffix)+"@example.com", rand.Text()[:24]
+	c := ownerclient.New(gateway)
+	if err := c.SignUp(ctx, email, password); err != nil {
+		return err
+	}
+	if err := c.Login(ctx, email, password); err != nil {
+		return err
+	}
+	sellers := []string{"seller"}
+	a, err := c.CreateAgent(ctx, api.AgentCreate{Name: "quickstart", Rules: api.RulesInput{PerPurchase: "1.50", Daily: "10.00", AllowedSellers: &sellers}})
+	if err != nil {
+		return err
+	}
+	if err := mint(ctx, getenv, a.WalletAddress, 5_000_000); err != nil {
+		return fmt.Errorf("the owner and the agent were created but not funded; run the quickstart again, which makes a new pair and is safe to repeat: %w", err)
+	}
+	_, _ = fmt.Fprintf(out, `Allowance is running with test money.
+
+Owner pages: %[1]s/login
+  email:     %[2]s
+  password:  %[3]s
+
+Agent key (shown once): %[4]s
+
+Connect Claude Code:
+  %[5]s
+
+Then ask it:
+  Use the allowance pay_x402 tool to buy http://seller:8080/nft/1, then tell me what you paid.
+
+Stop and delete everything: docker compose down -v
+`, public, email, password, a.Key, agents.ConnectCommand(public+"/mcp", a.Key))
 	return nil
 }

@@ -58,7 +58,8 @@ test('the Drizzle card well shows the last four digits', needsFakeIssuer, async 
   await expect(page.locator('body')).not.toContainText(/\b\d{13,19}\b/);
 });
 
-test("a new agent's Today band shows no spend and no declined count", async ({ page }) => {
+// The local stack offers no card issuer, so the band has no card legend (scenario B22).
+test("a new agent's Today band shows no spend and no declined count", { tag: '@no-issuer' }, async ({ page }) => {
   await page.goto('/signup');
   await page.getByLabel('Email').fill(`today-${Date.now()}@example.com`);
   await page.getByLabel('Password').fill('correct horse battery');
@@ -75,7 +76,7 @@ test("a new agent's Today band shows no spend and no declined count", async ({ p
 
   const band = page.locator('.panel', { hasText: 'Left to spend today' });
   await expect(band.getByText('$0.00 spent of a $10.00 daily limit')).toBeVisible();
-  await expect(band.getByText('Card $0.00')).toBeVisible();
+  await expect(band.getByText(/card/i)).toHaveCount(0);
   await expect(band.getByText('USDC $0.00')).toBeVisible();
   await expect(band.getByText('No payments declined by your rules today')).toBeVisible();
 });

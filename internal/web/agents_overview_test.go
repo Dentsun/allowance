@@ -31,7 +31,9 @@ func pageWith(t *testing.T, path string, list ...string) (*rig, string) {
 	return g, rec.Body.String()
 }
 
-func agentsPageWith(t *testing.T, list ...string) (*rig, string) { return pageWith(t, "/agents", list...) }
+func agentsPageWith(t *testing.T, list ...string) (*rig, string) {
+	return pageWith(t, "/agents", list...)
+}
 
 // The band adds up what answered. An agent with no balances, and one whose card did not answer, are counted as not
 // answering and add nothing for what they could not read; an agent with no card adds nothing and did answer.
@@ -46,7 +48,7 @@ func TestAgentsPage_OverviewBand_SumsAnsweredAgentsOnly(t *testing.T) {
 		t.Errorf("the page asked for %q, want the batched read include=balances", g.api.query)
 	}
 	for _, want := range []string{
-		`<span class="t-figure-lg">$5.00</span>`,
+		"Card balance", `<span class="t-figure-lg">$5.00</span>`,
 		`<span class="t-figure-lg">15.00 USDC</span>`, // 10.00 + 2.50 + 2.50; the agent whose chain failed adds nothing
 		"2 agents did not answer",
 	} {

@@ -507,3 +507,56 @@ func TestP6_AnotherOwnersConnectionIsUntouchable(t *testing.T) {
 		t.Error("a sealed secret opened under another owner")
 	}
 }
+
+// B22: with no issuer offered the gateway has no PUT and no agent card route, but a connection saved while one was
+// offered can still be read and removed.
+func TestIssuerConnections_B22_NoIssuer(t *testing.T) {
+	e := newEnv(t)
+	_, token := e.signUp("a@example.com")
+	if rec := e.link(token, "k1", e.issuer.Connect(0)); rec.Code != http.StatusOK {
+		t.Fatalf("link: %d %s", rec.Code, rec.Body)
+	}
+	agent := e.mustCreateAgent(token)
+	off := newEnvWith(t, e.pool, false, nil, nil)
+
+	if rec := off.link(token, "k2", e.issuer.Connect(0)); rec.Code != http.StatusNotFound {
+		t.Errorf("PUT: %d %s", rec.Code, rec.Body)
+	}
+	if rec := off.connect(token, agent.Id, "k3", "1.00"); rec.Code != http.StatusNotFound {
+		t.Errorf("POST agent issuer: %d %s", rec.Code, rec.Body)
+	}
+	if rec := off.call(http.MethodGet, "/v1/issuer-connections/nosuch", token, "", ""); rec.Code != http.StatusNotFound {
+		t.Errorf("GET unknown: %d %s", rec.Code, rec.Body)
+	}
+	if rec := off.call(http.MethodGet, drizzlePath, token, "", ""); rec.Code != http.StatusOK {
+		t.Errorf("GET leftover: %d %s", rec.Code, rec.Body)
+	}
+	rec := off.call(http.MethodGet, "/v1/issuer-connections", token, "", "")
+	var list []api.IssuerConnection
+	decode(t, rec, &list)
+	if rec.Code != http.StatusOK || len(list) != 1 || list[0].Issuer != "drizzle" {
+		t.Errorf("list: %d %s", rec.Code, rec.Body)
+	}
+	if rec := off.call(http.MethodDelete, drizzlePath, token, "k4", ""); rec.Code != http.StatusOK {
+		t.Errorf("DELETE: %d %s", rec.Code, rec.Body)
+	}
+	if n := off.count("select count(*) from issuer_connections where length(secret_enc) = 0 and status = 'removed'"); n != 1 {
+		t.Errorf("the leftover row was not removed (%d)", n)
+	}
+}
+
+// B22: a leftover connection that an agent still holds a card through is not removed: the owner turns the issuer back on
+// and disconnects the agent first, so no money is stranded at the issuer.
+func TestIssuerConnections_B22_LinkedAgentKeepsTheConnection(t *testing.T) {
+	e := newEnv(t)
+	token, _ := e.connectedOwner("a@example.com", 100)
+	e.onboarded(token, "10.00")
+	off := newEnvWith(t, e.pool, false, nil, nil)
+
+	if rec := off.call(http.MethodDelete, drizzlePath, token, "k1", ""); rec.Code != http.StatusConflict {
+		t.Errorf("DELETE: %d %s", rec.Code, rec.Body)
+	}
+	if n := off.count("select count(*) from issuer_connections where status = 'active' and length(secret_enc) > 0"); n != 1 {
+		t.Errorf("the connection was changed (%d active)", n)
+	}
+}

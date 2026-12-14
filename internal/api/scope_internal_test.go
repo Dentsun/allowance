@@ -13,7 +13,7 @@ func TestEveryParameterisedV1RouteHasAnOwnerScope(t *testing.T) {
 	err := chi.Walk(NewRouter(Deps{}).(chi.Routes), func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
 		if strings.HasPrefix(route, "/v1/") && strings.Contains(route, "{") {
 			seen++
-			if _, ok := scopeRuleFor(route); !ok {
+			if _, ok := scopeRuleFor(scopeRules(nil), route); !ok {
 				t.Errorf("%s %s has no owner scope rule", method, route)
 			}
 		}

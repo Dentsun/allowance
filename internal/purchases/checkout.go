@@ -298,8 +298,9 @@ func (s *Service) nextAttempt(ctx context.Context, agentID uuid.UUID, descKey, s
 	}
 }
 
-// fundingLink returns the agent's issuer link when it holds a card through a connection that works. A closing or closed
-// link is returned too, because check-and-reserve records that decline (ADR 0035). With no card opener there is none.
+// fundingLink returns the agent's issuer link when it holds a card through a connection that works and an issuer the
+// gateway still offers. A closing or closed link is returned too, because check-and-reserve records that decline
+// (ADR 0035). With no card opener there is none.
 func (s *Service) fundingLink(ctx context.Context, agentID uuid.UUID) (db.AgentIssuerLink, bool, error) {
 	if s.cards == nil {
 		return db.AgentIssuerLink{}, false, nil
@@ -318,7 +319,7 @@ func (s *Service) fundingLink(ctx context.Context, agentID uuid.UUID) (db.AgentI
 	if err != nil {
 		return db.AgentIssuerLink{}, false, err
 	}
-	return link, conn.Status == "active", nil
+	return link, conn.Status == "active" && s.cards.Offers(conn.Issuer), nil
 }
 
 // acpHeader is the header of a call to the shop: the API version from the shop's descriptor when it gave one, and the

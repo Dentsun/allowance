@@ -194,6 +194,23 @@ func TestDomain_RefusesANodeOnAnotherChain(t *testing.T) {
 	}
 }
 
+func TestCheckChainID(t *testing.T) {
+	b := newFakeBackend()
+	c := newChain(t, b, clock.NewFake(time.Unix(1_800_000_000, 0)), nil)
+	if err := c.CheckChainID(context.Background()); err != nil {
+		t.Fatalf("a node on the configured chain: %v", err)
+	}
+	b.chain = 1
+	err := c.CheckChainID(context.Background())
+	if !errors.Is(err, wallet.ErrWrongChain) || !strings.Contains(err.Error(), "chain 1") || !strings.Contains(err.Error(), "31337") {
+		t.Fatalf("a node on chain 1: %v, want ErrWrongChain naming both IDs", err)
+	}
+	b.chainErr = errors.New("connection refused")
+	if err := c.CheckChainID(context.Background()); err == nil || errors.Is(err, wallet.ErrWrongChain) {
+		t.Fatalf("an unreachable node: %v, want an error that is not ErrWrongChain", err)
+	}
+}
+
 func requirement(over func(*x402.Requirements)) x402.Requirements {
 	r := x402.Requirements{Scheme: "exact", Network: "eip155:31337", Amount: "1500000", Asset: mockUSDC, PayTo: payee, MaxTimeoutSeconds: 300}
 	if over != nil {

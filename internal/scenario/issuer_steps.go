@@ -14,7 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Dentsun/allowance/internal/api"
-	"github.com/Dentsun/allowance/internal/issuer"
+	"github.com/Dentsun/allowance/internal/issuer/drizzle"
 	"github.com/Dentsun/allowance/internal/money"
 )
 
@@ -41,7 +41,7 @@ func (x *run) linkIssuer(ctx context.Context) error {
 func (x *run) linkPair(ctx context.Context) error {
 	id, secret := x.issuer.Pair()
 	x.Evidence.secret("issuer secret", secret)
-	_, err := x.owner.PutIssuerConnection(ctx, issuer.Drizzle, api.IssuerConnectionPut{ClientId: id, ClientSecret: secret})
+	_, err := x.owner.PutIssuerConnection(ctx, drizzle.Name, api.IssuerConnectionPut{ClientId: id, ClientSecret: secret})
 	return err
 }
 
@@ -167,7 +167,7 @@ func (x *run) facts(ctx context.Context, agent string, c IssuerCheck) error {
 		}
 	}
 	if c.Connection != "" {
-		conn, err := x.owner.GetIssuerConnection(ctx, issuer.Drizzle)
+		conn, err := x.owner.GetIssuerConnection(ctx, drizzle.Name)
 		if err != nil {
 			return err
 		}

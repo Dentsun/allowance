@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Dentsun/allowance/internal/db"
-	"github.com/Dentsun/allowance/internal/issuer"
 )
 
 // scopeRule says whether the caller may address the resource a route parameter names. param is the chi parameter
@@ -32,24 +31,28 @@ func byID(owns func(ctx context.Context, q *db.Queries, id, owner uuid.UUID) (bo
 	}
 }
 
-// scopeRules is the one table of owner scopes: every /v1 route with a path parameter must match a prefix here.
-var scopeRules = []scopeRule{
-	{"/v1/agents/{id}", "id", byID(func(ctx context.Context, q *db.Queries, id, owner uuid.UUID) (bool, error) {
-		return q.AgentBelongsToOwner(ctx, db.AgentBelongsToOwnerParams{ID: id, OwnerID: owner})
-	})},
-	{"/v1/purchases/{id}", "id", byID(func(ctx context.Context, q *db.Queries, id, owner uuid.UUID) (bool, error) {
-		return q.PurchaseBelongsToOwner(ctx, db.PurchaseBelongsToOwnerParams{ID: id, OwnerID: owner})
-	})},
-	// A connection is addressed by an issuer name, not an ID, and its row key is (the caller, the name): every query
-	// takes the owner from the token, so another owner's connection cannot be named at all. All that is left to
-	// check is that the name is an issuer that exists, so an unknown one is a 404 before any key or body is read.
-	{"/v1/issuer-connections/{issuer}", "issuer", func(_ context.Context, _ *db.Queries, name string, _ uuid.UUID) (bool, error) {
-		return name == issuer.Drizzle, nil
-	}},
+// scopeRules is the one table of owner scopes: every /v1 route with a path parameter must match a prefix here. known is
+// every issuer adapter the gateway has.
+func scopeRules(known map[string]bool) []scopeRule {
+	return []scopeRule{
+		{"/v1/agents/{id}", "id", byID(func(ctx context.Context, q *db.Queries, id, owner uuid.UUID) (bool, error) {
+			return q.AgentBelongsToOwner(ctx, db.AgentBelongsToOwnerParams{ID: id, OwnerID: owner})
+		})},
+		{"/v1/purchases/{id}", "id", byID(func(ctx context.Context, q *db.Queries, id, owner uuid.UUID) (bool, error) {
+			return q.PurchaseBelongsToOwner(ctx, db.PurchaseBelongsToOwnerParams{ID: id, OwnerID: owner})
+		})},
+		// A connection is addressed by an issuer name, not an ID, and its row key is (the caller, the name): every query
+		// takes the owner from the token, so another owner's connection cannot be named at all. All that is left to
+		// check is that the name is an issuer adapter that exists, so an unknown one is a 404 before any key or body is read.
+		// A known adapter that is switched off passes, so a leftover connection can still be read and removed.
+		{"/v1/issuer-connections/{issuer}", "issuer", func(_ context.Context, _ *db.Queries, name string, _ uuid.UUID) (bool, error) {
+			return known[name], nil
+		}},
+	}
 }
 
-func scopeRuleFor(pattern string) (scopeRule, bool) {
-	for _, rule := range scopeRules {
+func scopeRuleFor(rules []scopeRule, pattern string) (scopeRule, bool) {
+	for _, rule := range rules {
 		if pattern == rule.prefix || strings.HasPrefix(pattern, rule.prefix+"/") {
 			return rule, true
 		}
@@ -59,10 +62,11 @@ func scopeRuleFor(pattern string) (scopeRule, bool) {
 
 // scope answers 404 when the path parameter does not name something the caller may address. An unknown, a malformed and another
 // owner's ID get the same answer, so a caller cannot tell which IDs exist. Handlers still filter by owner.
-func scope(pool *pgxpool.Pool) func(http.Handler) http.Handler {
+func scope(pool *pgxpool.Pool, known map[string]bool) func(http.Handler) http.Handler {
+	rules := scopeRules(known)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			rule, ok := scopeRuleFor(routePattern(r))
+			rule, ok := scopeRuleFor(rules, routePattern(r))
 			if !ok {
 				next.ServeHTTP(w, r)
 				return

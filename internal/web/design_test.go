@@ -262,7 +262,8 @@ func TestDesign_FontsAreSelfHosted(t *testing.T) {
 func renderString(t *testing.T, c templ.Component) string {
 	t.Helper()
 	var b strings.Builder
-	if err := c.Render(context.Background(), &b); err != nil {
+	ctx := context.WithValue(context.Background(), viewerKey{}, &viewer{issuer: "Drizzle"}) // a gateway that offers Drizzle
+	if err := c.Render(ctx, &b); err != nil {
 		t.Fatal(err)
 	}
 	return b.String()

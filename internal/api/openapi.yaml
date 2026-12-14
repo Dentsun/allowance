@@ -932,7 +932,7 @@ components:
       name: issuer
       in: path
       required: true
-      description: The issuer's name. Only drizzle exists; any other name is 404.
+      description: The issuer's name, such as drizzle. It must be an issuer adapter the gateway has; any other name is 404. Creating a connection needs it to be the issuer the operator configured.
       schema:
         type: string
     Id:

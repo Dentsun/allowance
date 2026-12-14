@@ -179,7 +179,7 @@ func newAgentRig(t *testing.T) *agentRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &agentRig{h: New(Deps{API: f, Tokens: tokens}), api: f, cookie: &http.Cookie{Name: cookieName, Value: tok}} //nolint:gosec // a request cookie in a test
+	return &agentRig{h: New(Deps{API: f, Tokens: tokens, Issuer: "drizzle", IssuerLabel: "Drizzle"}), api: f, cookie: &http.Cookie{Name: cookieName, Value: tok}} //nolint:gosec // a request cookie in a test
 }
 
 func (g *agentRig) do(method, path string, form url.Values, cookie *http.Cookie) *httptest.ResponseRecorder {
@@ -589,7 +589,7 @@ func mcpClientSection(body string) string {
 func runPanelRig(t *testing.T, hosted bool, base, shopURL string) *agentRig {
 	t.Helper()
 	g := newAgentRig(t)
-	g.h = New(Deps{API: g.api, Tokens: g.api.tokens, Hosted: hosted, BaseURL: base, ShopURL: shopURL})
+	g.h = New(Deps{API: g.api, Tokens: g.api.tokens, Hosted: hosted, BaseURL: base, ShopURL: shopURL, Issuer: "drizzle", IssuerLabel: "Drizzle"})
 	return g
 }
 

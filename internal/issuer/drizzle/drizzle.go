@@ -24,6 +24,10 @@ import (
 	"github.com/Dentsun/allowance/internal/telemetry"
 )
 
+// Name is the adapter's name in the operator's configuration, in a route and in issuer_connections.issuer. Stored
+// client secrets are sealed against it, so it never changes.
+const Name = "drizzle"
+
 const (
 	subAccountsScope = "sub-accounts"
 	// refreshBefore is how long before a token expires that it stops being reused.

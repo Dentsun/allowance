@@ -4,6 +4,7 @@ Any MCP client that speaks Streamable HTTP and can send a bearer header can be a
 
 ## What you need
 
+- The quickest start, with only Docker: `docker compose run --rm --build quickstart` (see the README) makes a funded test agent and prints the `claude mcp add` command with its key already filled in. The rest of this page is for an agent you set up yourself.
 - A running gateway. Locally that is `make up`, and the MCP endpoint is `http://127.0.0.1:8081/mcp` (the port is `ALLOWANCE_HTTP_PORT`). The agent page's "Run this agent" panel (ADR 0075) gives the MCP URL for this gateway and the `claude mcp add` command, with a placeholder where the key goes.
 - An agent and its key. The key (`alw_...`) is shown once, when the owner creates the agent on the Agents page or with `allowancectl agent create`. Rotating it makes the old one stop working at once. Fund the wallet locally with `allowancectl fund <wallet-address> 5.00`.
 - The rules the agent needs: for the sample seller, `--seller seller` (the host name the gateway reaches it by, `http://seller:8080/nft/1`) and a per-purchase cap of at least 1.50.

@@ -217,7 +217,7 @@ func newRig(t *testing.T) *rig {
 		t.Fatal(err)
 	}
 	f := &fakeAPI{tokens: tokens}
-	return &rig{h: New(Deps{API: f, Tokens: tokens}), api: f, clk: clk, toks: tokens}
+	return &rig{h: New(Deps{API: f, Tokens: tokens, Issuer: "drizzle", IssuerLabel: "Drizzle"}), api: f, clk: clk, toks: tokens}
 }
 
 func (g *rig) do(method, path string, form url.Values, cookie *http.Cookie, hdr ...string) *httptest.ResponseRecorder {
@@ -312,7 +312,7 @@ func TestLogin_SetsAHardenedCookieOrShowsAnError(t *testing.T) {
 // A TLS-terminating proxy hides r.TLS, so a hosted gateway marks every cookie write Secure: set, renew and clear.
 func TestSessionCookie_HostedAlwaysSecure(t *testing.T) {
 	g := newRig(t)
-	g.h = New(Deps{API: g.api, Tokens: g.toks, Hosted: true, BaseURL: "https://demo.example"})
+	g.h = New(Deps{API: g.api, Tokens: g.toks, Hosted: true, BaseURL: "https://demo.example", Issuer: "drizzle", IssuerLabel: "Drizzle"})
 	if c := g.login(t); !c.Secure {
 		t.Errorf("log-in cookie %+v is not Secure", c)
 	}
@@ -329,7 +329,7 @@ const signupDemo = "This is a demo: wallets hold testnet USDC and card money is 
 
 func TestSignup_Hosted_SaysItIsADemo(t *testing.T) {
 	g := newRig(t)
-	g.h = New(Deps{API: g.api, Tokens: g.toks, Hosted: true, BaseURL: "https://demo.example"})
+	g.h = New(Deps{API: g.api, Tokens: g.toks, Hosted: true, BaseURL: "https://demo.example", Issuer: "drizzle", IssuerLabel: "Drizzle"})
 	if body := g.do(http.MethodGet, "/signup", nil, nil).Body.String(); !strings.Contains(body, signupDemo) {
 		t.Errorf("hosted sign-up page lacks the demo sentence: %s", body)
 	}
@@ -342,7 +342,7 @@ const connectionsDemo = "Connect your own account on the Drizzle demo; its card 
 
 func TestConnections_Hosted_DrizzleOfferedWithDemoNote(t *testing.T) {
 	g := newRig(t)
-	g.h = New(Deps{API: g.api, Tokens: g.toks, Hosted: true, BaseURL: "https://demo.example"})
+	g.h = New(Deps{API: g.api, Tokens: g.toks, Hosted: true, BaseURL: "https://demo.example", Issuer: "drizzle", IssuerLabel: "Drizzle"})
 	body := g.do(http.MethodGet, "/connections", nil, g.login(t)).Body.String()
 	for _, want := range []string{connectionsDemo, `action="/connections"`, "Link Drizzle"} {
 		if !strings.Contains(body, want) {

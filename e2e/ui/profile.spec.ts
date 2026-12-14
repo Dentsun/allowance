@@ -1,7 +1,8 @@
 import { expect, test } from '@playwright/test';
 import { continueToAgent, createAgent, heading, signUp } from './helpers';
 
-test('save the profile, then the agent page says Ships to', async ({ page }) => {
+// The profile page exists only when the gateway offers a card issuer (scenario B22); the tag keeps these off a stack that offers none.
+test('save the profile, then the agent page says Ships to', { tag: '@issuer' }, async ({ page }) => {
   const email = await signUp(page);
   await page.getByRole('link', { name: 'Profile' }).click();
   await expect(heading(page, 'Profile')).toBeVisible();
@@ -30,7 +31,7 @@ test('save the profile, then the agent page says Ships to', async ({ page }) => 
   await expect(page.getByText('Ships to Springfield, OR')).toBeVisible();
 });
 
-test('an agent page without a profile says goods are declined', async ({ page }) => {
+test('an agent page without a profile says goods are declined', { tag: '@issuer' }, async ({ page }) => {
   await signUp(page);
   await createAgent(page, 'no profile');
   await continueToAgent(page, 'no profile');

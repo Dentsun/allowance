@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"go.yaml.in/yaml/v3"
+
 	"github.com/Dentsun/allowance/internal/scenario"
 )
 
@@ -183,5 +185,66 @@ func TestK3dDemo_RefusesOtherContext(t *testing.T) {
 		if calls := r.calls(t); len(calls) != 1 || calls[0] != "config current-context" {
 			t.Errorf("context %q: kubectl calls %q, want only config current-context", context, calls)
 		}
+	}
+}
+
+// The README's quick start is one command that needs only Docker: a root Compose file that includes the stack, a
+// quickstart service in its own profile, and an image that holds allowancectl for it to run.
+func TestQuickStartDoc_ServiceExists(t *testing.T) {
+	readme, err := os.ReadFile(filepath.Join(root, "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, ok := strings.Cut(string(readme), "\n## Quick start\n")
+	if !ok {
+		t.Fatal("README.md has no Quick start section")
+	}
+	section, _, _ = strings.Cut(section, "\n## ")
+	if !strings.Contains(section, "docker compose run --rm --build quickstart") {
+		t.Error("the Quick start section does not name docker compose run --rm --build quickstart")
+	}
+
+	raw, err := os.ReadFile(filepath.Join(root, "compose.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var compose struct {
+		Name     string
+		Include  []string
+		Services map[string]struct {
+			Profiles   []string
+			Entrypoint []string
+			Build      struct{ Context, Dockerfile string }
+			DependsOn  map[string]struct{ Condition string } `yaml:"depends_on"`
+		}
+	}
+	if err := yaml.Unmarshal(raw, &compose); err != nil {
+		t.Fatalf("compose.yaml: %v", err)
+	}
+	if compose.Name != "allowance" || !slices.Contains(compose.Include, "deploy/compose/compose.yml") {
+		t.Errorf("compose.yaml name %q and include %v, want the project allowance including deploy/compose/compose.yml", compose.Name, compose.Include)
+	}
+	q, ok := compose.Services["quickstart"]
+	if !ok {
+		t.Fatal("compose.yaml has no quickstart service")
+	}
+	if !slices.Equal(q.Profiles, []string{"quickstart"}) || !slices.Equal(q.Entrypoint, []string{"allowancectl", "quickstart"}) {
+		t.Errorf("quickstart profiles %v, entrypoint %v; want the quickstart profile and allowancectl quickstart", q.Profiles, q.Entrypoint)
+	}
+	if q.Build.Dockerfile != "deploy/compose/gateway.Dockerfile" {
+		t.Errorf("quickstart builds %q, want the gateway's Dockerfile", q.Build.Dockerfile)
+	}
+	for _, dep := range []string{"gateway", "seller"} {
+		if q.DependsOn[dep].Condition != "service_healthy" {
+			t.Errorf("quickstart does not wait for %s to be healthy", dep)
+		}
+	}
+
+	docker, err := os.ReadFile(filepath.Join(root, "deploy", "compose", "gateway.Dockerfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(docker), "./cmd/allowancectl") {
+		t.Error("gateway.Dockerfile does not build ./cmd/allowancectl")
 	}
 }

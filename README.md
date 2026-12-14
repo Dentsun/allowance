@@ -2,7 +2,7 @@
 
 A spending gateway for AI agents: each agent gets its own wallet and its owner's rules, and cannot spend past them.
 
-> ⚠️ **Testnet and local only.** Not for mainnet or real money. Built as a personal experiment: everything runs locally on Anvil and simulated networks today; live testnet deployment is the next phase.
+> ⚠️ **Experimental and not audited.** It uses test money by default. Real money is possible only through an explicit setting, `ALLOWANCE_REAL_MONEY`, and whoever runs the gateway holds the keys and carries the risk.
 
 ## What it is
 
@@ -19,7 +19,7 @@ The model never supplies an amount, a payee, a card number or an address. A paym
 - **Send the owner's checkout profile to the shop.** The owner saves a name and delivery address once. The gateway sends it to the shop only after the rules pass, so the model never handles the address.
 - **Run tasks with limits.** An owner queues a goal, or the agent opens one. Each task has a step, time and cost limit, and shows what it spent and what its model calls cost.
 - **Keep a live, redacted activity log.** One row per tool call, insert-only, with keys, tokens and card numbers removed.
-- **Show it in pages.** Sign-up, agents, one page per agent with a "Left to spend today" strip, wallets, connections and profile. They work without JavaScript.
+- **Show it in pages.** Sign-up, agents, one page per agent with a "Left to spend today" strip, wallets, and connections and profile when a card issuer is configured. They work without JavaScript.
 - **Run an agent from your own Claude.** The agent page has a "Run this agent" panel with the commands to point Claude Code at the gateway, so the gateway needs no model key.
 - **Withdraw and refund.** The owner can withdraw USDC from an agent's wallet. Shop refunds are read back from the shop.
 - **Three ways in.** A REST API for owners, the pages, and `allowancectl`, a terminal client. Agents use MCP.
@@ -80,37 +80,32 @@ The full call-by-call versions, with the failure paths, are in [`docs/reference.
 
 ## Quick start
 
-You need Go 1.25.4, Docker, `make` and `bash`.
+Git and Docker are the only requirements (Docker Compose 2.20 or newer; not Go, `make` or `bash`).
 
-```bash
-git clone https://github.com/Dentsun/allowance.git
-cd allowance
-```
-
-1. Set an owner, so you can log in to the pages afterwards:
+1. Clone the repository:
 
    ```bash
-   export ALLOWANCE_OWNER_EMAIL=you@example.com
-   export ALLOWANCE_OWNER_PASSWORD='a password of your own'
+   git clone https://github.com/Dentsun/allowance.git
+   cd allowance
    ```
 
-2. Start everything and run the demo:
+2. Run the quick start:
 
    ```bash
-   make demo
+   docker compose run --rm --build quickstart
    ```
 
-   This starts Postgres, Anvil with a mock USDC, the gateway and a sample seller, then runs one scenario. An agent with a $5 wallet pays the seller $1.50 three times and is declined on the fourth. You see one `ok   B4 step N` line per step.
+   `--build` rebuilds the images on every run from the code you have checked out, and a service that is already running is restarted when its image changed, so the same command works after pulling new code. The first run builds the images from source and takes a few minutes. It starts Postgres, a local test chain with a mock USDC, the gateway and a sample seller, then prints a funded test agent (a $5 wallet, $1.50 per purchase, $10.00 a day, the sample seller only) and the command that connects an MCP client to it.
 
-3. Open `http://127.0.0.1:8081/login` and sign in. `/agents` lists the demo agent with its rules and balances. Its page shows the purchases, the reason for each decline and the activity log.
+3. Paste the printed `claude mcp add` line into your terminal, start Claude Code and give it the printed prompt. It buys an NFT from the sample seller for $1.50. Or open the printed login URL and sign in with the printed email and password, and watch the purchase on the agent's page. Any MCP client works: see [`docs/clients.md`](docs/clients.md).
 
-4. Stop and clean up:
+4. Stop and delete everything, the database included:
 
    ```bash
-   make down
+   docker compose down -v
    ```
 
-`make down` also deletes the database volume. Ports and other settings are in [`env.example`](env.example). The services, the checks and the tests are in [`docs/development.md`](docs/development.md).
+Each run of the quick start prints a new owner and a new agent. To switch Claude Code to a newly printed agent, run `claude mcp remove allowance` first, because the name is taken. To change a port or another setting for the quick start, put it in a `.env` file in the repository root (or in your shell): Compose reads the `.env` of the folder you run it from, so the one in `deploy/compose/` only serves the `make` targets. The settings are in [`env.example`](env.example). Contributors build and test with `make`; the services, the checks and the tests are in [`docs/development.md`](docs/development.md).
 
 ## Hosted demo
 

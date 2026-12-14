@@ -6,11 +6,15 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/Dentsun/allowance/internal/devchain"
+	"github.com/Dentsun/allowance/internal/devchain/devchaintest"
 )
 
 type gateway struct {
@@ -19,25 +23,31 @@ type gateway struct {
 	// withdrawalKeys is the Idempotency-Key of every withdrawal request, in order.
 	withdrawalKeys []string
 	withdrawal     map[string]any
+	// signup, login and create are the last bodies sent to those routes; failCreate makes agent creation answer 500.
+	signup, login, create map[string]any
+	failCreate            bool
 }
 
 func newGateway(t *testing.T) *gateway {
 	t.Helper()
 	g := &gateway{}
-	const agent = `{"id":"0190a000-0000-7000-8000-000000000001","name":"buyer","status":"active","wallet_address":"0xabc","key_prefix":"alw_AAAA","rules":{"per_purchase":"1.50","daily":"10.00","allowed_sellers":["a.example"],"version":1}`
+	const agent = `{"id":"0190a000-0000-7000-8000-000000000001","name":"buyer","status":"active","wallet_address":"` + toAddr + `","key_prefix":"alw_AAAA","rules":{"per_purchase":"1.50","daily":"10.00","allowed_sellers":["a.example"],"version":1}`
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/owners", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("POST /v1/owners", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&g.signup)
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(`{}`))
 	})
-	mux.HandleFunc("POST /v1/sessions", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("POST /v1/sessions", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&g.login)
 		_, _ = w.Write([]byte(`{"token":"t","expires_at":"2030-01-01T00:00:00Z"}`))
 	})
 	mux.HandleFunc("POST /v1/agents", func(w http.ResponseWriter, r *http.Request) {
-		var in map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&in)
-		if in["name"] != "buyer" {
-			t.Errorf("create body %v", in)
+		_ = json.NewDecoder(r.Body).Decode(&g.create)
+		if g.failCreate {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"reason":"internal"}`))
+			return
 		}
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(agent + `,"key":"alw_SECRET"}`))
@@ -82,8 +92,11 @@ func TestCreate_PrintsTheKeyOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "alw_SECRET") || !strings.Contains(out, "0xabc") || !strings.Contains(out, "not shown again") {
+	if !strings.Contains(out, "alw_SECRET") || !strings.Contains(out, toAddr) || !strings.Contains(out, "not shown again") {
 		t.Errorf("output %q should show the key, the address and a warning", out)
+	}
+	if g.create["name"] != "buyer" {
+		t.Errorf("create body %v", g.create)
 	}
 	list, err := do(g, "agent", "list")
 	if err != nil || strings.Contains(list, "SECRET") || !strings.Contains(list, "buyer") || !strings.Contains(list, "alw_AAAA") {
@@ -259,4 +272,110 @@ func TestWithdrawals_ListsThem(t *testing.T) {
 			t.Errorf("output %q lacks %q", out, want)
 		}
 	}
+}
+
+const publicURL = "http://public.example:8081"
+
+// runQuickstart runs the subcommand against the stub gateway and a fake chain node, with a public URL unlike the gateway's.
+func runQuickstart(g *gateway, node *devchaintest.Node) (string, error) {
+	return runQuickstartAt(g, node, publicURL)
+}
+
+func runQuickstartAt(g *gateway, node *devchaintest.Node, public string) (string, error) {
+	env := map[string]string{"ALLOWANCE_GATEWAY_URL": g.URL, "ALLOWANCE_CHAIN_RPC_URL": node.URL, "ALLOWANCE_PUBLIC_URL": public}
+	var out bytes.Buffer
+	err := run(context.Background(), []string{"quickstart"}, func(k string) string { return env[k] }, &out)
+	return out.String(), err
+}
+
+func TestQuickstart_PrintsKeyAndConnectLine(t *testing.T) {
+	g, node := newGateway(t), devchaintest.New(t)
+	out, err := runQuickstart(g, node)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	email, _ := g.signup["email"].(string)
+	password, _ := g.signup["password"].(string)
+	if !regexp.MustCompile(`^quickstart-[0-9a-f]{8}@example\.com$`).MatchString(email) || len(password) != 24 {
+		t.Fatalf("signed up %q with a %d-character password", email, len(password))
+	}
+	if g.login["email"] != email || g.login["password"] != password {
+		t.Errorf("logged in with %v, want the account just made", g.login)
+	}
+	rules, _ := g.create["rules"].(map[string]any)
+	if g.create["name"] != "quickstart" || rules["per_purchase"] != "1.50" || rules["daily"] != "10.00" || !slices.Equal(anyStrings(rules["allowed_sellers"]), []string{"seller"}) {
+		t.Errorf("agent created as %v", g.create)
+	}
+	sent := node.Sent()
+	if len(sent) != 1 || !strings.EqualFold(sent[0]["to"].(string), devchain.LocalMockUSDC) ||
+		!strings.HasSuffix(sent[0]["data"].(string), strings.ToLower(strings.TrimPrefix(toAddr, "0x"))+strings.Repeat("0", 58)+"4c4b40") {
+		t.Errorf("chain was asked to send %v, want a mint of 5.00 to %s", sent, toAddr)
+	}
+
+	connect := `claude mcp add --transport http allowance ` + publicURL + `/mcp --header "Authorization: Bearer alw_SECRET"`
+	want := "Allowance is running with test money.\n\n" +
+		"Owner pages: " + publicURL + "/login\n" +
+		"  email:     " + email + "\n" +
+		"  password:  " + password + "\n\n" +
+		"Agent key (shown once): alw_SECRET\n\n" +
+		"Connect Claude Code:\n  " + connect + "\n\n" +
+		"Then ask it:\n  Use the allowance pay_x402 tool to buy http://seller:8080/nft/1, then tell me what you paid.\n\n" +
+		"Stop and delete everything: docker compose down -v\n"
+	if out != want {
+		t.Errorf("output:\n%s\nwant:\n%s", out, want)
+	}
+	if n := strings.Count(out, "alw_SECRET"); n != 2 {
+		t.Errorf("the key is printed %d times, want twice: its own line and the connect line", n)
+	}
+}
+
+func TestQuickstart_FailurePrintsNoKey(t *testing.T) {
+	for name, setup := range map[string]func(*gateway, *devchaintest.Node){
+		"the agent is not created": func(g *gateway, _ *devchaintest.Node) { g.failCreate = true },
+		"the mint is refused":      func(_ *gateway, n *devchaintest.Node) { n.RefuseSend = true },
+	} {
+		g, node := newGateway(t), devchaintest.New(t)
+		setup(g, node)
+		out, err := runQuickstart(g, node)
+		if err == nil {
+			t.Errorf("%s: no error", name)
+		}
+		if strings.Contains(out, "alw_SECRET") || strings.Contains(out, "Connect Claude Code") {
+			t.Errorf("%s: output %q shows a key or a connect command", name, out)
+		}
+	}
+}
+
+func TestQuickstart_PublicURLDefaultsToTheGatewayURL(t *testing.T) {
+	g := newGateway(t)
+	out, err := runQuickstartAt(g, devchaintest.New(t), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "Owner pages: "+g.URL+"/login\n") || !strings.Contains(out, "allowance "+g.URL+"/mcp --header") {
+		t.Errorf("output %q should build its links on the gateway URL %s", out, g.URL)
+	}
+}
+
+func TestQuickstart_AMintFailureSaysTheAgentIsNotFunded(t *testing.T) {
+	g, node := newGateway(t), devchaintest.New(t)
+	node.RefuseSend = true
+	_, err := runQuickstart(g, node)
+	if err == nil || !strings.Contains(err.Error(), "not funded") || !strings.Contains(err.Error(), "run the quickstart again") {
+		t.Fatalf("error = %v, want it to say the owner and agent exist, are not funded, and that running again is safe", err)
+	}
+	if strings.Contains(err.Error(), "alw_SECRET") {
+		t.Error("the error shows the key")
+	}
+}
+
+func anyStrings(v any) []string {
+	var out []string
+	list, _ := v.([]any)
+	for _, e := range list {
+		s, _ := e.(string)
+		out = append(out, s)
+	}
+	return out
 }

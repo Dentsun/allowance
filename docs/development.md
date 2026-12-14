@@ -4,7 +4,7 @@ Running the stack, the checks, the hosted demo and its Kubernetes base. For what
 
 ## The local stack
 
-You need Go 1.25.4, Docker, `make` and `bash`.
+Contributors work with `make`, which needs Go 1.25.4, Docker, `make` and `bash`. The README's quick start (`docker compose run --rm --build quickstart`) needs only Docker: it runs the same stack from the root `compose.yaml`, which includes `deploy/compose/compose.yml`.
 
 ```bash
 make tools   # once: sqlc, goose, oapi-codegen, templ and golangci-lint into ./bin
@@ -17,7 +17,7 @@ make down    # stop everything and delete the database volume
 
 | Service | URL or address (127.0.0.1 only) |
 | --- | --- |
-| Gateway | `http://127.0.0.1:8081` (`/healthz`, `/readyz`; the pages at `/signup`, `/login`, `/agents`, `/wallets` and `/connections`) |
+| Gateway | `http://127.0.0.1:8081` (`/healthz`, `/readyz`; the pages at `/signup`, `/login`, `/agents` and `/wallets`, and `/connections` and `/profile` when a card issuer is configured) |
 | Postgres | `127.0.0.1:5433`, user, password and database `allowance` |
 | Anvil (local chain) | `http://127.0.0.1:8546`, chain 31337 |
 | Sample x402 seller | `http://seller:8080/nft/{id}` on the Compose network only (no host port); 1.50 USDC per NFT, see [`examples/seller`](../examples/seller/main.go) |
@@ -35,7 +35,7 @@ Run these locally before a pull request. CI runs the fast job on pull requests i
 - `make test-e2e`: the end-to-end suite against `make up`. Run `make down` afterwards.
 - `make test-e2e-shop3`: the card scenarios (B10 to B21) and the Shop3 NFT scenario, against Shop3 and a fake issuer that the gateway reaches through its real Drizzle adapter. Afterwards: `make down COMPOSE_EXTRA="deploy/compose/compose.shop3.yml deploy/compose/compose.fake-issuer.yml"`. Shop3 comes from `../shop3` (or `SHOP3_DIR`); from a git worktree, give an absolute path.
 - `make test-e2e-hosted`: the hosted rehearsal (see [Hosted demo](#hosted-demo)). Afterwards: `make down COMPOSE_EXTRA=deploy/compose/compose.hosted.yml`.
-- `make test-ui`: the browser tests of the pages, after `make up`. `make test-ui-headed` opens the browser.
+- `make test-ui`: the browser tests of the pages, after `make up`. A spec tagged `@no-issuer` needs a gateway with no card issuer (the plain stack); `@issuer` and `@fake-issuer` need one that offers an issuer, so on the plain stack run `make test-ui UI_ARGS="--grep-invert '@issuer|@fake-issuer'"`. `make test-ui-headed` opens the browser.
 
 ### Browser tests of the pages
 

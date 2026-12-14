@@ -79,9 +79,11 @@ type Settings struct {
 	FaucetPool common.Address
 }
 
-// CardOpener opens the card number sealed on an agent's issuer link; *links.Service is the real one.
+// CardOpener opens the card number sealed on an agent's issuer link and says whether the gateway still offers the
+// issuer a connection belongs to; *links.Service is the real one.
 type CardOpener interface {
 	OpenCard(link db.AgentIssuerLink) (string, error)
+	Offers(issuer string) bool
 }
 
 // Service runs pay requests.

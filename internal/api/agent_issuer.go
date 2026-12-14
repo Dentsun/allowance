@@ -18,9 +18,9 @@ import (
 
 // linkBody is the reply of every agent issuer route. It carries the card's last four digits and expiry, never the
 // number. opening is set only by the connect reply.
-func linkBody(link db.AgentIssuerLink, agent db.Agent, rules db.Rule, opening *issuer.AllocationStatus) AgentIssuer {
+func linkBody(link db.AgentIssuerLink, issuerName string, agent db.Agent, rules db.Rule, opening *issuer.AllocationStatus) AgentIssuer {
 	out := AgentIssuer{
-		Issuer: issuer.Drizzle, Status: AgentIssuerStatus(link.Status), Synced: links.Synced(link, agent, rules),
+		Issuer: issuerName, Status: AgentIssuerStatus(link.Status), Synced: links.Synced(link, agent, rules),
 	}
 	out.Card.Last4, out.Card.Expiry = link.CardLast4, link.CardExpiry
 	if link.OnboardedAt != nil {
@@ -114,13 +114,15 @@ func (s *server) onboardedLink(w http.ResponseWriter, r *http.Request, q *db.Que
 	return link, row, true
 }
 
-// offered answers 404 when no issuer is on offer, like a link to an unknown issuer.
-func (s *server) offered(w http.ResponseWriter) bool {
-	if s.links == nil || !s.links.Offers(issuer.Drizzle) {
-		writeError(w, http.StatusNotFound, reasonNotFound)
-		return false
+// offered returns the offered issuer's name, or answers 404 when no issuer is on offer, like a link to an unknown issuer.
+func (s *server) offered(w http.ResponseWriter) (string, bool) {
+	if s.links != nil {
+		if name, ok := s.links.Offered(); ok {
+			return name, true
+		}
 	}
-	return true
+	writeError(w, http.StatusNotFound, reasonNotFound)
+	return "", false
 }
 
 // reconcileAfterCommit sends the issuer what the gateway just decided, once that is committed, so the gateway is
@@ -139,7 +141,8 @@ func (s *server) reconcileAfterCommit(r *http.Request, agentID uuid.UUID) {
 
 // ConnectAgentIssuer connects the agent to the owner's issuer with an opening allocation.
 func (s *server) ConnectAgentIssuer(w http.ResponseWriter, r *http.Request, id Id, _ ConnectAgentIssuerParams) {
-	if !s.offered(w) {
+	name, ok := s.offered(w)
+	if !ok {
 		return
 	}
 	var in AgentIssuerCreate
@@ -163,7 +166,7 @@ func (s *server) ConnectAgentIssuer(w http.ResponseWriter, r *http.Request, id I
 		return
 	}
 	// For share, so removing the connection or linking another account waits for this request (ADR 0034).
-	row, err := q.GetActiveIssuerConnectionForShare(r.Context(), db.GetActiveIssuerConnectionForShareParams{OwnerID: owner, Issuer: issuer.Drizzle})
+	row, err := q.GetActiveIssuerConnectionForShare(r.Context(), db.GetActiveIssuerConnectionForShareParams{OwnerID: owner, Issuer: name})
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, http.StatusConflict, reasonNoConnection)
 		return
@@ -181,12 +184,13 @@ func (s *server) ConnectAgentIssuer(w http.ResponseWriter, r *http.Request, id I
 		writeIssuerError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, linkBody(link, agent, rules, &allocation))
+	writeJSON(w, http.StatusCreated, linkBody(link, row.Issuer, agent, rules, &allocation))
 }
 
 // DisconnectAgentIssuer marks the link closing and tells the issuer once that is committed.
 func (s *server) DisconnectAgentIssuer(w http.ResponseWriter, r *http.Request, id Id, _ DisconnectAgentIssuerParams) {
-	if !s.offered(w) {
+	name, ok := s.offered(w)
+	if !ok {
 		return
 	}
 	owner, _ := ownerFrom(r.Context())
@@ -216,7 +220,7 @@ func (s *server) DisconnectAgentIssuer(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	s.reconcileAfterCommit(r, agent.ID)
-	writeJSON(w, http.StatusOK, linkBody(link, agent, rules, nil))
+	writeJSON(w, http.StatusOK, linkBody(link, name, agent, rules, nil))
 }
 
 // AllocateAgentIssuer moves money from the owner's main balance to the agent's card.
@@ -230,7 +234,7 @@ func (s *server) ReturnAgentIssuer(w http.ResponseWriter, r *http.Request, id Id
 }
 
 func (s *server) moveIssuerMoney(w http.ResponseWriter, r *http.Request, id uuid.UUID, allocate bool) {
-	if !s.offered(w) {
+	if _, ok := s.offered(w); !ok {
 		return
 	}
 	var in IssuerAmount
@@ -260,12 +264,12 @@ func (s *server) moveIssuerMoney(w http.ResponseWriter, r *http.Request, id uuid
 		writeInternal(w, r, "move issuer money: read rules", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, linkBody(link, agent, rules, nil))
+	writeJSON(w, http.StatusOK, linkBody(link, row.Issuer, agent, rules, nil))
 }
 
 // ReplaceAgentIssuerCard replaces the agent's card and keeps the new number sealed.
 func (s *server) ReplaceAgentIssuerCard(w http.ResponseWriter, r *http.Request, id Id, _ ReplaceAgentIssuerCardParams) {
-	if !s.offered(w) {
+	if _, ok := s.offered(w); !ok {
 		return
 	}
 	q := s.q(r)
@@ -287,5 +291,5 @@ func (s *server) ReplaceAgentIssuerCard(w http.ResponseWriter, r *http.Request, 
 		writeInternal(w, r, "replace card: read rules", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, linkBody(link, agent, rules, nil))
+	writeJSON(w, http.StatusOK, linkBody(link, row.Issuer, agent, rules, nil))
 }

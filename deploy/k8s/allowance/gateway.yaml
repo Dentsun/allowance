@@ -61,7 +61,7 @@ spec:
             httpGet:
               path: /healthz
               port: http
-            # The migration runs before the listener, bounded at 30 seconds.
+            # The chain ID check (up to 5 seconds) and the migration (up to 30 seconds) run before the listener.
             initialDelaySeconds: 30
             periodSeconds: 10
           resources:

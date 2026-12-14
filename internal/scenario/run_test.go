@@ -18,6 +18,7 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Dentsun/allowance/internal/api"
+	"github.com/Dentsun/allowance/internal/devchain/devchaintest"
 )
 
 type payIn struct {
@@ -42,7 +43,7 @@ type fakeGateway struct {
 	mu       sync.Mutex
 	created  []string // agent names
 	patched  int
-	minted   int
+	chain    *devchaintest.Node
 	payAuth  []string
 	payCalls atomic.Int32
 	// failCreateAt makes the nth agent creation answer 500; 0 means never.
@@ -67,7 +68,7 @@ func (g *fakeGateway) record(r *http.Request) {
 
 func newFakeGateway(t *testing.T, opts ...func(*fakeGateway)) *fakeGateway {
 	t.Helper()
-	g := &fakeGateway{}
+	g := &fakeGateway{chain: devchaintest.New(t)}
 	for _, o := range opts {
 		o(g)
 	}
@@ -120,26 +121,6 @@ func newFakeGateway(t *testing.T, opts ...func(*fakeGateway)) *fakeGateway {
 	})
 	mux.HandleFunc("GET /v1/issuer-connections/drizzle", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"issuer":"drizzle","status":"active"}`))
-	})
-	mux.HandleFunc("POST /rpc", func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		var req struct {
-			ID     json.RawMessage
-			Method string
-		}
-		_ = json.Unmarshal(body, &req)
-		result := any("0x" + strings.Repeat("ab", 32))
-		switch req.Method {
-		case "eth_accounts":
-			result = []string{"0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"}
-		case "eth_sendTransaction":
-			g.mu.Lock()
-			g.minted++
-			g.mu.Unlock()
-		case "eth_getTransactionReceipt":
-			result = map[string]any{"status": "0x1"}
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
 	})
 	server := sdk.NewServer(&sdk.Implementation{Name: "fake", Version: "v0"}, nil)
 	sdk.AddTool(server, &sdk.Tool{Name: "pay_x402"}, func(_ context.Context, _ *sdk.CallToolRequest, in payIn) (*sdk.CallToolResult, payOut, error) {
@@ -210,7 +191,7 @@ steps:
 `
 
 func runner(g *fakeGateway, out io.Writer, f Faults) Runner {
-	return Runner{Gateway: g.URL, OwnerEmail: "o@example.com", OwnerPassword: "a long enough password", RPCURL: g.URL + "/rpc", Token: mockUSDC, Faults: f, Out: out} //nolint:gosec // test value
+	return Runner{Gateway: g.URL, OwnerEmail: "o@example.com", OwnerPassword: "a long enough password", RPCURL: g.chain.URL, Token: mockUSDC, Faults: f, Out: out} //nolint:gosec // test value
 }
 
 func TestRun_ProvisionsAgentsThenRunsEveryStep(t *testing.T) {
@@ -224,8 +205,8 @@ func TestRun_ProvisionsAgentsThenRunsEveryStep(t *testing.T) {
 	if err := runner(g, &out, faults).Run(context.Background(), sc); err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
-	if len(g.created) != 2 || g.minted != 1 || g.patched != 1 {
-		t.Errorf("created %v, minted %d, patched %d; want 2 agents, 1 mint (only the funded one), 1 freeze", g.created, g.minted, g.patched)
+	if len(g.created) != 2 || len(g.chain.Sent()) != 1 || g.patched != 1 {
+		t.Errorf("created %v, minted %d, patched %d; want 2 agents, 1 mint (only the funded one), 1 freeze", g.created, len(g.chain.Sent()), g.patched)
 	}
 	if got := g.payCalls.Load(); got != 7 {
 		t.Errorf("%d pay calls, want 7 (1 + 5 parallel + 1)", got)
@@ -693,8 +674,8 @@ func TestRun_FundRefusedWhenHosted_BeforeAnyCall(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "ALLOWANCE_HOSTED") || !strings.Contains(err.Error(), "buyer") {
 		t.Fatalf("error = %v, want a refusal that names ALLOWANCE_HOSTED and the agent", err)
 	}
-	if len(g.created) != 0 || g.minted != 0 {
-		t.Errorf("created %v, minted %d: the refusal came after the runner had started", g.created, g.minted)
+	if len(g.created) != 0 || len(g.chain.Sent()) != 0 {
+		t.Errorf("created %v, minted %d: the refusal came after the runner had started", g.created, len(g.chain.Sent()))
 	}
 }
 
@@ -709,7 +690,7 @@ func TestRun_HostedRunsAScenarioWithNoFund(t *testing.T) {
 	if err := r.Run(context.Background(), sc); err != nil {
 		t.Fatal(err)
 	}
-	if g.minted != 0 || len(g.created) != 2 {
-		t.Errorf("minted %d, created %v; want no mint and both agents made", g.minted, g.created)
+	if len(g.chain.Sent()) != 0 || len(g.created) != 2 {
+		t.Errorf("minted %d, created %v; want no mint and both agents made", len(g.chain.Sent()), g.created)
 	}
 }
