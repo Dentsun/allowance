@@ -32,6 +32,7 @@ const (
 	reasonBalanceUnavailable  = "balance_unavailable"
 	reasonInsufficientWallet  = "insufficient_wallet_funds"
 	reasonWithdrawalsOff      = "withdrawals_off"
+	reasonWebhooksOff         = "webhooks_off"
 	reasonChainUnavailable    = "chain_unavailable"
 	reasonTooManySignups      = "too_many_signups"
 	reasonTooManyLogins       = "too_many_logins"
@@ -65,6 +66,7 @@ var messages = map[string]string{ //nolint:gosec // fixed sentences, not credent
 	reasonBalanceUnavailable:  "The wallet balance could not be read in time. Try again.",
 	reasonInsufficientWallet:  "The wallet balance, less open reservations and pending withdrawals, is below this amount.",
 	reasonWithdrawalsOff:      "Withdrawals are not available on this gateway.",
+	reasonWebhooksOff:         "Webhooks are not available on this gateway.",
 	reasonChainUnavailable:    "The chain could not be read. Try again.",
 	reasonTooManySignups:      "Too many sign-ups from this address. Try again later.",
 	reasonTooManyLogins:       "Too many log-in attempts. Try again later.",

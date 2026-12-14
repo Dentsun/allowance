@@ -169,6 +169,72 @@ paths:
           $ref: '#/components/responses/IdempotencyConflict'
         '413':
           $ref: '#/components/responses/RequestTooLarge'
+  /v1/webhook:
+    get:
+      operationId: getWebhook
+      summary: Read the signed-in owner's webhook
+      description: The URL and when it was set. The secret is shown only when the webhook is set.
+      responses:
+        '200':
+          description: The webhook.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Webhook'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/WebhooksOff'
+    put:
+      operationId: putWebhook
+      summary: Set the signed-in owner's webhook
+      description: >
+        Each owner has at most one webhook. Every call makes a new secret (whsec_ and 43 base 62 characters) and replaces the
+        URL; the reply is the only place the secret is shown, and repeating the request with the same Idempotency-Key returns
+        the same reply. The gateway then sends every purchase event to the URL, signed with the secret (see the reference).
+        An event is sent only if the owner has a webhook when it is written.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WebhookInput'
+      responses:
+        '200':
+          description: The webhook, with its secret.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookWithSecret'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/IdempotencyConflict'
+        '413':
+          $ref: '#/components/responses/RequestTooLarge'
+        '503':
+          $ref: '#/components/responses/WebhooksOff'
+    delete:
+      operationId: deleteWebhook
+      summary: Remove the signed-in owner's webhook
+      description: Gives up the events still waiting to be sent. Removing a webhook the owner does not have changes nothing.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '204':
+          description: The webhook is gone.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/IdempotencyConflict'
+        '503':
+          $ref: '#/components/responses/WebhooksOff'
   /v1/agents:
     post:
       operationId: createAgent
@@ -998,6 +1064,35 @@ components:
         delivery_address:
           type: string
           description: Empty, or 0x plus 40 hex digits. All lowercase or all uppercase is accepted and stored checksummed (EIP-55); mixed case must already match the checksum, or the request is a 400.
+    WebhookInput:
+      type: object
+      required: [url]
+      properties:
+        url:
+          type: string
+          maxLength: 2048
+          description: https, or http when the gateway runs with ALLOWANCE_ENV=local. It needs a host, no user info and no fragment.
+    Webhook:
+      type: object
+      required: [url, created_at]
+      properties:
+        url:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    WebhookWithSecret:
+      type: object
+      required: [url, secret, created_at]
+      properties:
+        url:
+          type: string
+        secret:
+          type: string
+          description: Shown only in this reply. It signs every event (HMAC-SHA256 of the timestamp, a dot and the body); keep it with the receiver.
+        created_at:
+          type: string
+          format: date-time
     ProfileInput:
       type: object
       description: Send all nine; empty is allowed. Every field is trimmed and must be plain text.
@@ -1588,7 +1683,7 @@ components:
             One of invalid_request, unauthorized, invalid_credentials, not_found, method_not_allowed,
             email_taken, agent_closed, idempotency_conflict, precondition_failed, request_too_large, connection_rejected, missing_scope,
             account_not_single, connection_in_use, issuer_unavailable, no_connection, already_connected, not_connected, issuer_conflict, insufficient_funds, task_open, task_not_open, balance_unavailable,
-            insufficient_wallet_funds, withdrawals_off, chain_unavailable, internal_error.
+            insufficient_wallet_funds, withdrawals_off, webhooks_off, chain_unavailable, internal_error.
         message:
           type: string
   responses:
@@ -1610,6 +1705,12 @@ components:
             $ref: '#/components/schemas/Error'
     NotFound:
       description: No such resource for this owner (reason not_found). Unknown, malformed and another owner's IDs look the same.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    WebhooksOff:
+      description: Webhooks are off on this gateway (reason webhooks_off).
       content:
         application/json:
           schema:

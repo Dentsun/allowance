@@ -29,6 +29,7 @@ import (
 	"github.com/Dentsun/allowance/internal/config"
 	"github.com/Dentsun/allowance/internal/connections"
 	"github.com/Dentsun/allowance/internal/db"
+	"github.com/Dentsun/allowance/internal/events"
 	"github.com/Dentsun/allowance/internal/issuer"
 	"github.com/Dentsun/allowance/internal/issuer/drizzle"
 	"github.com/Dentsun/allowance/internal/links"
@@ -44,6 +45,9 @@ import (
 
 // linkSyncInterval is how often the links of agents whose issuer lags behind are brought up to date.
 const linkSyncInterval = 30 * time.Second
+
+// webhookSendInterval is how often events due for delivery are sent to the owners' webhooks.
+const webhookSendInterval = 5 * time.Second
 
 // issuerKind is one card issuer adapter the gateway has. Label is the name pages show and Test says the issuer is a
 // test service, not one that moves real money.
@@ -156,6 +160,13 @@ func run() error {
 	issuerCards, err := wallet.NewKeystore(cfg.MasterKey, "issuer cards")
 	if err != nil {
 		return err
+	}
+	// Hosted, webhooks are off (ADR 0091): no keystore, so the routes answer 503 and no job runs.
+	var webhookSecrets wallet.Keystore
+	if !cfg.Hosted {
+		if webhookSecrets, err = wallet.NewKeystore(cfg.MasterKey, "webhook secrets"); err != nil {
+			return err
+		}
 	}
 	owners.WarmUp()
 	// Before any outbound client is built: they read the tracer provider and propagator as they are made (ADR 0043).
@@ -271,6 +282,7 @@ func run() error {
 	loginEmailLimit := ratelimit.New(loginEvery, cfg.LoginPerHour, clock.System{})
 	router := api.NewRouter(api.Deps{Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: fpKey, Replies: replies, Wallets: wallets,
 		Issuers: issuers, KnownIssuers: knownIssuers, IssuerSecrets: issuerSecrets, Links: agentLinks, Tasks: taskSvc, Balances: balances, Done: ctx.Done(), Withdrawals: pay, Faucet: faucet,
+		Webhooks: webhookSecrets, WebhooksHTTP: cfg.Env == "local",
 		SignupLimit: signupLimit, AgentLimit: agentLimit, TrustedProxies: cfg.TrustedProxies,
 		LoginAddressLimit: loginAddressLimit, LoginEmailLimit: loginEmailLimit,
 		MCP: mcp.NewHandler(mcp.Deps{Pool: pool, Pay: pay, Reader: balances, Tasks: taskSvc, Limit: agentLimit, Cards: offeredName != ""})})
@@ -292,6 +304,10 @@ func run() error {
 	})
 	jobs.Go(func() { agentLinks.Run(jobsCtx, linkSyncInterval) })
 	jobs.Go(func() { agentLinks.RunRecovery(jobsCtx, time.Minute) })
+	if webhookSecrets != nil {
+		sender := events.NewDeliverer(pool, clock.System{}, webhookSecrets, events.NewClient(cfg.Env == "local"), cfg.Env == "local")
+		jobs.Go(func() { sender.Run(jobsCtx, webhookSendInterval) })
+	}
 	defer func() {
 		stopJobs()
 		jobs.Wait()

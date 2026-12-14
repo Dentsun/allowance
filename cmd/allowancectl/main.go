@@ -36,6 +36,8 @@ const usage = `usage: allowancectl <command>
   agent allow-seller <id> <host>
   agent withdraw <id> <to-address> <amount> [--key K]   withdraw USDC from the agent's wallet
   agent withdrawals <id>
+  webhook set <url>                          send purchase events to this URL; the signing secret is shown once
+  webhook show | remove
   fund <wallet-address> <amount>             mint mock USDC on the local chain (demo only)
   quickstart                                 make an owner and a funded test agent, print the connect command (demo only)
 
@@ -77,6 +79,11 @@ func run(ctx context.Context, args []string, getenv func(string) string, out io.
 		}
 		_, _ = fmt.Fprintln(out, "signed up", email)
 		return nil
+	case args[0] == "webhook" && len(args) > 1:
+		if err := c.Login(ctx, email, password); err != nil {
+			return err
+		}
+		return webhookCommand(ctx, c, args[1], args[2:], out)
 	case args[0] == "agent" && len(args) > 1:
 		if err := c.Login(ctx, email, password); err != nil {
 			return err
@@ -84,6 +91,38 @@ func run(ctx context.Context, args []string, getenv func(string) string, out io.
 		return agentCommand(ctx, c, args[1], args[2:], out)
 	}
 	return errors.New(usage)
+}
+
+func webhookCommand(ctx context.Context, c *ownerclient.Client, verb string, args []string, out io.Writer) error {
+	if verb == "set" && len(args) != 1 {
+		return errors.New(usage)
+	}
+	switch {
+	case verb == "set":
+		w, err := c.PutWebhook(ctx, args[0])
+		if err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(out, "webhook  %s\nsecret   %s\n(the secret is not shown again; set the webhook again to get a new one)\n", w.Url, w.Secret)
+	case verb == "show" && len(args) == 0:
+		w, err := c.GetWebhook(ctx)
+		if ownerclient.IsStatus(err, http.StatusNotFound) {
+			_, _ = fmt.Fprintln(out, "no webhook is set")
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(out, "webhook  %s\nset      %s\n", w.Url, w.CreatedAt.Format(time.RFC3339))
+	case verb == "remove" && len(args) == 0:
+		if err := c.DeleteWebhook(ctx); err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintln(out, "webhook removed")
+	default:
+		return errors.New(usage)
+	}
+	return nil
 }
 
 func agentCommand(ctx context.Context, c *ownerclient.Client, verb string, args []string, out io.Writer) error {

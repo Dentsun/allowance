@@ -141,6 +141,13 @@ type OwnerProfile struct {
 	UpdatedAt  time.Time
 }
 
+type OwnerWebhook struct {
+	OwnerID   uuid.UUID
+	Url       string
+	Secret    []byte
+	CreatedAt time.Time
+}
+
 type Purchase struct {
 	ID            uuid.UUID
 	AgentID       uuid.UUID
