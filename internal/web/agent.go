@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -41,7 +42,7 @@ type agentPage struct {
 	Activity     []activityRow
 	After        string         // the newest row shown, where the live stream starts
 	Purchases    []api.Purchase // the newest ones, as the table shows them
-	Waiting      []api.Purchase // the ones awaiting the owner, from a longer read than the table
+	Waiting      []api.Purchase // every one awaiting the owner (up to 100), read by status
 	Now          time.Time      // when the page was read, for the time left on a waiting purchase
 	Unread       bool           // a section other than the balances could not be read
 	TasksUnread  bool           // the task list could not be read, so "no task" would be a guess
@@ -90,7 +91,7 @@ func aboveText(a *string) string {
 	return *a
 }
 
-// purchasesShown is how many purchases the table lists; the page reads more so a waiting one further down is found.
+// purchasesShown is how many purchases the table lists and reads.
 const purchasesShown = 20
 
 // confirmPatch is the confirm setting the owner chose, for the API to validate: the amount goes only with above, since
@@ -214,13 +215,13 @@ func (s *server) showAgent(w http.ResponseWriter, r *http.Request, token string,
 		return st == http.StatusOK && json.Unmarshal(b, into) == nil
 	}
 	var balances api.Balances
-	var haveBalances, haveTasks, haveActivity, havePurchases bool
+	var haveBalances, haveTasks, haveActivity, havePurchases, haveWaiting bool
 	var wg sync.WaitGroup
 	wg.Go(func() { haveBalances = read("/balances", &balances) })
 	wg.Go(func() { haveTasks = read("/tasks?limit=5", &p.Tasks) })
 	wg.Go(func() { haveActivity = read("/activity?limit=50", &p.Activity) })
-	// shortcut: a waiting purchase older than the newest 100 (rule declines count) is not listed; add a status filter to the purchases list API if agents get that busy
-	wg.Go(func() { havePurchases = read("/purchases?limit=100", &p.Purchases) })
+	wg.Go(func() { havePurchases = read("/purchases?limit="+strconv.Itoa(purchasesShown), &p.Purchases) })
+	wg.Go(func() { haveWaiting = read("/purchases?limit=100&status="+string(api.AwaitingConfirmation), &p.Waiting) })
 	if s.issuer != "" { // the checkout profile is for card checkouts only
 		wg.Go(func() {
 			var profile api.Profile
@@ -244,14 +245,8 @@ func (s *server) showAgent(w http.ResponseWriter, r *http.Request, token string,
 		}
 	}
 	p.Now = time.Now()
-	for _, pu := range p.Purchases {
-		if pu.Status == api.AwaitingConfirmation {
-			p.Waiting = append(p.Waiting, pu)
-		}
-	}
-	p.Purchases = p.Purchases[:min(len(p.Purchases), purchasesShown)]
 	p.TasksUnread = !haveTasks
-	p.Unread = !haveTasks || !haveActivity || !havePurchases
+	p.Unread = !haveTasks || !haveActivity || !havePurchases || !haveWaiting
 	p.After = nilCursor
 	if len(p.Activity) > 0 {
 		p.After = p.Activity[0].ID.String()

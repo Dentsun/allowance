@@ -295,3 +295,22 @@ func TestAgentPage_B25_ConfirmFormRefusesAnotherAgentsPurchase(t *testing.T) {
 		t.Errorf("purchase %s, %d payments started, want it still waiting", got, r.started.Load())
 	}
 }
+
+// The panel reads the waiting purchases by status, so a rule decline newer than a waiting purchase (declines count
+// toward any newest-N window) cannot push it off the page while it still holds its reservation.
+func TestAgentPage_B25_WaitingPanelShowsAPurchaseOlderThanTheNewest100(t *testing.T) {
+	r := newRig(t, 4)
+	cookie, id := confirmingAgent(t, r, "older@example.com")
+	pid := r.waiting(t, id)
+	if _, err := r.pool.Exec(context.Background(),
+		`insert into purchases (agent_id, seller_host, rail, source, dedupe_key, amount_micro, currency, status, reason)
+		 select $1, 'seller.test', 'x402', 'wallet', 'newer-' || n, 1500000, 'USDC', 'declined', 'limit_exceeded' from generate_series(1, 120) n`, uuid.MustParse(id)); err != nil {
+		t.Fatal(err)
+	}
+	body := get(r.site, "/agents/"+id, cookie).Body.String()
+	for _, want := range []string{"Waiting for your confirmation", "/agents/" + id + "/purchases/" + pid.String() + "/confirm", "/agents/" + id + "/purchases/" + pid.String() + "/reject"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the page lacks %q, though the purchase is still waiting", want)
+		}
+	}
+}
