@@ -93,6 +93,20 @@ func TestSellerGuard_RefusesInternalAddressesOutsideLocal(t *testing.T) {
 	if n := strings.Count(logs.String(), "refused a seller at a non-public address"); n != 14 {
 		t.Errorf("%d refusals logged, want one for each of the 14 descriptor reads:\n%s", n, logs)
 	}
+
+	// The descriptor was read on an earlier lookup and is stored; the name now points inside, so the payment call itself
+	// is the one refused.
+	if err := g.q.UpsertSellerDescriptor(context.Background(), db.UpsertSellerDescriptorParams{Host: "rebound.test:" + g.port, FetchedAt: g.clk.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	g.svc.ResolveSellerHosts(map[string]string{"rebound.test": "127.0.0.1"})
+	res, err := g.svc.Pay(context.Background(), g.agent, purchases.Input{URL: "https://rebound.test:" + g.port + "/nft/1", RequestID: "guard-rebound"})
+	if err != nil || res.Status != "declined" || res.Reason != reasons.SellerError || g.accepted.Load() != 0 {
+		t.Fatalf("rebound: result %+v, err %v, %d connections; want declined seller_error and none", res, err, g.accepted.Load())
+	}
+	if !strings.Contains(logs.String(), "host=rebound.test address=127.0.0.1:"+g.port) {
+		t.Errorf("no refusal logged for the payment call:\n%s", logs)
+	}
 }
 
 // ADR 0098: the agent hears an unreachable seller; only the log names the address it was refused.
