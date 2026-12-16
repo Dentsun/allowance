@@ -315,6 +315,7 @@ templ fundingPanel(p agentPage) {
 					<button class="link-button" type="button" data-copy="wallet-address">Copy</button>
 				</div>
 				<p class="hint">Pays sellers directly. The wallet never needs gas.</p>
+				<p class="hint" id="wallet-custody">{ custodyText(p.Agent.WalletCustody) }</p>
 			</div>
 			if cardsOn(ctx) {
 				@cardWell(p)

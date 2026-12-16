@@ -1211,10 +1211,11 @@ func TestAgentPage_B25_RefusalsReadAsSentences(t *testing.T) {
 	for _, tc := range []struct{ reason, want string }{
 		{"purchase_not_waiting", "no longer waiting"},
 		{"agent_not_active", "frozen, closed or expired"},
+		{"wallet_not_gateway_held", "your own wallet"},
 		{"idempotency_conflict", "already submitted"},
 	} {
 		for _, verb := range []string{"confirm", "reject"} {
-			if verb == "reject" && tc.reason == "agent_not_active" {
+			if verb == "reject" && (tc.reason == "agent_not_active" || tc.reason == "wallet_not_gateway_held") {
 				continue // the API never answers a reject with it
 			}
 			g := newAgentRig(t)
@@ -1362,5 +1363,17 @@ func TestAgentPage_B25_WaitingPanelReadsByStatus(t *testing.T) {
 	g.api.purchases = "not json"
 	if body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String(); !strings.Contains(body, "Some of this page could not be read") {
 		t.Errorf("a failed read says so: %s", body)
+	}
+}
+
+// ADR 0099: the page says who holds the wallet; an owner-held agent's page renders like any other.
+func TestAgentPage_ShowsTheCustodyKind(t *testing.T) {
+	for kind, want := range map[string]string{"gateway": "The gateway holds this wallet", "owner": "You hold this wallet"} {
+		g := newAgentRig(t)
+		g.api.agent = strings.Replace(agentJSON, `"key_prefix"`, `"wallet_custody":"`+kind+`","key_prefix"`, 1)
+		rec := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), want) {
+			t.Errorf("%s: %d, want the page to say %q", kind, rec.Code, want)
+		}
 	}
 }

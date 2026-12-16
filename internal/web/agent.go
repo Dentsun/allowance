@@ -91,6 +91,17 @@ func aboveText(a *string) string {
 	return *a
 }
 
+// custodyText says who holds the agent's wallet (ADR 0099).
+func custodyText(kind api.WalletCustody) string {
+	switch kind {
+	case api.WalletCustodyOwner:
+		return "You hold this wallet: the gateway has no key for it, so every purchase waits for you, and you move its money yourself."
+	case api.WalletCustodyProvider:
+		return "A key custody provider holds this wallet and signs its payments."
+	}
+	return "The gateway holds this wallet and signs its payments."
+}
+
 // purchasesShown is how many purchases the table lists and reads.
 const purchasesShown = 20
 
@@ -374,9 +385,10 @@ func (s *server) rules(w http.ResponseWriter, r *http.Request) {
 	s.act(w, r, []int{http.StatusOK}, "Rules saved.", func(token string, id uuid.UUID) (int, []byte) {
 		return s.call(r, http.MethodPatch, agentPath(id, ""), token, formKey(r), api.AgentUpdate{Rules: &patch})
 	}, nil, func(p *agentPage) { p.RulesForm, p.RulesTouched = form, true }, map[string]string{
-		"":                     "The rules were not saved. Check that the amounts look like 1.50, each seller is a host name such as seller.example and an ask-above amount is above zero.",
-		"agent_closed":         "This agent is closed.",
-		"idempotency_conflict": sameFormTwice,
+		"":                       "The rules were not saved. Check that the amounts look like 1.50, each seller is a host name such as seller.example and an ask-above amount is above zero.",
+		"agent_closed":           "This agent is closed.",
+		"confirm_must_be_always": "This agent pays from your own wallet, so every purchase waits for you: Ask me first can only be Always.",
+		"idempotency_conflict":   sameFormTwice,
 	})
 }
 
@@ -401,10 +413,11 @@ func (s *server) answerPurchase(w http.ResponseWriter, r *http.Request, verb, no
 		}
 		return s.call(r, http.MethodPost, "/v1/purchases/"+purchase.String()+"/"+verb, token, formKey(r), nil)
 	}, nil, nil, map[string]string{
-		"":                     "The purchase was not " + verb + "ed.",
-		"purchase_not_waiting": "That purchase is no longer waiting for you: it was already confirmed or rejected, or its time ran out.",
-		"agent_not_active":     "This agent is frozen, closed or expired, so it cannot pay. Unfreeze a frozen agent to confirm; a closed agent's purchase will be declined.",
-		"idempotency_conflict": sameFormTwice,
+		"":                        "The purchase was not " + verb + "ed.",
+		"purchase_not_waiting":    "That purchase is no longer waiting for you: it was already confirmed or rejected, or its time ran out.",
+		"agent_not_active":        "This agent is frozen, closed or expired, so it cannot pay. Unfreeze a frozen agent to confirm; a closed agent's purchase will be declined.",
+		"wallet_not_gateway_held": "This agent pays from your own wallet, and the gateway cannot sign for it: such a payment cannot be confirmed here yet. Reject it, or let it expire.",
+		"idempotency_conflict":    sameFormTwice,
 	})
 }
 
