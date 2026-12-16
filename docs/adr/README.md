@@ -36,11 +36,11 @@ Some ADRs name working files that are not in this repository: the design spec, `
 - 0011 A by-hand Base Sepolia smoke test
 - 0012 Go libraries and tools, pinned
 - 0013 MockUSDC, forge-std and the deploy step
-- 0014 Wallet keys, agent keys and sealed replies (amended by 0084: three custody kinds)
+- 0014 Wallet keys, agent keys and sealed replies (amended by 0084: three custody kinds; by 0099: the key reference is optional)
 - 0015 Rules live in the gateway; an issuer's limits are a second layer
 - 0016 The x402 v2 exact-scheme client is written here
 - 0017 One small set of decline reasons, and what each result tells the agent to do (amended by 0074: a twelfth reason; by 0082: three confirmation reasons)
-- 0018 Amounts, payees and the token come from the seller's offer and the owner's record, never the tool input (amended by 0067 and 0068)
+- 0018 Amounts, payees and the token come from the seller's offer and the owner's record, never the tool input (amended by 0067 and 0068; its open note on private addresses is closed by 0098)
 - 0019 The agent tools are served by the official MCP Go SDK over stateless Streamable HTTP, one agent key per request
 - 0020 Allowance ships an API, a CLI and plain pages (templ, htmx); the combined dashboard lives in Drizzle and Pour
 - 0021 REST API skeleton and the generator runtime pin
@@ -59,24 +59,25 @@ Some ADRs name working files that are not in this repository: the design spec, `
 - 0029 A retryable card decline does not hold the checkout session
 - 0030 Checkout follows ACP 2026-04-17, as Shop3 built it
 - 0035 Onboarding sends a body that cannot change, the real rules follow, and the gateway acts before the issuer (link row amended by 0070)
-- 0036 Card checkout: one open purchase per session, tied to it by the purchase key (amends 0029 for an unclear complete)
+- 0036 Card checkout: one open purchase per session, tied to it by the purchase key (amends 0029 for an unclear complete; amended by 0095)
 - 0037 The Drizzle adapter, a Drizzle-shaped fake server for the gateway check, and three issuer-suite adjustments
 - 0038 make smoke runs Drizzle and Pour as its own Compose project, joined by one network (amends 0031)
 - 0070 An issuer link is written as an intent first, and a recovery job finishes it (amends 0035; amended by 0092)
 - 0074 The owner's checkout profile, sent to the shop by the gateway after the reservation (amends 0017)
+- 0095 A checkout call refused before it reserves looks for the session's purchase again (amends 0036)
 
 ## Tasks, the log, refunds and withdrawals
 
 - 0040 Tasks without MCP sessions: one open task per agent, opened by the owner or by `start_task`
 - 0041 The activity log: insert-only by a trigger, redacted before insert, live by a polled event stream (live stream amended by 0069)
-- 0042 The LLM runner: a `Model` interface, Anthropic as the first provider, a fake for tests, a $0.50 cap per task (amended by 0089: any model)
+- 0042 The LLM runner: a `Model` interface, Anthropic as the first provider, a fake for tests, a $0.50 cap per task (amended by 0089: any model; by 0104: the runner waits for a confirmation)
 - 0043 Trace context on every outbound client, export off by default, and B14 built before Drizzle's settlement
 - 0044 The combined smoke runs two local chains (amends 0031 and 0038)
 - 0045 Withdrawals: owner-only, under the wallet lock, signed by the agent wallet and sent by a relayer
 - 0046 Refunds: the reconciler reads the shop's order hourly and releases the reservation once
 - 0047 The Drizzle adapter follows Drizzle's sub-account contract (drizzle ADR 0077)
 - 0048 Two balances: one shared read, and every chain or issuer read bounded at 5 seconds
-- 0049 The task gate is one SDK middleware with a conditional step; runners claim and report cost by agent key (amended by 0091: a `purchase` activity kind)
+- 0049 The task gate is one SDK middleware with a conditional step; runners claim and report cost by agent key (amended by 0091: a `purchase` activity kind; by 0104: a purchase read for runners)
 - 0050 A hostile seller as paths on the sample seller, and a secret scan over tool results, activity rows and logs
 - 0051 The agent page: a balances route, a cookie-carried live stream and a form-size cap on its own routes
 - 0052 The design system: shared tokens and bundled fonts, a new stylesheet, server-rendered fragments for the interactions (amends 0020 and 0051; amended by 0076: flat panels without header bands or icon chips, the Allowance tokens edited by hand)
@@ -112,17 +113,27 @@ Some ADRs name working files that are not in this repository: the design spec, `
 - 0081 One service with three surfaces: MCP, a REST API and events out
 - 0082 Confirmation: a rule can ask the owner, and the purchase waits for the answer (amends 0017)
 - 0083 Events go out as signed webhooks, written in the same transaction as the change (adds to 0041)
-- 0084 A wallet's key is held by the gateway, the owner or a provider (amends 0014)
-- 0085 Coinbase CDP is the first custody provider
+- 0084 A wallet's key is held by the gateway, the owner or a provider (amends 0014; amended by 0100: what the owner signs and for how long)
+- 0085 Coinbase CDP is the first custody provider (added to by 0102)
 - 0086 Drizzle is one optional card source in the main codebase, not a branch (adds to 0034 and 0037)
 - 0087 Real money needs an explicit switch
 - 0088 A first run needs only Docker, and PostgreSQL stays
-- 0089 The built-in runner works with any model (amends 0042)
-- 0090 How a confirmation works: the owner's confirm pays in the background, and the database refuses an unconfirmed payment (adds to 0082; amended by 0094)
-- 0091 How webhooks are delivered: a leased outbox, a guarded client and a signed body (amends 0083, 0049 and, for the webhook client, 0043; amended by 0093)
+- 0089 The built-in runner works with any model (amends 0042; added to by 0103)
+- 0090 How a confirmation works: the owner's confirm pays in the background, and the database refuses an unconfirmed payment (adds to 0082; amended by 0094, 0096 and 0100)
+- 0091 How webhooks are delivered: a leased outbox, a guarded client and a signed body (amends 0083, 0049 and, for the webhook client, 0043; amended by 0093, 0097, 0098 and 0105)
 - 0092 Agent locks are `for no key update`, so writing a row that points at an agent never waits on them (amends 0070)
 - 0093 Webhook delivery: the next attempt time is the lease, and only scheduled events hold up later ones (amends 0091)
 - 0094 Confirmation details from the build: the reconciler rejects a closed agent's waits, and a resumed card purchase checks the session before the profile (amends 0090)
+- 0096 A payment starts only for an active agent: the statement that moves a purchase to paying checks the agent (amends 0090)
+- 0097 Events carry a database sequence number: delivery orders by it, and past events are read by it (amends 0091 and 0093)
+- 0098 A seller the agent names cannot be an internal address, outside local mode (closes the note in 0018; amends 0091)
+- 0099 The custody kind is a field of the agent, fixed when the agent is created (adds to 0084; amends 0014)
+- 0100 An owner-held wallet signs at the confirm, with an expiry the signer sets, at most five minutes ahead (amends 0084 and 0090)
+- 0101 The pages sign with the browser's wallet through a small script of our own (adds to 0084 and 0020)
+- 0102 A provider-held agent gets its own account at the provider when it is created (adds to 0085)
+- 0103 The second model adapter speaks Chat Completions, and the operator sets the provider, the address and the price (adds to 0089)
+- 0104 The built-in runner waits for a confirmation itself, through a read that costs no step (adds to 0082 and 0049; amends 0042)
+- 0105 The pages read waiting purchases by status, and the webhook is set on the Connections page (amends 0091)
 
 ## Adding one
 
