@@ -102,6 +102,7 @@ func NewRouter(d Deps) http.Handler {
 			runner.Use(noStore, limitBody, runnerAuth(d.Pool), limitAgent(d.AgentLimit), idempotency(d.Pool, d.FingerprintKey, d.Replies))
 			runner.Post("/runner/tasks/claim", srv.claimTask)
 			runner.Post("/runner/tasks/{task}/steps", srv.reportStep)
+			runner.Get("/runner/purchases/{id}", srv.readPurchase)
 		})
 	}
 	// A group, not ChiServerOptions.Middlewares: the generated wrapper binds parameters before those run,

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -198,6 +199,92 @@ func TestRunner_SameKeyTwoAgents_EachGetsItsOwnReply(t *testing.T) {
 	}
 	if rec := e.runner(context.Background(), claimPath, a.Key, strings.Repeat("k", 218), "{}"); rec.Code != http.StatusNotFound {
 		t.Errorf("218-character key: %d %s, want it accepted (nothing queued)", rec.Code, rec.Body)
+	}
+}
+
+func runnerPurchasePath(id uuid.UUID) string { return "/runner/purchases/" + id.String() }
+
+// waitingFor makes an agent that confirms every purchase, claims a task for it and parks one of its purchases. It
+// returns the agent's key and ID, the running task and the waiting purchase.
+func (e *env) waitingFor(token string) (string, uuid.UUID, api.Task, uuid.UUID) {
+	e.t.Helper()
+	rec, agent := e.createAgent(token, uuid.NewString(), confirmAgentBody)
+	if rec.Code != http.StatusCreated {
+		e.t.Fatalf("create agent: %d %s", rec.Code, rec.Body)
+	}
+	e.createTask(token, agent.Id, `{"prompt":"p"}`)
+	claim := e.runner(context.Background(), claimPath, agent.Key, uuid.NewString(), "{}")
+	if claim.Code != http.StatusOK {
+		e.t.Fatalf("claim: %d %s", claim.Code, claim.Body)
+	}
+	var task api.Task
+	decode(e.t, claim, &task)
+	return agent.Key, agent.Id, task, e.waiting(agent.Id)
+}
+
+func TestRunnerPurchaseRead_OwnPurchaseOnly(t *testing.T) {
+	e := newEnv(t)
+	token := e.signUpToken("a@example.com")
+	key, agentID, _, purchase := e.waitingFor(token)
+
+	rec := e.call(http.MethodGet, runnerPurchasePath(purchase), key, "", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("own purchase: %d %s", rec.Code, rec.Body)
+	}
+	var got map[string]any
+	decode(t, rec, &got)
+	if len(got) != 3 || got["id"] != purchase.String() || got["status"] != "awaiting_confirmation" || got["confirm_by"] != e.clk.Now().Add(15*time.Minute).UTC().Format(time.RFC3339) {
+		t.Fatalf("own purchase = %v, want exactly id, status and confirm_by", got)
+	}
+
+	sibling := e.mustCreateAgent(token)
+	stranger := e.mustCreateAgent(e.signUpToken("b@example.com"))
+	for name, bearer := range map[string]string{"same owner": sibling.Key, "other owner": stranger.Key} {
+		if rec := e.call(http.MethodGet, runnerPurchasePath(purchase), bearer, "", ""); rec.Code != http.StatusNotFound || reasonOf(t, rec) != "not_found" {
+			t.Errorf("%s: %d %s", name, rec.Code, rec.Body)
+		}
+	}
+	for name, path := range map[string]string{"unknown": runnerPurchasePath(uuid.New()), "malformed": "/runner/purchases/not-a-uuid"} {
+		if rec := e.call(http.MethodGet, path, key, "", ""); rec.Code != http.StatusNotFound {
+			t.Errorf("%s ID: %d %s", name, rec.Code, rec.Body)
+		}
+	}
+	if n := e.count(`select count(*) from purchases where agent_id = $1 and status = 'awaiting_confirmation'`, agentID); n != 1 {
+		t.Fatalf("%d waiting purchases, want 1", n)
+	}
+}
+
+func TestRunnerPurchaseRead_NeedsALiveAgentKey(t *testing.T) {
+	e := newEnv(t)
+	token := e.signUpToken("a@example.com")
+	key, agentID, _, purchase := e.waitingFor(token)
+	if rec := e.call(http.MethodDelete, "/v1/agents/"+agentID.String(), token, uuid.NewString(), ""); rec.Code != http.StatusOK {
+		t.Fatalf("close: %d %s", rec.Code, rec.Body)
+	}
+	for name, bearer := range map[string]string{"none": "", "owner JWT": token, "closed agent": key, "unknown key": "alw_" + strings.Repeat("0", 43)} {
+		rec := e.call(http.MethodGet, runnerPurchasePath(purchase), bearer, "", "")
+		if rec.Code != http.StatusUnauthorized || reasonOf(t, rec) != "unauthorized" || !strings.HasPrefix(rec.Header().Get("WWW-Authenticate"), "Bearer") {
+			t.Errorf("%s: %d %s %q", name, rec.Code, rec.Body, rec.Header().Get("WWW-Authenticate"))
+		}
+	}
+}
+
+// A read is not a tool call: it takes no step, adds no cost and writes no activity row, however often the runner polls.
+func TestRunnerPurchaseRead_TakesNoStep(t *testing.T) {
+	e := newEnv(t)
+	token := e.signUpToken("a@example.com")
+	key, agentID, task, purchase := e.waitingFor(token)
+	activity := e.count(`select count(*) from activity where agent_id = $1`, agentID)
+	for range 5 {
+		if rec := e.call(http.MethodGet, runnerPurchasePath(purchase), key, "", ""); rec.Code != http.StatusOK {
+			t.Fatalf("read: %d %s", rec.Code, rec.Body)
+		}
+	}
+	if steps, cost := e.count(`select steps from tasks where id = $1`, task.Id), e.count(`select cost_micro from tasks where id = $1`, task.Id); steps != 0 || cost != 0 {
+		t.Errorf("after five reads: %d steps, %d micros; want none", steps, cost)
+	}
+	if n := e.count(`select count(*) from activity where agent_id = $1`, agentID); n != activity {
+		t.Errorf("%d activity rows after the reads, want %d", n, activity)
 	}
 }
 
