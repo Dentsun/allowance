@@ -48,6 +48,7 @@ var (
 	ErrNoFinish = errors.New("the model stopped without calling finish_task")
 	ErrRefused  = errors.New("the model declined to continue")
 	ErrCutOff   = errors.New("the model's reply was cut off at the output limit")
+	ErrNoUsage  = errors.New("stopped: the model provider reported no token counts, so the task's cost cap cannot be kept")
 )
 
 var invalidToolChar = regexp.MustCompile(`[^a-zA-Z0-9_-]`)
@@ -112,7 +113,8 @@ func Run(ctx context.Context, c Config) error {
 	inputEstimate := estimateTokens(len(SystemPrompt) + len(task.Prompt) + toolBytes(tools))
 	var spent int64
 	for turn := 1; ; turn++ {
-		if spent+c.Price.Cost(Usage{InputTokens: inputEstimate + inputSlack, OutputTokens: c.MaxTokens}) > capMicro {
+		worst := c.Price.Cost(Usage{InputTokens: inputEstimate + inputSlack, OutputTokens: c.MaxTokens})
+		if spent+worst > capMicro {
 			return ErrCostCap
 		}
 		reply, usage, err := c.Model.Turn(ctx, history, tools)
@@ -120,12 +122,18 @@ func Run(ctx context.Context, c Config) error {
 			return fmt.Errorf("turn %d: %w", turn, err)
 		}
 		cost := c.Price.Cost(usage)
+		if usage.Unknown {
+			cost = worst // the turn was billed; its worst case keeps the reported total at or above the real one
+		}
 		spent += cost
 		status, err := gw.report(ctx, task.Id, turn, cost, "model turn")
 		if err != nil {
 			return err
 		}
 		_, _ = fmt.Fprintf(c.Out, "turn %d: %d input and %d output tokens, cost %s, total %s\n", turn, usage.InputTokens, usage.OutputTokens, money.Format(cost), money.Format(spent))
+		if usage.Unknown && cost > 0 {
+			return ErrNoUsage
+		}
 		if status != api.TaskStatusRunning {
 			return fmt.Errorf("%w: it is %s", ErrTaskEnded, status)
 		}
