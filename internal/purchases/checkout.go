@@ -170,32 +170,32 @@ func (s *Service) Checkout(ctx context.Context, agent db.Agent, in CheckoutInput
 	case err != nil:
 		return Result{}, err
 	case refusal != "":
-		return unrecordedCheckout(refusal), nil
+		return s.refusedBeforeReserve(ctx, agent.ID, key, unrecordedCheckout(refusal))
 	}
 	link, ok, err := s.fundingLink(ctx, agent.ID)
 	switch {
 	case err != nil:
 		return Result{}, err
 	case !ok:
-		return unrecordedCheckout(reasons.NoFundingSource), nil
+		return s.refusedBeforeReserve(ctx, agent.ID, key, unrecordedCheckout(reasons.NoFundingSource))
 	}
 	profile, err := s.checkoutProfile(ctx, agent.OwnerID)
 	if err != nil {
 		return Result{}, err
 	}
 	if missing := profile.Missing(); len(missing) > 0 {
-		return unrecordedProfile(missing), nil
+		return s.refusedBeforeReserve(ctx, agent.ID, key, unrecordedProfile(missing))
 	}
 	sess, refusal, err := s.readSession(ctx, r, desc.ApiVersion, in.SessionID, false)
 	switch {
 	case err != nil:
 		return Result{}, err
 	case refusal != "":
-		return unrecordedCheckout(refusal), nil
+		return s.refusedBeforeReserve(ctx, agent.ID, key, unrecordedCheckout(refusal))
 	}
 	providerURL, ok := s.providers[sess.provider]
-	if !ok {
-		return unrecordedCheckout(reasons.SellerError), nil // P5: the card goes only to a provider the operator named
+	if !ok { // P5: the card goes only to a provider the operator named
+		return s.refusedBeforeReserve(ctx, agent.ID, key, unrecordedCheckout(reasons.SellerError))
 	}
 	amount := sess.totalCents * microsPerCent
 
@@ -320,6 +320,21 @@ func (s *Service) nextAttempt(ctx context.Context, agentID uuid.UUID, descKey, s
 		}
 		return key, p.ID, nil
 	}
+}
+
+// refusedBeforeReserve answers a call refused before it reserved. A duplicate can get here after the call that
+// reserved under the same attempt key has paid, and the shop then reads the session as completed; that purchase is
+// awaited and its result returned, the answer Reserve would have replayed. Only with no purchase under the key does
+// the call keep its own refusal (ADR 0095).
+func (s *Service) refusedBeforeReserve(ctx context.Context, agentID uuid.UUID, key string, refusal Result) (Result, error) {
+	p, err := db.New(s.pool).GetPurchaseByRequest(ctx, db.GetPurchaseByRequestParams{AgentID: agentID, DedupeKey: key})
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return refusal, nil
+	case err != nil:
+		return Result{}, err
+	}
+	return s.await(ctx, p.ID)
 }
 
 // fundingLink returns the agent's issuer link when it holds a card through a connection that works and an issuer the
