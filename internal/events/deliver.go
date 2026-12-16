@@ -19,6 +19,7 @@ import (
 
 	"github.com/Dentsun/allowance/internal/clock"
 	"github.com/Dentsun/allowance/internal/db"
+	"github.com/Dentsun/allowance/internal/netguard"
 	"github.com/Dentsun/allowance/internal/wallet"
 )
 
@@ -197,7 +198,7 @@ func (d *Deliverer) post(ctx context.Context, row db.ClaimEventRow) (ok bool, st
 	if err != nil {
 		var timeout net.Error
 		switch {
-		case errors.Is(err, errRefusedAddress):
+		case errors.Is(err, netguard.ErrRefused):
 			return false, 0, "refused_address"
 		case errors.As(err, &timeout) && timeout.Timeout():
 			return false, 0, "timeout"
