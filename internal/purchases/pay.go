@@ -306,7 +306,26 @@ func (s *Service) Pay(ctx context.Context, agent db.Agent, in Input) (Result, er
 		// P7: the owner has not said yes, so nothing is signed until the flow is resumed by a confirm.
 		return s.park(ctx, id, resumeState{URL: r.url, Method: r.method, Body: r.body, PayTo: option.PayTo}, s.ConfirmWait)
 	}
+	if res, stopped, err := s.agentStopped(ctx, id, agent.ID, amount); stopped {
+		return res, err
+	}
 	return s.signAndPay(ctx, agent, r, id, required, option)
+}
+
+// agentStopped ends a reserved purchase whose agent is frozen, closed or expired now, with the decline a new purchase from
+// it would get, before anything leaves the gateway (P8). While the agent is active it does nothing and reports false.
+func (s *Service) agentStopped(ctx context.Context, id, agentID uuid.UUID, amount int64) (Result, bool, error) {
+	agent, err := db.New(s.pool).GetAgent(ctx, agentID)
+	if err != nil {
+		res, err := s.abandonOnFault(ctx, id, err)
+		return res, true, err
+	}
+	d := budget.AgentStopped(agent, s.clock.Now(), amount)
+	if d == nil {
+		return Result{}, false, nil
+	}
+	res, err := s.abandon(ctx, id, *d)
+	return res, true, err
 }
 
 // signAndPay signs the seller's offer, stores the payment, sends the request that carries it and settles the purchase.
@@ -324,7 +343,7 @@ func (s *Service) signAndPay(ctx context.Context, agent db.Agent, r request, id 
 		return s.abandonOnFault(ctx, id, err)
 	}
 	if paying == nil {
-		return s.await(ctx, id) // the reconciler took the purchase: nothing is sent
+		return s.await(ctx, id) // the reconciler took the purchase, or its agent was stopped: nothing is sent
 	}
 
 	wait := time.Unix(paying.ValidBefore, 0).Add(secondCallSlack).Sub(s.clock.Now())
@@ -382,13 +401,23 @@ func (s *Service) storePayment(ctx context.Context, id uuid.UUID, res x402.Resou
 }
 
 // markPaying stores the sealed payment and its raw record and moves the purchase from reserved to paying, in one
-// statement. It reports false when the purchase was no longer reserved. It ignores the caller's cancellation: the
-// payment exists once it is signed, so it is written down whether or not anyone is still waiting.
+// statement. It reports false when the statement refused: the purchase was no longer reserved, or its agent was stopped,
+// and then the purchase is declined here so the caller's await returns at once (P8). It ignores the caller's
+// cancellation: the payment exists once it is signed, so it is written down whether or not anyone is still waiting.
 func (s *Service) markPaying(ctx context.Context, id uuid.UUID, sealed, raw []byte) (bool, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dbTimeout)
 	defer cancel()
-	n, err := db.New(s.pool).MarkPurchasePaying(ctx, db.MarkPurchasePayingParams{ID: id, SignedPayment: sealed, Raw: raw, UpdatedAt: s.clock.Now()})
-	return n == 1, err
+	q := db.New(s.pool)
+	n, err := q.MarkPurchasePaying(ctx, db.MarkPurchasePayingParams{ID: id, SignedPayment: sealed, Raw: raw, UpdatedAt: s.clock.Now()})
+	if n == 1 || err != nil {
+		return n == 1, err
+	}
+	p, err := q.GetPurchase(ctx, id)
+	if err != nil || p.Status != "reserved" {
+		return false, err // another settler took it
+	}
+	_, _, err = s.agentStopped(ctx, id, p.AgentID, p.AmountMicro)
+	return false, err
 }
 
 // abandon declines a purchase that was reserved but cannot be paid, releasing its reservation in the same

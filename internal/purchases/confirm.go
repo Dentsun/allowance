@@ -109,9 +109,11 @@ func (s *Service) parkSealed(ctx context.Context, id uuid.UUID, sealed []byte, w
 	return tx.Commit(ctx)
 }
 
-// Resume pays a purchase the owner confirmed. It reads the seller's offer again: an amount or payee that differs from
-// the one the owner saw, or a reply that is no longer an offer to pay, declines the purchase as seller_terms_changed
-// and the reply is not kept; a seller that cannot be reached declines it with the reason the first call would have given.
+// Resume pays a purchase the owner confirmed. An agent frozen, closed or expired since then declines it before anything
+// leaves the gateway, as a new purchase from that agent would be declined (P8). It reads the seller's offer again: an
+// amount or payee that differs from the one the owner saw, or a reply that is no longer an offer to pay, declines the
+// purchase as seller_terms_changed and the reply is not kept; a seller that cannot be reached declines it with the
+// reason the first call would have given.
 // Otherwise it signs and pays by the normal path. A purchase that is not confirmed, or not reserved any more, is left
 // alone, so a second start pays nothing. The caller's cancellation (a shutdown) leaves the purchase reserved for the
 // reconciler.
@@ -143,6 +145,11 @@ func (s *Service) resume(ctx context.Context, id uuid.UUID) error {
 	agent, err := db.New(s.pool).GetAgent(ctx, row.AgentID)
 	if err != nil {
 		return s.failResume(ctx, id, err)
+	}
+	// P8: the owner may have frozen or closed the agent, or it expired, since the confirm. Nothing is asked of the seller.
+	if d := budget.AgentStopped(agent, s.clock.Now(), row.AmountMicro); d != nil {
+		_, err = s.abandon(ctx, id, *d)
+		return err
 	}
 	values := map[string]int64{"amount_micro": row.AmountMicro}
 	changed := budget.Decline{Reason: reasons.SellerTermsChanged, Rule: RuleSellerTerms, Values: values}

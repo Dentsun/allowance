@@ -238,6 +238,9 @@ func (s *Service) Checkout(ctx context.Context, agent db.Agent, in CheckoutInput
 func (s *Service) payCheckout(ctx context.Context, r request, apiVersion, sessionID string, id uuid.UUID, amount int64, profile owners.Profile,
 	sess shopSession, providerURL string, link db.AgentIssuerLink, changed *budget.Decline) (Result, error) {
 	values := map[string]int64{"amount_micro": amount}
+	if res, stopped, err := s.agentStopped(ctx, id, link.AgentID, amount); stopped {
+		return res, err
+	}
 	refusal := s.sendProfile(ctx, r, apiVersion, sessionID, id, profile)
 	if ctx.Err() != nil {
 		return s.result(ctx, id) // the caller left: as at the token step, the reconciler expires the reserved purchase
@@ -260,6 +263,9 @@ func (s *Service) payCheckout(ctx context.Context, r request, apiVersion, sessio
 		return s.abandon(ctx, id, budget.Decline{Reason: reasons.SellerError, Values: values})
 	case again != sess:
 		return s.abandon(ctx, id, budget.Decline{Reason: reasons.PaymentMismatch, Values: values})
+	}
+	if res, stopped, err := s.agentStopped(ctx, id, link.AgentID, amount); stopped {
+		return res, err
 	}
 	card, err := s.cards.OpenCard(link)
 	if err != nil {
@@ -288,7 +294,7 @@ func (s *Service) payCheckout(ctx context.Context, r request, apiVersion, sessio
 		return s.abandonOnFault(ctx, id, err)
 	}
 	if !paying {
-		return s.await(ctx, id) // the reconciler took the purchase: nothing is sent
+		return s.await(ctx, id) // the reconciler took the purchase, or its agent was stopped: nothing is sent
 	}
 
 	// One retry with the same key and token: an unclear first answer may have charged the card, so the attempt is never
