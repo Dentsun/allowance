@@ -521,7 +521,7 @@ func (s *Service) paymentToken(ctx context.Context, providerURL string, id uuid.
 		return "", reasons.Unknown
 	}
 	reply, err := s.call(ctx, request{
-		method: http.MethodPost, url: providerURL + "/v1/acquirer/payment_tokens", body: string(body), header: acpHeader("", id.String()),
+		method: http.MethodPost, url: providerURL + "/v1/acquirer/payment_tokens", body: string(body), header: acpHeader("", id.String()), operator: true,
 	}, "", firstCallTimeout)
 	switch {
 	case err != nil:

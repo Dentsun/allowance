@@ -59,6 +59,9 @@ type Config struct {
 	Env string
 	// SellerHTTPHosts are the seller host names that may be called over plain http. Every other seller needs https.
 	SellerHTTPHosts []string
+	// SellerPrivateHosts are https seller host names the operator trusts on a private address. Outside local mode every
+	// other seller host the agent names is refused at connect time when it resolves to a non-public address (ADR 0098).
+	SellerPrivateHosts []string
 	// Issuers maps an issuer adapter's lower-case name to its base URL, without a trailing slash, from
 	// ALLOWANCE_ISSUER_<NAME>_URL. At most one entry; empty means no issuer is offered. Owners never choose a URL, so a
 	// client secret goes only where the operator pointed.
@@ -214,14 +217,11 @@ func Load() (Config, error) {
 		return Config{}, errors.New("config: ALLOWANCE_TOKEN_ADDRESS is required and must be a hex address")
 	}
 	cfg.TokenAddress = common.HexToAddress(token)
-	if hosts := os.Getenv("ALLOWANCE_SELLER_HTTP_HOSTS"); hosts != "" {
-		for _, h := range strings.Split(hosts, ",") {
-			host, err := agents.NormalizeHost(h)
-			if err != nil {
-				return Config{}, errors.New("config: ALLOWANCE_SELLER_HTTP_HOSTS must be a comma list of host names")
-			}
-			cfg.SellerHTTPHosts = append(cfg.SellerHTTPHosts, host)
-		}
+	if cfg.SellerHTTPHosts, err = hostList("ALLOWANCE_SELLER_HTTP_HOSTS"); err != nil {
+		return Config{}, err
+	}
+	if cfg.SellerPrivateHosts, err = hostList("ALLOWANCE_SELLER_PRIVATE_HOSTS"); err != nil {
+		return Config{}, err
 	}
 	if cfg.Env = env("ALLOWANCE_ENV", "production"); cfg.Env != "local" && cfg.Env != "production" {
 		return Config{}, errors.New("config: ALLOWANCE_ENV must be local or production")
@@ -337,6 +337,23 @@ func baseURL(name, raw string, local bool) (string, error) {
 		return "", fmt.Errorf("config: %s must be an https URL (http only when ALLOWANCE_ENV is local) with no credentials, query or fragment", name)
 	}
 	return strings.TrimRight(raw, "/"), nil
+}
+
+// hostList parses the comma list of seller host names in the variable name: names only, no port, scheme or IP address.
+func hostList(name string) ([]string, error) {
+	raw := os.Getenv(name)
+	if raw == "" {
+		return nil, nil
+	}
+	var hosts []string
+	for _, h := range strings.Split(raw, ",") {
+		host, err := agents.NormalizeHost(h)
+		if err != nil {
+			return nil, fmt.Errorf("config: %s must be a comma list of host names", name)
+		}
+		hosts = append(hosts, host)
+	}
+	return hosts, nil
 }
 
 // paymentProviders parses ALLOWANCE_PAYMENT_PROVIDERS: name=url pairs, a name being a shop's provider name. Unset means
