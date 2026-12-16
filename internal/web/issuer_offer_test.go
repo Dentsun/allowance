@@ -48,8 +48,9 @@ func offerRig(t *testing.T, issuer, label string) (*offerAPI, *agentRig) {
 	return o, g
 }
 
-// B22: with no issuer offered, no owner page shows a card, a connection or the issuer, not even a card link left from
-// before. The check runs on the whole page, attributes and class names included, so a hidden element would be caught too.
+// B22: with no issuer offered, no owner page shows a card, an issuer or the issuer link, not even a card link left from
+// before. The Connections page stays, for the webhook alone (ADR 0105), except on a hosted gateway. The check runs on the
+// whole page, attributes and class names included, so a hidden element would be caught too.
 func TestPages_B22_WalletOnly(t *testing.T) {
 	_, g := offerRig(t, "", "")
 	// A task waits for an outside client, so the run panel shows its prompt.
@@ -64,6 +65,7 @@ func TestPages_B22_WalletOnly(t *testing.T) {
 		{g.h, "/wallets", "Each agent pays from its own USDC wallet. Send USDC"},
 		{g.h, "/agents/" + agentID, "Up to $10.00</dd>"},
 		{g.h, "/agents/" + agentID, "Call start_task, do the task it returns with pay_x402, then call finish_task with a summary."},
+		{g.h, "/connections", "Say where the gateway sends purchase events."},
 		{hosted, "/signup", "This is a demo: wallets hold testnet USDC.</p>"},
 	} {
 		req := httptest.NewRequest(http.MethodGet, c.path, nil)
@@ -82,7 +84,7 @@ func TestPages_B22_WalletOnly(t *testing.T) {
 				t.Errorf("%s mentions %q with no issuer offered: ...%s...", c.path, word, body[max(i-60, 0):min(i+60, len(body))])
 			}
 		}
-		for _, link := range []string{`href="/connections"`, `href="/profile"`} {
+		for _, link := range []string{`href="/profile"`, `action="/connections"`, `action="/connections/delete"`} {
 			if strings.Contains(body, link) {
 				t.Errorf("%s links to %s with no issuer offered", c.path, link)
 			}
@@ -92,7 +94,7 @@ func TestPages_B22_WalletOnly(t *testing.T) {
 		}
 	}
 	for _, c := range []struct{ method, path string }{
-		{http.MethodGet, "/connections"}, {http.MethodPost, "/connections"}, {http.MethodPost, "/connections/delete"},
+		{http.MethodPost, "/connections"}, {http.MethodPost, "/connections/delete"},
 		{http.MethodGet, "/profile"}, {http.MethodPost, "/profile"},
 		{http.MethodPost, "/agents/" + agentID + "/card/allocate"}, {http.MethodPost, "/agents/" + agentID + "/card/return"},
 		{http.MethodPost, "/agents/" + agentID + "/card/connect"},
@@ -117,6 +119,14 @@ func TestPages_B22_WalletOnly(t *testing.T) {
 			t.Errorf("%s %s signed out = %d to %q, want a redirect to /login", c.method, c.path, out.Code, out.Header().Get("Location"))
 		}
 	}
+	// A hosted gateway has webhooks off, so with no issuer it has nothing to show on Connections.
+	g.h = hosted
+	if rec := g.do(http.MethodGet, "/connections", nil, g.cookie); rec.Code != http.StatusNotFound {
+		t.Errorf("GET /connections on a hosted wallet-only gateway = %d, want 404", rec.Code)
+	}
+	if body := g.do(http.MethodGet, "/agents", nil, g.cookie).Body.String(); strings.Contains(body, `href="/connections"`) {
+		t.Error("a hosted wallet-only gateway links to a Connections page that answers 404")
+	}
 }
 
 // B22: the wallet-only run prompt names the shop tools exactly when the panel offers the shop.
@@ -138,8 +148,10 @@ func TestAgentPage_B22_WalletOnlyRunPrompt(t *testing.T) {
 // A label with no issuer name offers nothing: the routes and the pages agree.
 func TestPages_B22_LabelWithoutAnIssuerOffersNothing(t *testing.T) {
 	_, g := offerRig(t, "", "Acme")
-	if body := g.do(http.MethodGet, "/agents", nil, g.cookie).Body.String(); strings.Contains(body, `href="/connections"`) {
-		t.Error("the nav links to a connections page that answers 404")
+	// The Connections page is there for the webhook, and it offers neither the label nor the form that links a key pair.
+	body := g.do(http.MethodGet, "/connections", nil, g.cookie).Body.String()
+	if strings.Contains(body, "Acme") || strings.Contains(body, `action="/connections"`) || strings.Contains(g.do(http.MethodGet, "/agents", nil, g.cookie).Body.String(), `href="/profile"`) {
+		t.Error("a label with no issuer offers the issuer link or the profile")
 	}
 }
 

@@ -221,7 +221,9 @@ func (s *server) showAgent(w http.ResponseWriter, r *http.Request, token string,
 	wg.Go(func() { haveTasks = read("/tasks?limit=5", &p.Tasks) })
 	wg.Go(func() { haveActivity = read("/activity?limit=50", &p.Activity) })
 	wg.Go(func() { havePurchases = read("/purchases?limit="+strconv.Itoa(purchasesShown), &p.Purchases) })
-	wg.Go(func() { haveWaiting = read("/purchases?limit=100&status="+string(api.AwaitingConfirmation), &p.Waiting) })
+	wg.Go(func() {
+		haveWaiting = read("/purchases?limit=100&status="+string(api.AwaitingConfirmation), &p.Waiting)
+	})
 	if s.issuer != "" { // the checkout profile is for card checkouts only
 		wg.Go(func() {
 			var profile api.Profile
