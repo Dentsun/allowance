@@ -254,6 +254,22 @@ func TestP7_NeverPaidWithoutConfirmation(t *testing.T) {
 			}
 			ids = append(ids, out.Purchase.ID)
 		}
+		// P8: a purchase that needs no confirmation, reserved for an agent that was then frozen, closed or expired, joins
+		// the random steps last and is never moved to paying.
+		stopped := r.agent(t, agentOpts{})
+		held, heldErr := r.svc.Reserve(ctx, req(stopped, "wallet", 1))
+		if heldErr != nil || held.Reservation == nil {
+			t.Fatalf("Reserve: %v", heldErr)
+		}
+		stop := rapid.SampledFrom([]string{
+			"update agents set status = 'frozen' where id = $1",
+			"update agents set status = 'closed' where id = $1",
+			"update agents set expires_at = '2000-01-01T00:00:00Z' where id = $1",
+		}).Draw(t, "stop")
+		if _, err := r.pool.Exec(ctx, stop, stopped); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, held.Purchase.ID)
 		// Every run first takes one purchase that needs a confirmation through park, confirm and pay, and one that does
 		// not through pay, so the counters below are never zero by luck of the draw. The random steps follow.
 		// ids[1] needs a confirmation too and is never confirmed here: the pay step must refuse it before and after its park.
@@ -264,6 +280,7 @@ func TestP7_NeverPaidWithoutConfirmation(t *testing.T) {
 		}{
 			{ids[0], park, false}, {ids[0], confirmIt, false}, {ids[0], payIt, false}, {ids[2], payIt, false},
 			{ids[1], payIt, true}, {ids[1], park, false}, {ids[1], payIt, true},
+			{held.Purchase.ID, payIt, true},
 		} {
 			paid, err := runStep(ctx, r, s.id, s.step)
 			if err != nil || (s.step == payIt && paid == s.refused) {
@@ -310,6 +327,10 @@ func TestP7_NeverPaidWithoutConfirmation(t *testing.T) {
 		err := r.pool.QueryRow(ctx, "select count(*) from purchases where needs_confirmation and confirmed_at is null and (status = 'paying' or signed_payment is not null) and agent_id = $1", needs).Scan(&bad)
 		if err != nil || bad != 0 {
 			t.Fatalf("%d purchases that needed a confirmation were moved to paying without one (%v)", bad, err)
+		}
+		err = r.pool.QueryRow(ctx, "select count(*) from purchases where agent_id = $1 and (status = 'paying' or signed_payment is not null)", stopped).Scan(&bad)
+		if err != nil || bad != 0 {
+			t.Fatalf("%d purchases of a stopped agent were moved to paying (P8) (%v)", bad, err)
 		}
 		var confirmed, unflagged int64
 		err = r.pool.QueryRow(ctx, "select count(*) from purchases where status = 'paying' and agent_id = $1", needs).Scan(&confirmed)

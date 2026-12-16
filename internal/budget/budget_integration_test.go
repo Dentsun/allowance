@@ -1005,3 +1005,49 @@ func TestMarkPaying_P7_RefusesUnconfirmed(t *testing.T) {
 		t.Fatalf("a purchase that needs no confirmation did not go to paying (%d rows)", n)
 	}
 }
+
+// P8: the same statement refuses a purchase whose agent is frozen, closed or at or past its expiry by the gateway's
+// clock, and passes it once the agent is active again or its expiry is still ahead.
+func TestMarkPaying_P8_RefusesAnInactiveAgent(t *testing.T) {
+	r := newRig(t, dbtest.New(t))
+	ctx := context.Background()
+	const (
+		setStatus = "update agents set status = $2 where id = $1"
+		setExpiry = "update agents set expires_at = $2 where id = $1"
+	)
+	for _, tc := range []struct {
+		name     string
+		stop     string
+		stopArg  any
+		start    string // empty: the agent stays stopped
+		startArg any
+	}{
+		{"frozen", setStatus, "frozen", setStatus, "active"},
+		{"closed", setStatus, "closed", "", nil},
+		{"expires now", setExpiry, t0, setExpiry, t0.Add(time.Second)},
+		{"expired", setExpiry, t0.Add(-time.Hour), "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := r.agent(t, agentOpts{})
+			id := r.approved(t, req(a, "wallet", unit)).Purchase.ID
+			if _, err := r.pool.Exec(ctx, tc.stop, a, tc.stopArg); err != nil {
+				t.Fatal(err)
+			}
+			if n := markPaying(t, r, id); n != 0 {
+				t.Fatalf("a purchase of a %s agent went to paying (%d rows)", tc.name, n)
+			}
+			if p, err := r.q.GetPurchase(ctx, id); err != nil || p.Status != "reserved" {
+				t.Fatalf("the refused purchase: %+v, %v", p, err)
+			}
+			if tc.start == "" {
+				return
+			}
+			if _, err := r.pool.Exec(ctx, tc.start, a, tc.startArg); err != nil {
+				t.Fatal(err)
+			}
+			if n := markPaying(t, r, id); n != 1 {
+				t.Fatalf("a purchase of an agent active again did not go to paying (%d rows)", n)
+			}
+		})
+	}
+}
