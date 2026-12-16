@@ -11,7 +11,7 @@ from purchases p join agents a on a.id = p.agent_id where p.id = sqlc.arg(purcha
 -- Claims one due event (ADR 0091): raises its attempt count and moves next_attempt_at to the time of the attempt after this
 -- one, so the gap that follows is also the lease of a claim whose result is never recorded. An event is due when
 -- its time has come, it is still pending, 24 hours have not passed since it was written, its owner still has a webhook,
--- and every earlier scheduled event of its purchase (by created_at, then id) is delivered or given up. @busy holds the
+-- and every earlier scheduled event of its purchase (a lower seq, ADR 0097) is delivered or given up. @busy holds the
 -- owners that already have as many sends under way as they may. The row comes back with the owner's webhook as read now.
 -- name: ClaimEvent :one
 with due as (
@@ -23,9 +23,9 @@ with due as (
     and exists (select 1 from owner_webhooks w where w.owner_id = e.owner_id)
     and not exists (
       select 1 from events x
-      where x.purchase_id = e.purchase_id and (x.created_at, x.id) < (e.created_at, e.id)
+      where x.purchase_id = e.purchase_id and x.seq < e.seq
         and x.next_attempt_at is not null and x.delivered_at is null and x.gave_up_at is null)
-  order by e.created_at, e.id
+  order by e.seq
   limit 1
   for update of e skip locked
 )
@@ -51,8 +51,8 @@ update events set gave_up_at = sqlc.arg(now)::timestamptz, next_attempt_at = nul
 where id = @id and attempts = @attempts and delivered_at is null and gave_up_at is null
   and next_attempt_at > created_at + interval '24 hours';
 
--- Events whose time has come but are past 24 hours, such as after a gateway was down.
--- name: GiveUpStaleEvents :exec
+-- Events whose time has come but are past 24 hours, such as after a gateway was down. It reports how many it gave up.
+-- name: GiveUpStaleEvents :execrows
 update events set gave_up_at = sqlc.arg(now)::timestamptz, next_attempt_at = null
 where next_attempt_at <= sqlc.arg(now)::timestamptz and delivered_at is null and gave_up_at is null
   and created_at + interval '24 hours' < sqlc.arg(now)::timestamptz;
@@ -60,3 +60,10 @@ where next_attempt_at <= sqlc.arg(now)::timestamptz and delivered_at is null and
 -- name: GiveUpOwnerEvents :exec
 update events set gave_up_at = sqlc.arg(now)::timestamptz, next_attempt_at = null
 where owner_id = @owner_id and next_attempt_at is not null and delivered_at is null and gave_up_at is null;
+
+-- The owner's events numbered above @after, lowest first, for the read route (ADR 0097).
+-- name: ListOwnerEvents :many
+select seq, id, type, payload, created_at from events
+where owner_id = @owner_id and seq > @after
+order by seq
+limit @lim;

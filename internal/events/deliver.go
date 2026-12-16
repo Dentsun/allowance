@@ -25,6 +25,7 @@ import (
 const (
 	maxConcurrent = 8 // sends at once
 	maxPerOwner   = 2 // sends at once for one owner, so a slow receiver cannot take every slot
+	idleWake      = time.Second
 )
 
 // Deliverer sends the events of the events table to their owners' webhooks (ADR 0091). Any number of gateways may run
@@ -63,13 +64,12 @@ func (d *Deliverer) Run(ctx context.Context, every time.Duration) {
 
 // Once sends every event that is due now, and every one that becomes due as the pass delivers the one before it. It
 // returns how many sends were made, failed ones included. At most 2 sends at once per owner is a limit of this call, so
-// it holds for each gateway process and not across gateways. A worker that finds nothing to claim waits while any send
-// is under way, because that send may free an owner or make a later event of a purchase due.
+// it holds for each gateway process and not across gateways. A worker that finds nothing to claim first gives up the
+// events past 24 hours, which may free a later event of their purchase (ADR 0097). It then waits while any send is under
+// way, because that send may free an owner or make a later event of a purchase due, and wakes every idleWake as well to
+// pick up events written in the meantime.
 func (d *Deliverer) Once(ctx context.Context) (sent int, err error) {
 	q := db.New(d.pool)
-	if err := q.GiveUpStaleEvents(ctx, d.clock.Now()); err != nil {
-		return 0, err
-	}
 	var (
 		mu       sync.Mutex // also keeps two workers from claiming for an owner at its limit
 		idle     = sync.NewCond(&mu)
@@ -105,15 +105,39 @@ func (d *Deliverer) Once(ctx context.Context) (sent int, err error) {
 				case !errors.Is(err, pgx.ErrNoRows):
 					firstErr = err
 					idle.Broadcast()
-				case active == 0:
-					return
 				default:
-					idle.Wait()
+					gaveUp, err := q.GiveUpStaleEvents(ctx, d.clock.Now())
+					switch {
+					case err != nil:
+						firstErr = err
+						idle.Broadcast()
+					case gaveUp > 0: // claim again: a given-up event no longer holds back its purchase
+					case active == 0:
+						return
+					default:
+						idle.Wait()
+					}
 				}
 			}
 		})
 	}
+	stop := make(chan struct{})
+	go func() {
+		tick := time.NewTicker(idleWake)
+		defer tick.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-tick.C:
+				mu.Lock()
+				idle.Broadcast()
+				mu.Unlock()
+			}
+		}
+	}()
 	wg.Wait()
+	close(stop)
 	return int(count.Load()), firstErr
 }
 

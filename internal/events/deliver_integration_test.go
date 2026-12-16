@@ -427,6 +427,38 @@ func TestDeliver_B26_PurchaseEventsInOrder(t *testing.T) {
 	}
 }
 
+// ADR 0097: a purchase's events go out in the order they were written, even when the clock that stamped them stepped back.
+func TestEvents_B26_DeliveredInSeqOrderWhenClocksDisagree(t *testing.T) {
+	f := newFx(t)
+	r := newReceiver(t, func(n int, _ delivery) int {
+		if n == 1 {
+			return http.StatusServiceUnavailable
+		}
+		return http.StatusOK
+	})
+	f.setWebhook(r.URL)
+	p := f.purchase()
+	first := f.event(p, "awaiting_confirmation", t0.Add(time.Second))
+	second := f.event(p, "approved", t0)
+	d := f.deliverer()
+
+	f.clk.Advance(2 * time.Second)
+	if n := f.once(d); n != 1 {
+		t.Fatalf("sent %d, want only the first event while it fails", n)
+	}
+	f.clk.Advance(time.Minute)
+	if n := f.once(d); n != 2 {
+		t.Fatalf("sent %d, want the first retried and then the second", n)
+	}
+	var order []string
+	for _, x := range r.deliveries() {
+		order = append(order, x.eventID())
+	}
+	if want := []string{first.String(), first.String(), second.String()}; strings.Join(order, ",") != strings.Join(want, ",") {
+		t.Fatalf("order = %v, want %v (written order, not clock order)", order, want)
+	}
+}
+
 // A purchase's event written while the owner had no webhook is never scheduled, so it cannot hold back the events after it.
 func TestDeliver_B26_EventWrittenWithoutAWebhookIsNeverScheduledAndBlocksNothing(t *testing.T) {
 	f := newFx(t)
@@ -499,6 +531,71 @@ func TestDeliver_B26_StaleEventIsGivenUpNotSent(t *testing.T) {
 	}
 	if s := f.row(id); s.gaveUpAt == nil || s.next != nil || s.deliveredAt != nil || s.attempts != 0 {
 		t.Fatalf("row = %+v, want given up with no attempt", s)
+	}
+}
+
+// ADR 0097: an event that passes 24 hours during a pass is given up by a worker that finds nothing to claim, so the
+// later event of its purchase it was holding back goes out in the same pass.
+func TestDeliver_B26_StaleEventStopsBlockingInTheSamePass(t *testing.T) {
+	f := newFx(t)
+	ownerB, agentB := f.insertOwnerAndAgent("b@example.com")
+	r := newReceiver(t, func(_ int, d delivery) int {
+		if d.header.Get("Allowance-Event-Type") == "purchase.declined" { // the other owner's event moves the clock past 24 hours
+			f.clk.Advance(2 * time.Second)
+		}
+		return http.StatusOK
+	})
+	f.setWebhook(r.URL)
+	f.setWebhookFor(ownerB, r.URL)
+	p := f.purchase()
+	stale := f.event(p, "awaiting_confirmation", t0)
+	later := f.event(p, "approved", t0.Add(12*time.Hour))
+	if _, err := f.pool.Exec(context.Background(), `update events set next_attempt_at = $2 where id = $1`, stale, t0.Add(24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	f.event(f.purchaseFor(agentB), "declined", t0.Add(24*time.Hour-time.Second))
+	f.clk.Advance(24*time.Hour - time.Second) // the stale event is neither due nor past 24 hours when the pass starts
+
+	if n := f.once(f.deliverer()); n != 2 {
+		t.Fatalf("sent %d in the pass, want the other owner's event and then the held-back one", n)
+	}
+	if s := f.row(stale); s.gaveUpAt == nil || s.attempts != 0 {
+		t.Fatalf("the stale event = %+v, want given up unsent", s)
+	}
+	if s := f.row(later); s.deliveredAt == nil {
+		t.Fatalf("the held-back event = %+v, want delivered", s)
+	}
+}
+
+// ADR 0097: a worker waiting while another send is under way wakes on a timer, so an event written in the meantime does not
+// wait for that send to end.
+func TestDeliver_B26_WaitingWorkerWakesOnTheTimer(t *testing.T) {
+	f := newFx(t)
+	ownerB, agentB := f.insertOwnerAndAgent("b@example.com")
+	gotB := make(chan struct{})
+	var once sync.Once
+	b := newReceiver(t, func(int, delivery) int { once.Do(func() { close(gotB) }); return http.StatusOK })
+	f.setWebhookFor(ownerB, b.URL)
+	var waited atomic.Int64
+	a := newReceiver(t, func(int, delivery) int {
+		time.Sleep(300 * time.Millisecond) // the other workers find nothing and wait
+		f.event(f.purchaseFor(agentB), "approved", t0)
+		start := time.Now()
+		select {
+		case <-gotB:
+		case <-time.After(5 * time.Second):
+		}
+		waited.Store(int64(time.Since(start)))
+		return http.StatusOK
+	})
+	f.setWebhook(a.URL)
+	f.event(f.purchase(), "approved", t0)
+
+	if n := f.once(f.deliverer()); n != 2 {
+		t.Fatalf("sent %d, want 2", n)
+	}
+	if time.Duration(waited.Load()) >= 5*time.Second {
+		t.Fatal("the event written during a send went out only after that send ended")
 	}
 }
 

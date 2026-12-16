@@ -22,9 +22,9 @@ with due as (
     and exists (select 1 from owner_webhooks w where w.owner_id = e.owner_id)
     and not exists (
       select 1 from events x
-      where x.purchase_id = e.purchase_id and (x.created_at, x.id) < (e.created_at, e.id)
+      where x.purchase_id = e.purchase_id and x.seq < e.seq
         and x.next_attempt_at is not null and x.delivered_at is null and x.gave_up_at is null)
-  order by e.created_at, e.id
+  order by e.seq
   limit 1
   for update of e skip locked
 )
@@ -58,7 +58,7 @@ type ClaimEventRow struct {
 // Claims one due event (ADR 0091): raises its attempt count and moves next_attempt_at to the time of the attempt after this
 // one, so the gap that follows is also the lease of a claim whose result is never recorded. An event is due when
 // its time has come, it is still pending, 24 hours have not passed since it was written, its owner still has a webhook,
-// and every earlier scheduled event of its purchase (by created_at, then id) is delivered or given up. @busy holds the
+// and every earlier scheduled event of its purchase (a lower seq, ADR 0097) is delivered or given up. @busy holds the
 // owners that already have as many sends under way as they may. The row comes back with the owner's webhook as read now.
 func (q *Queries) ClaimEvent(ctx context.Context, arg ClaimEventParams) (ClaimEventRow, error) {
 	row := q.db.QueryRow(ctx, claimEvent, arg.Now, arg.Busy)
@@ -109,16 +109,19 @@ func (q *Queries) GiveUpOwnerEvents(ctx context.Context, arg GiveUpOwnerEventsPa
 	return err
 }
 
-const giveUpStaleEvents = `-- name: GiveUpStaleEvents :exec
+const giveUpStaleEvents = `-- name: GiveUpStaleEvents :execrows
 update events set gave_up_at = $1::timestamptz, next_attempt_at = null
 where next_attempt_at <= $1::timestamptz and delivered_at is null and gave_up_at is null
   and created_at + interval '24 hours' < $1::timestamptz
 `
 
-// Events whose time has come but are past 24 hours, such as after a gateway was down.
-func (q *Queries) GiveUpStaleEvents(ctx context.Context, now time.Time) error {
-	_, err := q.db.Exec(ctx, giveUpStaleEvents, now)
-	return err
+// Events whose time has come but are past 24 hours, such as after a gateway was down. It reports how many it gave up.
+func (q *Queries) GiveUpStaleEvents(ctx context.Context, now time.Time) (int64, error) {
+	result, err := q.db.Exec(ctx, giveUpStaleEvents, now)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const insertEvent = `-- name: InsertEvent :execrows
@@ -150,6 +153,54 @@ func (q *Queries) InsertEvent(ctx context.Context, arg InsertEventParams) (int64
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const listOwnerEvents = `-- name: ListOwnerEvents :many
+select seq, id, type, payload, created_at from events
+where owner_id = $1 and seq > $2
+order by seq
+limit $3
+`
+
+type ListOwnerEventsParams struct {
+	OwnerID uuid.UUID
+	After   int64
+	Lim     int32
+}
+
+type ListOwnerEventsRow struct {
+	Seq       int64
+	ID        uuid.UUID
+	Type      string
+	Payload   []byte
+	CreatedAt time.Time
+}
+
+// The owner's events numbered above @after, lowest first, for the read route (ADR 0097).
+func (q *Queries) ListOwnerEvents(ctx context.Context, arg ListOwnerEventsParams) ([]ListOwnerEventsRow, error) {
+	rows, err := q.db.Query(ctx, listOwnerEvents, arg.OwnerID, arg.After, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListOwnerEventsRow
+	for rows.Next() {
+		var i ListOwnerEventsRow
+		if err := rows.Scan(
+			&i.Seq,
+			&i.ID,
+			&i.Type,
+			&i.Payload,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const markEventDelivered = `-- name: MarkEventDelivered :exec
