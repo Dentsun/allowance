@@ -127,9 +127,15 @@ func TestOpenAI_UsageMapsToCost(t *testing.T) {
 	if got := testPrice.Cost(usage); got != 3000 {
 		t.Errorf("cost of %+v = %d micros, want 3000 (1000 in at $2 and 100 out at $10 per million)", usage, got)
 	}
-	_, usage, err = newOpenAI(t, "k", (&recorder{}).handler(200, chatReply("stop", `"x"`, ""))).Turn(context.Background(), []brain.Message{{Role: brain.RoleUser, Text: "hi"}}, nil)
-	if err != nil || !usage.Unknown {
-		t.Errorf("a reply without usage: usage = %+v, err = %v, want Unknown", usage, err)
+	// Every request has input tokens, so a usage with none (or a negative count) is no count at all.
+	for name, u := range map[string]string{
+		"no usage": "", "a null usage": `,"usage":null`, "an empty usage": `,"usage":{}`,
+		"other field names": `,"usage":{"input_tokens":10,"output_tokens":5}`, "a negative count": `,"usage":{"prompt_tokens":10,"completion_tokens":-5}`,
+	} {
+		_, usage, err = newOpenAI(t, "k", (&recorder{}).handler(200, chatReply("stop", `"x"`, u))).Turn(context.Background(), []brain.Message{{Role: brain.RoleUser, Text: "hi"}}, nil)
+		if err != nil || !usage.Unknown {
+			t.Errorf("%s: usage = %+v, err = %v, want Unknown", name, usage, err)
+		}
 	}
 }
 

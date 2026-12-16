@@ -101,6 +101,7 @@ The gateway reads its settings from the environment. [`env.example`](../env.exam
 | `ALLOWANCE_SHOP_URL` | none | The shop the agent page's "Run this agent" panel names for an owner's own MCP client; unset, the panel shows no shop line. The panel's gateway URL is `ALLOWANCE_PUBLIC_URL`, else the local address (ADR 0075). |
 | `ALLOWANCE_FAUCET_KEY`, `ALLOWANCE_FAUCET_GRANT`, `ALLOWANCE_FAUCET_PER_DAY` | off, `2.00`, `50` | The testnet faucet, on only when hosted and the key is set. Each new agent gets one grant; the UTC day's grants are capped (ADR 0055). |
 | `ALLOWANCE_SIGNUP_PER_HOUR`, `ALLOWANCE_LOGIN_PER_HOUR`, `ALLOWANCE_AGENT_RPS`, `ALLOWANCE_AGENT_BURST` | `5`, `20`, `5`, `20` | Rate limits, kept in the process (ADRs 0056 and 0063). See [Rate limits](#rate-limits). |
+| `ALLOWANCE_MODEL_*` | none | Read by the LLM runner, not the gateway: see [Runner, CLI and pages](#runner-cli-and-pages). Hosted, the gateway refuses to start with `ALLOWANCE_MODEL_API_KEY` set. |
 | `ALLOWANCE_TRUSTED_PROXIES` | none | CIDRs of reverse proxies whose `X-Forwarded-For` the gateway believes. |
 
 Amounts are `int64` micros inside the gateway (1 USD is 1,000,000 micros), with no floats. JSON amounts are decimal strings with a currency. The integers in the balances route's `today` figures are micros too (ADR 0058).
@@ -198,7 +199,7 @@ The runner routes take the agent key as the bearer token and sit outside `/v1`, 
   | --- | --- | --- |
   | `ALLOWANCE_AGENT_KEY` | required | The agent's key. |
   | `ALLOWANCE_MODEL_PROVIDER` | `anthropic` | `anthropic` or `openai` (Chat Completions). |
-  | `ALLOWANCE_MODEL_BASE_URL` | none | Required for `openai`, refused for `anthropic`. The base with its version, such as `https://api.openai.com/v1`; requests go to `<base>/chat/completions`. `https`, or `http` only for `localhost` or a loopback address. |
+  | `ALLOWANCE_MODEL_BASE_URL` | none | Required for `openai`, refused for `anthropic`. The base with its version, such as `https://api.openai.com/v1`; requests go to `<base>/chat/completions`. `https`, or `http` only for `localhost` or a loopback address, with no user info, query or fragment. |
   | `ALLOWANCE_MODEL_API_KEY` | required | The provider's key. Optional when the base URL is a loopback address. |
   | `ALLOWANCE_MODEL_NAME` (or `--model`) | `claude-sonnet-5-5` | The model. |
   | `ALLOWANCE_MODEL_INPUT_PRICE`, `ALLOWANCE_MODEL_OUTPUT_PRICE` | none | US dollars per million tokens, as decimal strings such as `2.50`, at most `10000`. Both or neither. A set price replaces the built-in table, which knows only `claude-sonnet-5-5`. With no price and a model the table does not know, the runner refuses, unless the base URL is a loopback address, where the price is zero. The cost cap is only as right as these prices. |

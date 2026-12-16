@@ -164,7 +164,8 @@ func (o *OpenAI) Turn(ctx context.Context, history []Message, tools []Tool) (Rep
 	default:
 		reply.Stop = StopEnd
 	}
-	if out.Usage == nil {
+	// Every request has input tokens: a usage without them (or with a negative count) counts nothing.
+	if out.Usage == nil || out.Usage.PromptTokens <= 0 || out.Usage.CompletionTokens < 0 {
 		return reply, Usage{Unknown: true}, nil
 	}
 	// prompt_tokens counts cached tokens too, and completion_tokens counts reasoning tokens.

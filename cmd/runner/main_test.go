@@ -270,6 +270,7 @@ func TestLLM_HTTPBaseURLOnlyForLoopback(t *testing.T) {
 	for _, base := range []string{
 		"http://models.example.com/v1", "http://localhost.evil.com/v1", "http://127.0.0.1.nip.io/v1", "http://127.0.0.1@evil.com/v1",
 		"http://user:hunter2@evil.com/v1", "ftp://localhost/v1", "localhost:11434", "https:///v1", "http://0.0.0.0/v1", "http://10.0.0.5/v1",
+		"https://models.example.com/v1?evil=1", "https://models.example.com/v1#evil", "https://user:hunter2@models.example.com/v1",
 	} {
 		err := runLLMWith(gw, openai(base))
 		if err == nil || !strings.Contains(err.Error(), "ALLOWANCE_MODEL_BASE_URL") || strings.Contains(err.Error(), "hunter2") || strings.Contains(err.Error(), "evil") {

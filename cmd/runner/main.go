@@ -164,14 +164,15 @@ func runLLM(ctx context.Context, getenv func(string) string, out io.Writer, gate
 	})
 }
 
-// checkBaseURL accepts https, or http only for an address on this machine, and says which it is. Its errors never
+// checkBaseURL accepts https, or http only for an address on this machine, with no user info, query or fragment, and
+// says which it is. Its errors never
 // echo the URL, which can carry a password.
 func checkBaseURL(raw string) (loopback bool, err error) {
 	if raw == "" {
 		return false, errors.New("ALLOWANCE_MODEL_PROVIDER=openai needs ALLOWANCE_MODEL_BASE_URL, such as https://api.openai.com/v1")
 	}
 	u, err := url.Parse(raw)
-	if err == nil && u.Hostname() != "" {
+	if err == nil && u.Hostname() != "" && u.User == nil && u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" {
 		host := u.Hostname()
 		ip := net.ParseIP(host)
 		loopback = host == "localhost" || (ip != nil && ip.IsLoopback())
@@ -179,7 +180,7 @@ func checkBaseURL(raw string) (loopback bool, err error) {
 			return loopback, nil
 		}
 	}
-	return false, errors.New("ALLOWANCE_MODEL_BASE_URL must be an https URL, or an http URL on this machine (localhost or a loopback address)")
+	return false, errors.New("ALLOWANCE_MODEL_BASE_URL must be an https URL, or an http URL on this machine (localhost or a loopback address), with no user info, query or fragment")
 }
 
 // operatorPrice reads the two price settings: both or neither, US dollars per million tokens. priced is false when
