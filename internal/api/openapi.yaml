@@ -235,6 +235,44 @@ paths:
           $ref: '#/components/responses/IdempotencyConflict'
         '503':
           $ref: '#/components/responses/WebhooksOff'
+  /v1/events:
+    get:
+      operationId: listEvents
+      summary: Read the signed-in owner's past purchase events
+      description: >
+        The owner's events numbered above after, lowest number first, whether or not a webhook is set (ADR 0097). Send
+        next_after as the next after. Numbers are an order with gaps, never a count. An event can be returned twice: ignore
+        an ID already seen.
+      parameters:
+        - name: after
+          in: query
+          required: false
+          description: Return the events numbered above this. Defaults to 0, the first event.
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+            default: 0
+        - name: limit
+          in: query
+          required: false
+          description: How many events to return, 1 to 100. Defaults to 50.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+      responses:
+        '200':
+          description: A page of events.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventPage'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
   /v1/agents:
     post:
       operationId: createAgent
@@ -1134,6 +1172,41 @@ components:
         created_at:
           type: string
           format: date-time
+    Event:
+      type: object
+      required: [seq, id, type, created_at, data]
+      properties:
+        seq:
+          type: integer
+          format: int64
+          description: The event's number, an order with gaps.
+        id:
+          type: string
+          format: uuid
+        type:
+          type: string
+          description: purchase.awaiting_confirmation, purchase.approved, purchase.declined, purchase.expired, purchase.paid_no_delivery or purchase.refunded.
+        created_at:
+          type: string
+          format: date-time
+        data:
+          type: object
+          required: [purchase]
+          properties:
+            purchase:
+              description: The purchase as the webhook body carries it.
+    EventPage:
+      type: object
+      required: [events, next_after]
+      properties:
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/Event'
+        next_after:
+          type: integer
+          format: int64
+          description: The after to send next. It never passes an event younger than ten seconds, which a number written just before it may still be waiting behind.
     WebhookWithSecret:
       type: object
       required: [url, secret, created_at]
