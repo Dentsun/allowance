@@ -63,7 +63,7 @@ flowchart LR
 
 **Surfaces.**
 - MCP at `/mcp`, outside `/v1`, authenticated by the agent's key. Six tools: `get_budget`, `pay_x402`, `pay_checkout`, `list_purchases`, `start_task`, `finish_task`. None takes an amount, a payee, a card or an address.
-- REST under `/v1`: owners, sessions, agents and their rules, the issuer link and its allocations and returns, balances, purchases, withdrawals, tasks, the activity log (also as server-sent events), and issuer connections. The contract is `internal/api/openapi.yaml`.
+- REST under `/v1`: owners, sessions, agents and their rules, the issuer link and its allocations and returns, balances, purchases, withdrawals, tasks, the activity log (also as server-sent events), purchase events (paged by sequence number), and issuer connections. The contract is `internal/api/openapi.yaml`.
 - Runner routes under `/runner`: claim a queued task, and report a step's cost.
 - Pages: sign-up, log-in, the agents overview, each agent's page and the connections page. They work without JavaScript; only the live log needs a small script.
 - `allowancectl`, for the owner's terminal.
