@@ -27,3 +27,4 @@ Each holds at all times and has a test. [`docs/acceptance.md`](docs/acceptance.m
 - Money is `int64` micros (1 USD is 1,000,000 micros). No floats. Amounts in JSON are decimal strings with a currency.
 - One owner's data is never readable or changeable by another owner. Every query filters on the owner.
 - Outside effects follow intent before effect: record what is about to happen, then act, with a key the other side can dedupe on.
+- Outside local mode, a URL from the agent or an owner (a seller or shop host the operator did not list, a webhook) goes through the connect-time address check in `internal/netguard`; a URL from the operator's configuration does not (ADRs 0091 and 0098).

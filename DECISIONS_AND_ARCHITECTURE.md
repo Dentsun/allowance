@@ -40,7 +40,7 @@ The bar for the whole ecosystem: this is a portfolio project on testnet with no 
 | `cmd/resetdemo` | The nightly hosted reset (in the gateway image) |
 | `cmd/fakeissuer` | The fake Drizzle-shaped issuer, for the end-to-end tests |
 
-Packages: `internal/mcp` (the agent tools and the task gate), `internal/api` (REST, runner routes, idempotency, rate limits), `internal/web` (the pages, which call the API in process), `internal/budget` (rules, check-and-reserve, the balance reader), `internal/purchases` (payments, card checkout, the reconciler, withdrawals, the faucet, refunds), `internal/tasks`, `internal/links` and `internal/connections` (the issuer link and its background check), `internal/wallet` and `internal/x402` (keys, EIP-3009 signing, the relayer, the x402 client), `internal/issuer` (the issuer interface, with `drizzle`, `fake` and `issuertest`), `internal/db` (sqlc over `db/migrations`), `internal/ratelimit`, `internal/secretscan`, `internal/telemetry`, `internal/scenario` and `internal/brain` (the two runners), `internal/reasons` (the decline reasons).
+Packages: `internal/mcp` (the agent tools and the task gate), `internal/api` (REST, runner routes, idempotency, rate limits), `internal/web` (the pages, which call the API in process), `internal/budget` (rules, check-and-reserve, the balance reader), `internal/purchases` (payments, card checkout, the reconciler, withdrawals, the faucet, refunds), `internal/tasks`, `internal/links` and `internal/connections` (the issuer link and its background check), `internal/wallet` and `internal/x402` (keys, EIP-3009 signing, the relayer, the x402 client), `internal/issuer` (the issuer interface, with `drizzle`, `fake` and `issuertest`), `internal/db` (sqlc over `db/migrations`), `internal/ratelimit`, `internal/netguard` (the connect-time address check for webhooks and agent-named sellers), `internal/secretscan`, `internal/telemetry`, `internal/scenario` and `internal/brain` (the two runners), `internal/reasons` (the decline reasons).
 
 ```mermaid
 flowchart LR
@@ -53,7 +53,7 @@ flowchart LR
     Services --> DB[("PostgreSQL<br/>internal/db")]
     Services --> Wallet["internal/wallet, internal/x402<br/>signing and balances"]
     Services --> Issuer["internal/issuer/drizzle<br/>sub-accounts, card, balance"]
-    Services --> Peers["sellers, shops and<br/>payment providers over HTTP"]
+    Services --> Peers["sellers, shops and<br/>payment providers over HTTP<br/>(agent-named hosts address-checked)"]
     Wallet --> Chain["USDC chain RPC<br/>Anvil or Base Sepolia"]
     Issuer --> DrizzleAPI["Drizzle accounts API"]
     Background["background loops<br/>reconciler, task sweep, issuer check,<br/>link sync and link recovery"] --> Services
@@ -89,7 +89,7 @@ flowchart LR
 
 **Hosted mode** (ADRs 0053 to 0055, 0059 to 0062 and 0064). `ALLOWANCE_HOSTED` turns on the public demo and fails closed: the gateway refuses to start with a model key set, or without an `https` public URL. The session cookie is always `Secure`. The LLM runner refuses to run. A testnet faucet pool grants each new agent 2.00 USDC, capped per day. The deployment is a Kustomize base with its own Postgres and one replica. Each night a CronJob sweeps the agents' wallets back to the faucet pool and rebuilds the schema, and another runs the demo agent.
 
-**Known limits.** Test money by default, real money only behind `ALLOWANCE_REAL_MONEY` (ADR 0087), and not audited. Wallet keys are in a software keystore. Seller URLs have no private-address guard (ADR 0018). Rate limits assume one gateway replica. Card numbers in the gateway are synthetic numbers only. CI runs the fast job on pull requests into `dev` and `main` and the Docker jobs only on `main` or by hand (ADR 0066), so the full per-task checks run locally. The nightly reset does not scale the gateway down by itself yet (ADR 0060).
+**Known limits.** Test money by default, real money only behind `ALLOWANCE_REAL_MONEY` (ADR 0087), and not audited. Wallet keys are in a software keystore. A seller host the agent names is refused at connect time on a non-public address outside local mode, unless the operator lists it (ADR 0098); in local mode it is not checked. Rate limits assume one gateway replica. Card numbers in the gateway are synthetic numbers only. CI runs the fast job on pull requests into `dev` and `main` and the Docker jobs only on `main` or by hand (ADR 0066), so the full per-task checks run locally. The nightly reset does not scale the gateway down by itself yet (ADR 0060).
 
 ## 3. Decision log
 
@@ -226,7 +226,7 @@ Settled in drizzle-and-pour on 2026-12-04:
 - A prompt injection finds a path no rule covers. Seller text is treated as data, and the tools take no amount, payee or address.
 - Wallet keys in the software keystore could leak. Testnet money only.
 - Card numbers held by the gateway look like bad practice. The numbers are synthetic, and they stay sealed.
-- Seller URLs have no private-address guard (ADR 0018), so a seller could point the gateway at an internal address.
+- A seller could try to point the gateway at an internal address. Outside local mode a host the agent names is checked at connect time, so it cannot reach a private, loopback or link-local address the operator did not list (ADR 0098).
 - Rate limits and the reconciler run in one process. A second gateway replica would split the limits and needs a design first (ADR 0056).
 - x402 and MCP SDKs keep changing.
 - The design spec is private (ADR 0002), so the public docs can drift from it. The git hooks are local only (ADR 0003).
