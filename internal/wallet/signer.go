@@ -3,7 +3,9 @@ package wallet
 import (
 	"context"
 	"crypto/ecdsa"
+	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/ethereum/go-ethereum/crypto"
 )
@@ -80,4 +82,42 @@ func NewKeySigner(key *ecdsa.PrivateKey) Signer { return keySigner{key} }
 
 func (s keySigner) SignHash(_ context.Context, _ string, digest [32]byte) ([]byte, error) {
 	return crypto.Sign(digest[:], s.key)
+}
+
+// ErrOwnerSigns is a request to sign for an owner-held wallet: the gateway holds no key for it, and only the payment
+// signature the owner sent can pay from it (ADR 0099).
+var ErrOwnerSigns = errors.New("wallet: the owner signs for this wallet; the gateway holds no key")
+
+// KeyRef is an agent's stored key reference, or the empty one an owner-held wallet has, which the routing signer refuses.
+func KeyRef(ref *string) string {
+	if ref == nil {
+		return ""
+	}
+	return *ref
+}
+
+type routingSigner struct {
+	gateway   Signer
+	providers map[string]Signer
+}
+
+// NewRoutingSigner routes each call by its reference (ADR 0099): <provider>:<account> to that provider's signer, an
+// empty reference to ErrOwnerSigns, and any other to gateway, the software signer of the sealed wallet keys.
+func NewRoutingSigner(gateway Signer, providers map[string]Signer) Signer {
+	return routingSigner{gateway, providers}
+}
+
+func (s routingSigner) SignHash(ctx context.Context, ref string, digest [32]byte) ([]byte, error) {
+	if ref == "" {
+		return nil, ErrOwnerSigns
+	}
+	provider, _, ok := strings.Cut(ref, ":")
+	if !ok {
+		return s.gateway.SignHash(ctx, ref, digest)
+	}
+	p, found := s.providers[provider]
+	if !found {
+		return nil, fmt.Errorf("wallet: no signer for provider %q", provider)
+	}
+	return p.SignHash(ctx, ref, digest)
 }
