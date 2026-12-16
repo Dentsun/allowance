@@ -587,10 +587,11 @@ func (s *server) removeWebhook(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	}
-	switch status, body := s.call(r, http.MethodDelete, "/v1/webhook", token, formKey(r), nil); {
-	case status == http.StatusNoContent:
+	status, body := s.call(r, http.MethodDelete, "/v1/webhook", token, formKey(r), nil)
+	switch status {
+	case http.StatusNoContent:
 		s.showConnections(w, r, token, connectionsPage{Notice: "Webhook removed."})
-	case status == http.StatusUnauthorized:
+	case http.StatusUnauthorized:
 		s.clearSession(w, r)
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 	default:

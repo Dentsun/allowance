@@ -19,7 +19,7 @@ The model never supplies an amount, a payee, a card number or an address. A paym
 - **Send the owner's checkout profile to the shop.** The owner saves a name and delivery address once. The gateway sends it to the shop only after the rules pass, so the model never handles the address.
 - **Run tasks with limits.** An owner queues a goal, or the agent opens one. Each task has a step, time and cost limit, and shows what it spent and what its model calls cost.
 - **Keep a live, redacted activity log.** One row per tool call, insert-only, with keys, tokens and card numbers removed.
-- **Show it in pages.** Sign-up, agents, one page per agent with a "Left to spend today" strip, wallets, and connections and profile when a card issuer is configured. They work without JavaScript.
+- **Show it in pages.** Sign-up, agents, one page per agent with a "Left to spend today" strip, wallets, a connections page (the card issuer link when one is configured, and the webhook unless the gateway is hosted), and a profile page when a card issuer is configured. They work without JavaScript.
 - **Run an agent from your own Claude.** The agent page has a "Run this agent" panel with the commands to point Claude Code at the gateway, so the gateway needs no model key.
 - **Withdraw and refund.** The owner can withdraw USDC from an agent's wallet. Shop refunds are read back from the shop.
 - **Three ways in.** A REST API for owners, the pages, and `allowancectl`, a terminal client. Agents use MCP.
