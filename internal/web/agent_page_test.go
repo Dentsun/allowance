@@ -1370,10 +1370,14 @@ func TestAgentPage_B25_WaitingPanelReadsByStatus(t *testing.T) {
 func TestAgentPage_ShowsTheCustodyKind(t *testing.T) {
 	for kind, want := range map[string]string{"gateway": "The gateway holds this wallet", "owner": "You hold this wallet"} {
 		g := newAgentRig(t)
-		g.api.agent = strings.Replace(agentJSON, `"key_prefix"`, `"wallet_custody":"`+kind+`","key_prefix"`, 1)
+		g.api.agent = strings.Replace(strings.Replace(agentJSON, `"key_prefix"`, `"wallet_custody":"`+kind+`","key_prefix"`, 1), `"version":3`, `"confirm":"always","version":3`, 1)
 		rec := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie)
 		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), want) {
 			t.Errorf("%s: %d, want the page to say %q", kind, rec.Code, want)
+		}
+		// The rules form sends the agent's own setting back, so saving other rules keeps an owner-held agent at always.
+		if !strings.Contains(rec.Body.String(), `<option value="always" selected>`) {
+			t.Errorf("%s: the rules form does not keep confirm always selected", kind)
 		}
 	}
 }
