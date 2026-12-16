@@ -39,7 +39,7 @@ func newRig(t *testing.T) *rig {
 		t.Fatal(err)
 	}
 	u := uuid.NewString()
-	a, err := q.CreateAgent(ctx, db.CreateAgentParams{OwnerID: owner.ID, Name: "a", KeyHash: []byte(u), KeyPrefix: "alw_test", WalletAddress: "0x" + u, WalletKeyRef: u})
+	a, err := q.CreateAgent(ctx, db.CreateAgentParams{OwnerID: owner.ID, Name: "a", KeyHash: []byte(u), KeyPrefix: "alw_test", WalletAddress: "0x" + u, WalletKeyRef: &u, WalletCustody: "gateway"})
 	if err != nil {
 		t.Fatal(err)
 	}

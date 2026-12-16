@@ -93,6 +93,12 @@ func isUniqueViolation(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == uniqueViolation
 }
 
+// isConstraint reports whether err is a unique violation of the named constraint.
+func isConstraint(err error, name string) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == uniqueViolation && pgErr.ConstraintName == name
+}
+
 // CreateOwner signs an owner up.
 func (s *server) CreateOwner(w http.ResponseWriter, r *http.Request, _ CreateOwnerParams) {
 	var in Credentials

@@ -305,6 +305,27 @@ func (e TaskCreateBrain) Valid() bool {
 	}
 }
 
+// Defines values for WalletCustody.
+const (
+	WalletCustodyGateway  WalletCustody = "gateway"
+	WalletCustodyOwner    WalletCustody = "owner"
+	WalletCustodyProvider WalletCustody = "provider"
+)
+
+// Valid indicates whether the value is a known member of the WalletCustody enum.
+func (e WalletCustody) Valid() bool {
+	switch e {
+	case WalletCustodyGateway:
+		return true
+	case WalletCustodyOwner:
+		return true
+	case WalletCustodyProvider:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for WithdrawalStatus.
 const (
 	WithdrawalStatusConfirmed WithdrawalStatus = "confirmed"
@@ -382,6 +403,9 @@ type Agent struct {
 
 	// WalletAddress The agent's own wallet, 0x plus 40 hex digits, EIP-55 checksummed.
 	WalletAddress string `json:"wallet_address"`
+
+	// WalletCustody Who holds the wallet's key, fixed when the agent is created. gateway: the gateway holds it and signs. owner: the owner holds it; every purchase waits for a confirmation and withdrawals are refused. provider: a key custody provider holds it (not offered yet).
+	WalletCustody WalletCustody `json:"wallet_custody"`
 }
 
 // AgentStatus defines model for Agent.Status.
@@ -405,6 +429,9 @@ type AgentCreate struct {
 	// Name 1 to 100 characters.
 	Name  string     `json:"name"`
 	Rules RulesInput `json:"rules"`
+
+	// Wallet Optional. Without it the agent is gateway-held.
+	Wallet *WalletInput `json:"wallet,omitempty"`
 }
 
 // AgentIssuer defines model for AgentIssuer.
@@ -464,6 +491,9 @@ type AgentWithKey struct {
 
 	// WalletAddress The agent's own wallet, 0x plus 40 hex digits, EIP-55 checksummed.
 	WalletAddress string `json:"wallet_address"`
+
+	// WalletCustody Who holds the wallet's key, fixed when the agent is created. gateway: the gateway holds it and signs. owner: the owner holds it; every purchase waits for a confirmation and withdrawals are refused. provider: a key custody provider holds it (not offered yet).
+	WalletCustody WalletCustody `json:"wallet_custody"`
 }
 
 // AgentWithKeyStatus defines model for AgentWithKey.Status.
@@ -512,7 +542,7 @@ type Credentials struct {
 type Error struct {
 	Message string `json:"message"`
 
-	// Reason One of invalid_request, unauthorized, invalid_credentials, not_found, method_not_allowed, email_taken, agent_closed, idempotency_conflict, precondition_failed, request_too_large, connection_rejected, missing_scope, account_not_single, connection_in_use, issuer_unavailable, no_connection, already_connected, not_connected, issuer_conflict, insufficient_funds, task_open, task_not_open, balance_unavailable, insufficient_wallet_funds, withdrawals_off, webhooks_off, chain_unavailable, internal_error.
+	// Reason One of invalid_request, unauthorized, invalid_credentials, not_found, method_not_allowed, email_taken, agent_closed, idempotency_conflict, precondition_failed, request_too_large, connection_rejected, missing_scope, account_not_single, connection_in_use, issuer_unavailable, no_connection, already_connected, not_connected, issuer_conflict, insufficient_funds, task_open, task_not_open, balance_unavailable, insufficient_wallet_funds, withdrawals_off, webhooks_off, chain_unavailable, wallet_address_taken, custody_not_offered, confirm_must_be_always, wallet_not_gateway_held, internal_error.
 	Reason string `json:"reason"`
 }
 
@@ -850,6 +880,18 @@ type WalletBalance struct {
 	Reserved string `json:"reserved"`
 }
 
+// WalletCustody Who holds the wallet's key, fixed when the agent is created. gateway: the gateway holds it and signs. owner: the owner holds it; every purchase waits for a confirmation and withdrawals are refused. provider: a key custody provider holds it (not offered yet).
+type WalletCustody string
+
+// WalletInput Optional. Without it the agent is gateway-held.
+type WalletInput struct {
+	// Address Required with custody owner and refused with any other kind: the owner's wallet, 0x plus 40 hex digits, all lower case, all upper case or with a valid EIP-55 checksum, and not used by any other agent. With custody owner, rules.confirm must be always, or left out (it then defaults to always).
+	Address *string `json:"address,omitempty"`
+
+	// Custody Who holds the wallet's key, fixed when the agent is created. gateway: the gateway holds it and signs. owner: the owner holds it; every purchase waits for a confirmation and withdrawals are refused. provider: a key custody provider holds it (not offered yet).
+	Custody WalletCustody `json:"custody"`
+}
+
 // Webhook defines model for Webhook.
 type Webhook struct {
 	CreatedAt time.Time `json:"created_at"`
@@ -913,6 +955,9 @@ type Issuer = string
 
 // TaskId defines model for TaskId.
 type TaskId = openapi_types.UUID
+
+// ConfirmMustBeAlways defines model for ConfirmMustBeAlways.
+type ConfirmMustBeAlways = Error
 
 // ConflictAgentOrKey defines model for ConflictAgentOrKey.
 type ConflictAgentOrKey = Error

@@ -48,7 +48,7 @@ type GetWithdrawalToSubmitRow struct {
 	ValidBefore    time.Time
 	UpdatedAt      time.Time
 	WalletAddress  string
-	WalletKeyRef   string
+	WalletKeyRef   *string
 }
 
 func (q *Queries) GetWithdrawalToSubmit(ctx context.Context, id uuid.UUID) (GetWithdrawalToSubmitRow, error) {

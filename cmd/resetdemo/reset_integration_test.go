@@ -110,7 +110,7 @@ func (f *fixture) agent(micros int64) string {
 	}
 	f.withPool(func(q *db.Queries, _ *pgxpool.Pool) {
 		ctx := context.Background()
-		a, err := q.CreateAgent(ctx, db.CreateAgentParams{OwnerID: f.owner, Name: "a", KeyHash: []byte(ref), KeyPrefix: "alw_test", WalletAddress: key.Address, WalletKeyRef: ref})
+		a, err := q.CreateAgent(ctx, db.CreateAgentParams{OwnerID: f.owner, Name: "a", KeyHash: []byte(ref), KeyPrefix: "alw_test", WalletAddress: key.Address, WalletKeyRef: &ref, WalletCustody: "gateway"})
 		if err == nil {
 			err = q.CreateWalletKey(ctx, db.CreateWalletKeyParams{Ref: ref, AgentID: a.ID, KeyEnc: sealed})
 		}
@@ -203,6 +203,30 @@ func TestReset_SweepsWalletsBeforeRebuild(t *testing.T) {
 	}
 	if n := f.count("agents"); n != 0 {
 		t.Errorf("%d agents after the reset, want none", n)
+	}
+}
+
+// ADR 0099: the reset holds no key for an owner-held wallet; it sweeps the gateway-held ones and leaves the owner's
+// money where it is.
+func TestReset_LeavesOwnerHeldWalletsAlone(t *testing.T) {
+	f := newFixture(t)
+	f.agent(3 * unit)
+	key, err := wallet.NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.withPool(func(q *db.Queries, _ *pgxpool.Pool) {
+		if _, err := q.CreateAgent(context.Background(), db.CreateAgentParams{OwnerID: f.owner, Name: "held", KeyHash: []byte(key.Address), KeyPrefix: "alw_test", WalletAddress: key.Address, WalletCustody: "owner"}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	f.anvil.Mint(t, key.Address, 4*unit)
+	s := f.run(options{pollEvery: 100 * time.Millisecond})
+	if want := (summary{Swept: 1, SweptMicro: 3 * unit}); s != want {
+		t.Errorf("summary %+v, want %+v", s, want)
+	}
+	if got := f.anvil.BalanceOf(t, key.Address); got != 4*unit {
+		t.Errorf("the owner's wallet holds %d, want its 4 USDC untouched", got)
 	}
 }
 

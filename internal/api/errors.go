@@ -36,6 +36,10 @@ const (
 	reasonWithdrawalsOff      = "withdrawals_off"
 	reasonWebhooksOff         = "webhooks_off"
 	reasonChainUnavailable    = "chain_unavailable"
+	reasonWalletAddressTaken  = "wallet_address_taken"
+	reasonCustodyNotOffered   = "custody_not_offered"
+	reasonConfirmAlways       = "confirm_must_be_always"
+	reasonNotGatewayHeld      = "wallet_not_gateway_held"
 	reasonTooManySignups      = "too_many_signups"
 	reasonTooManyLogins       = "too_many_logins"
 	reasonTooManyCalls        = "too_many_calls"
@@ -72,6 +76,10 @@ var messages = map[string]string{ //nolint:gosec // fixed sentences, not credent
 	reasonWithdrawalsOff:      "Withdrawals are not available on this gateway.",
 	reasonWebhooksOff:         "Webhooks are not available on this gateway.",
 	reasonChainUnavailable:    "The chain could not be read. Try again.",
+	reasonWalletAddressTaken:  "Another agent already uses this wallet address.",
+	reasonCustodyNotOffered:   "This gateway does not offer this custody kind.",
+	reasonConfirmAlways:       "This agent's wallet is owner-held, so every purchase waits for a confirmation: confirm can only be always.",
+	reasonNotGatewayHeld:      "This agent's wallet is owner-held: the gateway holds no key for it and cannot sign for it.",
 	reasonTooManySignups:      "Too many sign-ups from this address. Try again later.",
 	reasonTooManyLogins:       "Too many log-in attempts. Try again later.",
 	reasonTooManyCalls:        "Too many calls from this agent. Try again later.",

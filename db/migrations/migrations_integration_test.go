@@ -5,6 +5,7 @@ package migrations_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -349,6 +350,62 @@ func TestSchema_Integration_SafetyConstraints(t *testing.T) {
 		}
 		if got := sqlState(err); got != c.code {
 			t.Errorf("%s: SQLSTATE %q (%v), want %s", c.name, got, err, c.code)
+		}
+	}
+}
+
+// ADR 0099: the agents already written are gateway-held and keep their key reference; an owner-held agent has no key
+// reference, and the other kinds always have one.
+func TestMigration_WalletCustody_ExistingAgentsAreGateway(t *testing.T) {
+	ctx := context.Background()
+	pool := dbtest.New(t)
+	if _, err := pool.Exec(ctx, `drop schema public cascade; create schema public;`); err != nil {
+		t.Fatal(err)
+	}
+	sqlDB := stdlib.OpenDBFromPool(pool)
+	defer func() { _ = sqlDB.Close() }()
+	p, err := goose.NewProvider(goose.DialectPostgres, sqlDB, migrations.FS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.UpTo(ctx, 13); err != nil {
+		t.Fatal(err)
+	}
+	var owner string
+	if err := pool.QueryRow(ctx, `insert into owners (email, password_hash) values ('a@b.co', 'x') returning id`).Scan(&owner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into agents (owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref)
+		values ($1, 'bot', '\x01', 'alw_', '0x01', 'ref')`, owner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.UpTo(ctx, 14); err != nil {
+		t.Fatal(err)
+	}
+	var custody, ref string
+	if err := pool.QueryRow(ctx, `select wallet_custody, wallet_key_ref from agents`).Scan(&custody, &ref); err != nil {
+		t.Fatal(err)
+	}
+	if custody != "gateway" || ref != "ref" {
+		t.Fatalf("existing agent: custody %q ref %q, want gateway and its old ref", custody, ref)
+	}
+	insert := `insert into agents (owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, wallet_custody)
+		values ($1, 'b', $2, 'alw_', $3, $4, $5)`
+	cases := []struct {
+		name, custody string
+		ref           *string
+		code          string
+	}{
+		{"owner-held with no key", "owner", nil, ""},
+		{"owner-held with a key", "owner", &ref, "23514"},
+		{"gateway-held with no key", "gateway", nil, "23514"},
+		{"provider-held with no account", "provider", nil, "23514"},
+		{"an unknown kind", "bank", &ref, "23514"},
+	}
+	for i, c := range cases {
+		_, err := pool.Exec(ctx, insert, owner, []byte{byte(i + 2)}, fmt.Sprintf("0x%02d", i+2), c.ref, c.custody)
+		if got := sqlState(err); got != c.code {
+			t.Errorf("%s: SQLSTATE %q (%v), want %q", c.name, got, err, c.code)
 		}
 	}
 }

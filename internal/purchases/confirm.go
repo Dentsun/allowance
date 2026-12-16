@@ -18,6 +18,7 @@ import (
 	"github.com/Dentsun/allowance/internal/events"
 	"github.com/Dentsun/allowance/internal/links"
 	"github.com/Dentsun/allowance/internal/reasons"
+	"github.com/Dentsun/allowance/internal/wallet"
 	"github.com/Dentsun/allowance/internal/x402"
 )
 
@@ -264,7 +265,8 @@ func reoffer(reply sellerReply, network, asset string) (x402.PaymentRequired, x4
 }
 
 // ConfirmIn is the owner's yes, on the caller's queries: it locks the agent, refuses while the agent is frozen, closed or
-// past its expiry (the purchase keeps waiting), and moves the purchase from awaiting_confirmation back to reserved,
+// past its expiry (the purchase keeps waiting), refuses a wallet payment from an owner-held wallet with
+// wallet.ErrOwnerSigns (the gateway has nothing to sign it with; it keeps waiting), and moves the purchase from awaiting_confirmation back to reserved,
 // stamping confirmed_at and updated_at, only while its wait has not run out. It does not start the payment: the caller
 // starts Resume once the transaction has committed. A purchase that is not the owner's is pgx.ErrNoRows.
 func ConfirmIn(ctx context.Context, q *db.Queries, now time.Time, owner, id uuid.UUID) error {
@@ -281,6 +283,9 @@ func ConfirmIn(ctx context.Context, q *db.Queries, now time.Time, owner, id uuid
 	}
 	if agent.Status != agents.StatusActive || (agent.ExpiresAt != nil && !now.Before(*agent.ExpiresAt)) {
 		return ErrAgentNotActive
+	}
+	if agent.WalletCustody == agents.CustodyOwner && row.Source == "wallet" {
+		return wallet.ErrOwnerSigns
 	}
 	_, err = q.ConfirmPurchase(ctx, db.ConfirmPurchaseParams{ID: id, Now: now})
 	if errors.Is(err, pgx.ErrNoRows) {

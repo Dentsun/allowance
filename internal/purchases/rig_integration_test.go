@@ -166,7 +166,8 @@ func newRigOn(t *testing.T, pool *pgxpool.Pool) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	signer := wallet.NewSoftwareSigner(walletKS, func(ctx context.Context, ref string) ([]byte, error) { return q.GetWalletKey(ctx, ref) })
+	// Routed as the gateway wires it, so an owner-held wallet that reaches a signing path is refused (ADR 0099).
+	signer := wallet.NewRoutingSigner(wallet.NewSoftwareSigner(walletKS, func(ctx context.Context, ref string) ([]byte, error) { return q.GetWalletKey(ctx, ref) }), nil)
 	chain := &faultChain{Chain: wallet.NewChain(anvil.Client, chaintest.ChainID, chaintest.Token, clk, signer)}
 	balance := &flakyBalance{inner: chain.Chain}
 	sealer, err := wallet.NewKeystore(testKey, "signed payments")
@@ -193,6 +194,9 @@ type agentOpts struct {
 	anySeller  bool
 	// confirmAbove is the owner's confirm setting in micros: nil never asks, 0 always asks, N asks above N.
 	confirmAbove *int64
+	// ownerHeld stores the wallet owner-held (ADR 0099): its address is the generated key's, and the gateway keeps no
+	// reference to it and no key row.
+	ownerHeld bool
 }
 
 // agent stores an agent with its own sealed wallet key, rules that allow the test seller and funds in its wallet.
@@ -221,8 +225,12 @@ func (r *rig) agent(o agentOpts) db.Agent {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	a, err := r.q.CreateAgent(ctx, db.CreateAgentParams{OwnerID: r.owner, Name: "a", KeyHash: []byte(ref), KeyPrefix: "alw_test", WalletAddress: key.Address, WalletKeyRef: ref, ExpiresAt: o.expires})
-	if err == nil {
+	keyRef, custody := &ref, "gateway"
+	if o.ownerHeld {
+		keyRef, custody = nil, "owner"
+	}
+	a, err := r.q.CreateAgent(ctx, db.CreateAgentParams{OwnerID: r.owner, Name: "a", KeyHash: []byte(ref), KeyPrefix: "alw_test", WalletAddress: key.Address, WalletKeyRef: keyRef, WalletCustody: custody, ExpiresAt: o.expires})
+	if err == nil && !o.ownerHeld {
 		err = r.q.CreateWalletKey(ctx, db.CreateWalletKeyParams{Ref: ref, AgentID: a.ID, KeyEnc: enc})
 	}
 	if err == nil {

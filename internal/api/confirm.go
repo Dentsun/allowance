@@ -11,6 +11,7 @@ import (
 	"github.com/Dentsun/allowance/internal/db"
 	"github.com/Dentsun/allowance/internal/money"
 	"github.com/Dentsun/allowance/internal/purchases"
+	"github.com/Dentsun/allowance/internal/wallet"
 )
 
 // ConfirmPurchase is the owner's yes to a waiting purchase. It answers 202 with the purchase at once; the payment starts
@@ -60,6 +61,8 @@ func (s *server) confirmFailed(w http.ResponseWriter, r *http.Request, what stri
 		writeError(w, http.StatusConflict, reasonPurchaseNotWaiting)
 	case errors.Is(err, purchases.ErrAgentNotActive):
 		writeError(w, http.StatusConflict, reasonAgentNotActive)
+	case errors.Is(err, wallet.ErrOwnerSigns):
+		writeError(w, http.StatusConflict, reasonNotGatewayHeld)
 	default:
 		writeInternal(w, r, what, err)
 	}

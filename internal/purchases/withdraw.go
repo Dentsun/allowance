@@ -9,6 +9,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/google/uuid"
 
+	"github.com/Dentsun/allowance/internal/agents"
 	"github.com/Dentsun/allowance/internal/budget"
 	"github.com/Dentsun/allowance/internal/db"
 	"github.com/Dentsun/allowance/internal/wallet"
@@ -26,10 +27,14 @@ const (
 // Withdraw records a pending withdrawal of amountMicro from the agent's wallet to to, or declines it when the wallet
 // balance less open reservations and pending withdrawals is below it (P2). The caller holds the agent row lock in q's
 // transaction and calls SubmitWithdrawal once that has committed: a send before the commit could move money for a
-// row that then rolls back. A withdrawal does not count against the daily limit.
+// row that then rolls back. A withdrawal does not count against the daily limit. An owner-held wallet is refused with
+// wallet.ErrOwnerSigns before anything is checked or recorded: the gateway cannot sign for it (ADR 0099).
 func (s *Service) Withdraw(ctx context.Context, q *db.Queries, agent db.Agent, to common.Address, amountMicro int64, idempotencyKey string) (db.Withdrawal, *budget.Decline, error) {
 	if s.relayer == nil {
 		return db.Withdrawal{}, nil, ErrWithdrawalsOff
+	}
+	if agent.WalletCustody == agents.CustodyOwner {
+		return db.Withdrawal{}, nil, wallet.ErrOwnerSigns
 	}
 	if amountMicro <= 0 || to == (common.Address{}) || idempotencyKey == "" {
 		return db.Withdrawal{}, nil, ErrInvalidInput
@@ -75,7 +80,7 @@ func (s *Service) SubmitWithdrawal(ctx context.Context, id uuid.UUID) error {
 		ValidBefore: uint64(w.ValidBefore.Unix()), //nolint:gosec // a stored time after 1970
 	}
 	copy(a.Nonce[:], w.Nonce)
-	sig, err := s.chain.SignAuthorization(ctx, w.WalletKeyRef, a)
+	sig, err := s.chain.SignAuthorization(ctx, wallet.KeyRef(w.WalletKeyRef), a)
 	if err != nil {
 		slog.ErrorContext(ctx, "withdrawal: could not sign; the reconciler fails it after its window", "withdrawal_id", id, "error", err)
 		return err
