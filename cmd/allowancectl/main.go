@@ -40,6 +40,7 @@ const usage = `usage: allowancectl <command>
   purchase confirm <id> | reject <id>        answer a purchase that waits for you
   webhook set <url>                          send purchase events to this URL; the signing secret is shown once
   webhook show | remove
+  events list [--after N]                    purchase events numbered above N (default 0), oldest first
   fund <wallet-address> <amount>             mint mock USDC on the local chain (demo only)
   quickstart                                 make an owner and a funded test agent, print the connect command (demo only)
 
@@ -86,6 +87,11 @@ func run(ctx context.Context, args []string, getenv func(string) string, out io.
 			return err
 		}
 		return webhookCommand(ctx, c, args[1], args[2:], out)
+	case args[0] == "events" && len(args) > 1 && args[1] == "list":
+		if err := c.Login(ctx, email, password); err != nil {
+			return err
+		}
+		return listEvents(ctx, c, args[2:], out)
 	case args[0] == "purchase" && len(args) == 3:
 		if err := c.Login(ctx, email, password); err != nil {
 			return err
@@ -151,6 +157,34 @@ func webhookCommand(ctx context.Context, c *ownerclient.Client, verb string, arg
 	default:
 		return errors.New(usage)
 	}
+	return nil
+}
+
+// listEvents prints a page of the owner's events and the --after that reads the next page.
+func listEvents(ctx context.Context, c *ownerclient.Client, args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("events list", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	after := fs.Int64("after", 0, "read the events numbered above this")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 || *after < 0 {
+		return errors.New(usage)
+	}
+	page, err := c.ListEvents(ctx, *after)
+	if err != nil {
+		return err
+	}
+	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	_, _ = fmt.Fprintln(w, "SEQ\tTYPE\tPURCHASE\tAMOUNT\tAT")
+	for _, ev := range page.Events {
+		p, _ := ev.Data.Purchase.(map[string]any)
+		_, _ = fmt.Fprintf(w, "%d\t%s\t%v\t%v %v\t%s\n", ev.Seq, ev.Type, p["id"], p["amount"], p["currency"], ev.CreatedAt.Format(time.RFC3339))
+	}
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(out, "next: allowancectl events list --after %d\n", page.NextAfter)
 	return nil
 }
 

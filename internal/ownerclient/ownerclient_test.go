@@ -149,3 +149,17 @@ func TestClient_ListActivity(t *testing.T) {
 		t.Fatalf("rows = %+v, %v", rows, err)
 	}
 }
+
+func TestClient_ListEvents(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/events" || r.URL.Query().Get("after") != "7" || r.Header.Get("Idempotency-Key") != "" {
+			t.Errorf("%s %s, want GET /v1/events?after=7 with no Idempotency-Key", r.Method, r.URL)
+		}
+		_, _ = w.Write([]byte(`{"events":[{"seq":8,"id":"0190a000-0000-7000-8000-000000000003","type":"purchase.approved","created_at":"2030-01-01T00:00:00Z","data":{"purchase":{"id":"p"}}}],"next_after":8}`))
+	}))
+	defer srv.Close()
+	page, err := New(srv.URL).ListEvents(context.Background(), 7)
+	if err != nil || len(page.Events) != 1 || page.Events[0].Seq != 8 || page.Events[0].Type != "purchase.approved" || page.NextAfter != 8 {
+		t.Fatalf("page = %+v, %v", page, err)
+	}
+}

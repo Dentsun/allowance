@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -141,6 +142,12 @@ func (c *Client) GetWebhook(ctx context.Context) (api.Webhook, error) {
 // DeleteWebhook removes the owner's webhook and gives up the events still waiting to be sent.
 func (c *Client) DeleteWebhook(ctx context.Context) error {
 	return c.do(ctx, http.MethodDelete, "/v1/webhook", nil, nil)
+}
+
+// ListEvents reads a page of the owner's purchase events numbered above after. Send the page's NextAfter as the next after.
+func (c *Client) ListEvents(ctx context.Context, after int64) (api.EventPage, error) {
+	var out api.EventPage
+	return out, c.do(ctx, http.MethodGet, "/v1/events?after="+strconv.FormatInt(after, 10), nil, &out)
 }
 
 // CreateAgent creates an agent. The reply holds the agent key, which the gateway shows only once.
