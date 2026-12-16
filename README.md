@@ -50,6 +50,7 @@ sequenceDiagram
     G->>X: request the URL with no payment
     X-->>G: 402 with the price and the payee
     G->>D: reserve the amount (rules, balance, daily limit)
+    G->>D: check the agent is still active
     G->>G: sign an EIP-3009 authorization
     G->>X: request the URL again with the payment
     X-->>G: 200 with the seller's reply
@@ -69,6 +70,7 @@ sequenceDiagram
     A->>G: pay_checkout(shop_url, checkout_session_id)
     G->>S: read the checkout session
     G->>D: reserve the total (rules and daily limit)
+    G->>D: check the agent is still active
     G->>S: update the session with the owner's buyer and address
     G->>P: one-time token for this merchant, session and amount
     G->>S: complete the session with the token

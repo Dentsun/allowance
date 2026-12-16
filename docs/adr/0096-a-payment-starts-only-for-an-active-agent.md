@@ -23,7 +23,7 @@ Freezing is the owner's stop button. It should stop everything that has not been
 ## Decision
 
 - The one statement that moves a purchase from `reserved` to `paying` also requires that the purchase's agent has the status `active` and is not past its expiry. It already refuses an unconfirmed purchase (P7); this is the same pattern.
-- A purchase refused there is declined with the reason a new purchase from that agent would get, and its reservation is released, with one event.
+- A purchase refused there is declined with the reason a new purchase from that agent would get, and its reservation is released, with one event. A closed agent has no reason of its own (a new purchase from it is refused before any rule runs), so its purchase is declined as `agent_frozen`, not retryable. (Added when built.)
 - The resumed payment and the first-time payment also check the agent before anything leaves the gateway (a signature, the owner's profile, a card token request). That check saves work and keeps the profile from a shop when the agent is frozen. The statement is what guarantees the property.
 - New safety property **P8: a frozen, closed or expired agent never starts a payment.** Its tests freeze and close an agent between a confirm and the payment, and between a reservation and the payment, on both rails, and check that the seller's paid call count stays zero.
 
