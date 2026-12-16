@@ -703,7 +703,7 @@ type PurchaseRail string
 // PurchaseSource defines model for Purchase.Source.
 type PurchaseSource string
 
-// PurchaseStatus defines model for Purchase.Status.
+// PurchaseStatus defines model for PurchaseStatus.
 type PurchaseStatus string
 
 // Rules defines model for Rules.
@@ -1030,6 +1030,9 @@ type RotateAgentKeyParams struct {
 
 // ListAgentPurchasesParams defines parameters for ListAgentPurchases.
 type ListAgentPurchasesParams struct {
+	// Status Only purchases with this status. A value that is not a status is a 400.
+	Status *PurchaseStatus `form:"status,omitempty" json:"status,omitempty"`
+
 	// Limit How many purchases to return, 1 to 100. Defaults to 50.
 	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
 }
@@ -2227,6 +2230,19 @@ func (siw *ServerInterfaceWrapper) ListAgentPurchases(w http.ResponseWriter, r *
 
 	// Parameter object where we will unmarshal all parameters from the context
 	var params ListAgentPurchasesParams
+
+	// ------------- Optional query parameter "status" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "status", r.URL.Query(), &params.Status, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "status"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "status", Err: err})
+		}
+		return
+	}
 
 	// ------------- Optional query parameter "limit" -------------
 

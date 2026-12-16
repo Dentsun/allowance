@@ -627,9 +627,17 @@ paths:
     get:
       operationId: listAgentPurchases
       summary: List one agent's purchases
-      description: Newest first by ID. Every purchase of the agent, whatever its status.
+      description: >
+        Newest first by ID. Every purchase of the agent, whatever its status, or only those with the status asked for;
+        the limit applies after the filter, so the page of waiting purchases never loses one to newer declines.
       parameters:
         - $ref: '#/components/parameters/Id'
+        - name: status
+          in: query
+          required: false
+          description: Only purchases with this status. A value that is not a status is a 400.
+          schema:
+            $ref: '#/components/schemas/PurchaseStatus'
         - name: limit
           in: query
           required: false
@@ -1621,6 +1629,9 @@ components:
         onboarded_at:
           type: string
           format: date-time
+    PurchaseStatus:
+      type: string
+      enum: [reserved, awaiting_confirmation, paying, approved, declined, expired, paid_no_delivery, refunded]
     Purchase:
       type: object
       required: [id, agent_id, seller_host, rail, source, amount, currency, status, reason, rule, subject, values, payment_ref, detail, created_at, updated_at]
@@ -1645,8 +1656,7 @@ components:
         currency:
           type: string
         status:
-          type: string
-          enum: [reserved, awaiting_confirmation, paying, approved, declined, expired, paid_no_delivery, refunded]
+          $ref: '#/components/schemas/PurchaseStatus'
         reason:
           type: string
           description: One of the fifteen reasons an agent is given, or empty when the purchase was not declined or failed.

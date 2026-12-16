@@ -469,13 +469,15 @@ func (q *Queries) ListExpiredConfirmations(ctx context.Context, now time.Time) (
 const listPurchasesForAgent = `-- name: ListPurchasesForAgent :many
 select p.id, p.agent_id, p.task_id, p.seller_host, p.rail, p.source, p.dedupe_key, p.amount_micro, p.currency, p.items, p.status, p.reason, p.payment_ref, p.order_id, p.raw, p.created_at, p.updated_at, p.confirm_by
 from purchases p join agents a on a.id = p.agent_id
-where p.agent_id = $1 and a.owner_id = $2 order by p.id desc limit $3
+where p.agent_id = $1 and a.owner_id = $2 and ($3::text is null or p.status = $3)
+order by p.id desc limit $4
 `
 
 type ListPurchasesForAgentParams struct {
-	AgentID uuid.UUID
-	OwnerID uuid.UUID
-	Limit   int32
+	AgentID  uuid.UUID
+	OwnerID  uuid.UUID
+	Status   *string
+	RowLimit int32
 }
 
 type ListPurchasesForAgentRow struct {
@@ -500,7 +502,12 @@ type ListPurchasesForAgentRow struct {
 }
 
 func (q *Queries) ListPurchasesForAgent(ctx context.Context, arg ListPurchasesForAgentParams) ([]ListPurchasesForAgentRow, error) {
-	rows, err := q.db.Query(ctx, listPurchasesForAgent, arg.AgentID, arg.OwnerID, arg.Limit)
+	rows, err := q.db.Query(ctx, listPurchasesForAgent,
+		arg.AgentID,
+		arg.OwnerID,
+		arg.Status,
+		arg.RowLimit,
+	)
 	if err != nil {
 		return nil, err
 	}
