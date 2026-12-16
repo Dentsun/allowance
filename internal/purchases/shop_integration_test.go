@@ -80,6 +80,7 @@ type testShop struct {
 	tokenStatus     int                 // a status the token call answers instead of minting; 0 means mint
 	onToken         func(*http.Request) // runs before a 201 token reply is written
 	onPaid          func(*http.Request) // runs after a complete is processed and before its reply is written
+	onRead          func(*http.Request) // runs before a session read is served, outside the lock
 }
 
 type shopSessionState struct {
@@ -419,6 +420,12 @@ func (s *testShop) sessionBody(sess *shopSessionState) map[string]any {
 }
 
 func (s *testShop) getSession(w http.ResponseWriter, r *http.Request, id string) {
+	s.mu.Lock()
+	onRead := s.onRead
+	s.mu.Unlock()
+	if onRead != nil {
+		onRead(r)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if r.Header.Get("API-Version") != "2026-04-17" {
