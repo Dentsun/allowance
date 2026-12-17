@@ -303,8 +303,7 @@ func TestCDP_SecretsNeverLogged(t *testing.T) {
 		"key secret base64":    base64.StdEncoding.EncodeToString(g.s.Key),
 		"wallet secret base64": base64.StdEncoding.EncodeToString(walletDER),
 		"key hex":              hex.EncodeToString(g.s.Key),
-		"key bytes":            fmt.Sprint(g.s.Key),
-		"key bytes in a list":  strings.Trim(fmt.Sprint([]byte(g.s.Key)), "[]"),
+		"key bytes":            strings.Trim(fmt.Sprintf("%d", []byte(g.s.Key)), "[]"),
 		"wallet D decimal":     g.s.WalletKey.D.String(),
 		"wallet D hex":         g.s.WalletKey.D.Text(16),
 		"provider text":        cdpfake.LeakMarker,
@@ -422,7 +421,7 @@ func TestCDP_NoRedirectFollowed(t *testing.T) {
 	}))
 	t.Cleanup(elsewhere.Close)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, elsewhere.URL+r.URL.Path, http.StatusTemporaryRedirect)
+		http.Redirect(w, r, elsewhere.URL+r.URL.Path, http.StatusTemporaryRedirect) //nolint:gosec // the redirect under test
 	}))
 	t.Cleanup(srv.Close)
 	c := cdp.New(settings(t, srv.URL), clock.NewFake(now))

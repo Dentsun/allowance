@@ -1199,7 +1199,7 @@ func TestConfig_CDP_SecretsParsedAndNeverPrinted(t *testing.T) {
 	}
 	secrets := map[string]string{
 		"key secret": s.keySecret, "wallet secret": s.walletSecret, "key hex": hex.EncodeToString(s.key),
-		"key bytes": strings.Trim(fmt.Sprint([]byte(s.key)), "[]"), "wallet D": s.walletKey.D.String(), "wallet D hex": s.walletKey.D.Text(16),
+		"key bytes": strings.Trim(fmt.Sprintf("%d", []byte(s.key)), "[]"), "wallet D": s.walletKey.D.String(), "wallet D hex": s.walletKey.D.Text(16),
 	}
 	for out, text := range outputs {
 		for secret, value := range secrets {
@@ -1225,7 +1225,7 @@ func TestConfig_CDP_URL(t *testing.T) {
 	}{
 		{name: "http outside local", url: "http://cdp.example/platform", bad: true},
 		{name: "http in local", env: "local", url: "http://cdpfake:8090/platform", want: "http://cdpfake:8090/platform"},
-		{name: "credentials", url: "https://u:p@cdp.example/platform", bad: true},
+		{name: "credentials", url: "https://u:p@cdp.example/platform", bad: true}, //nolint:gosec // a test URL, not a credential
 		{name: "query", url: "https://cdp.example/platform?x=1", bad: true},
 		{name: "fragment", url: "https://cdp.example/platform#x", bad: true},
 		{name: "trailing slash", url: "https://cdp.example/platform/", want: "https://cdp.example/platform"},
