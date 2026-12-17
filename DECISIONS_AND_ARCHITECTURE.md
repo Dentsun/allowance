@@ -40,7 +40,7 @@ The bar for the whole ecosystem: this is a portfolio project on testnet with no 
 | `cmd/resetdemo` | The nightly hosted reset (in the gateway image) |
 | `cmd/fakeissuer` | The fake Drizzle-shaped issuer, for the end-to-end tests |
 
-Packages: `internal/mcp` (the agent tools and the task gate), `internal/api` (REST, runner routes, idempotency, rate limits), `internal/web` (the pages, which call the API in process), `internal/budget` (rules, check-and-reserve, the balance reader), `internal/purchases` (payments, card checkout, the reconciler, withdrawals, the faucet, refunds), `internal/tasks`, `internal/links` and `internal/connections` (the issuer link and its background check), `internal/wallet` and `internal/x402` (keys, EIP-3009 signing, the relayer, the x402 client), `internal/issuer` (the issuer interface, with `drizzle`, `fake` and `issuertest`), `internal/db` (sqlc over `db/migrations`), `internal/ratelimit`, `internal/netguard` (the connect-time address check for webhooks and agent-named sellers), `internal/secretscan`, `internal/telemetry`, `internal/scenario` and `internal/brain` (the two runners), `internal/reasons` (the decline reasons).
+Packages: `internal/mcp` (the agent tools and the task gate), `internal/api` (REST, runner routes, idempotency, rate limits), `internal/web` (the pages, which call the API in process), `internal/budget` (rules, check-and-reserve, the balance reader), `internal/purchases` (payments, card checkout, the reconciler, withdrawals, the faucet, refunds), `internal/tasks`, `internal/links` and `internal/connections` (the issuer link and its background check), `internal/wallet` and `internal/x402` (keys, EIP-3009 signing, the relayer, the x402 client; `internal/wallet/cdp` is the Coinbase CDP custody adapter, with its fake in `cdpfake`), `internal/issuer` (the issuer interface, with `drizzle`, `fake` and `issuertest`), `internal/db` (sqlc over `db/migrations`), `internal/ratelimit`, `internal/netguard` (the connect-time address check for webhooks and agent-named sellers), `internal/secretscan`, `internal/telemetry`, `internal/scenario` and `internal/brain` (the two runners), `internal/reasons` (the decline reasons).
 
 ```mermaid
 flowchart LR
@@ -55,6 +55,7 @@ flowchart LR
     Services --> Issuer["internal/issuer/drizzle<br/>sub-accounts, card, balance"]
     Services --> Peers["sellers, shops and<br/>payment providers over HTTP<br/>(agent-named hosts address-checked)"]
     Wallet --> Chain["USDC chain RPC<br/>Anvil or Base Sepolia"]
+    Wallet -- "provider-held wallets" --> CDP["Coinbase CDP<br/>accounts and signing<br/>(optional)"]
     Issuer --> DrizzleAPI["Drizzle accounts API"]
     Background["background loops<br/>reconciler, task sweep, issuer check,<br/>link sync and link recovery"] --> Services
 ```
