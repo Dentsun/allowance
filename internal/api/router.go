@@ -50,7 +50,9 @@ type Deps struct {
 	ActivityPoll time.Duration
 	// Done ends every open activity stream when it closes, so a shutdown does not wait on them. Nil means never.
 	Done <-chan struct{}
-	// Withdrawals runs owner withdrawals from agent wallets. Nil makes a withdrawal answer 503 withdrawals_off.
+	// Withdrawals is the purchases service: it runs owner withdrawals from agent wallets, and serves an owner-held
+	// wallet's payment read and signed confirm (ADR 0100). Nil makes a withdrawal answer 503 withdrawals_off and those
+	// two answer 503 chain_unavailable.
 	Withdrawals *purchases.Service
 	// SignupLimit limits sign-ups per client address, the address read through TrustedProxies. AgentLimit limits each
 	// agent on the runner routes; the gateway gives /mcp the same one. Nil means no limit (ADR 0056).
