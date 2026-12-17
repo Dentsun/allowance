@@ -117,7 +117,7 @@ func TestAgentPage_OwnerHeld_ShowsSignAndConfirm(t *testing.T) {
 func TestAgentPage_OwnerHeld_GatewayHeldKeepsConfirm(t *testing.T) {
 	card := strings.Replace(waitingJSON(time.Now().Add(10*time.Minute)), `"source":"wallet"`, `"source":"card"`, 1)
 	for name, tc := range map[string]struct{ agent, purchase string }{
-		"a gateway-held wallet":       {agentJSON, waitingJSON(time.Now().Add(10 * time.Minute))},
+		"a gateway-held wallet":      {agentJSON, waitingJSON(time.Now().Add(10 * time.Minute))},
 		"an owner-held agent's card": {ownerHeldAgent(), card},
 	} {
 		g := newAgentRig(t)
@@ -166,7 +166,7 @@ func TestAgentPage_OwnerHeld_PaymentRoute(t *testing.T) {
 
 	g = newAgentRig(t)
 	g.api.purchaseAgent = "0190a000-0000-7000-8000-0000000000ff"
-	if rec := g.do(http.MethodGet, path, nil, g.cookie); rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "TransferWithAuthorization") || slices.Contains(g.api.calls,"GET /v1/purchases/"+waitingID+"/payment") {
+	if rec := g.do(http.MethodGet, path, nil, g.cookie); rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "TransferWithAuthorization") || slices.Contains(g.api.calls, "GET /v1/purchases/"+waitingID+"/payment") {
 		t.Errorf("another agent's purchase = %d %s", rec.Code, rec.Body)
 	}
 	if rec := g.do(http.MethodGet, path, nil, nil); rec.Code != http.StatusUnauthorized {
@@ -194,8 +194,8 @@ func TestAgentPage_OwnerHeld_ConfirmSendsTheSignature(t *testing.T) {
 	}
 
 	for name, form := range map[string]url.Values{
-		"no signature":      {"idem": {"k"}, "valid_before": {"1765000300"}},
-		"no expiry":         {"idem": {"k"}, "signature": {signature}},
+		"no signature":        {"idem": {"k"}, "valid_before": {"1765000300"}},
+		"no expiry":           {"idem": {"k"}, "signature": {signature}},
 		"an expiry no number": {"idem": {"k"}, "valid_before": {"soon"}, "signature": {signature}},
 	} {
 		g = newAgentRig(t)
