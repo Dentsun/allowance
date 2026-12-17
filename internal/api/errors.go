@@ -38,7 +38,8 @@ const (
 	reasonChainUnavailable     = "chain_unavailable"
 	reasonWalletAddressTaken   = "wallet_address_taken"
 	reasonCustodyNotOffered    = "custody_not_offered"
-	reasonConfirmAlways        = "confirm_must_be_always"
+	reasonCustodyUnavailable   = "custody_unavailable"
+	reasonConfirmAlways       = "confirm_must_be_always"
 	reasonNotGatewayHeld       = "wallet_not_gateway_held"
 	reasonSignatureRequired    = "signature_required"
 	reasonSignatureNotExpected = "signature_not_expected"
@@ -81,6 +82,7 @@ var messages = map[string]string{ //nolint:gosec // fixed sentences, not credent
 	reasonChainUnavailable:     "The chain could not be read. Try again.",
 	reasonWalletAddressTaken:   "Another agent already uses this wallet address.",
 	reasonCustodyNotOffered:    "This gateway does not offer this custody kind.",
+	reasonCustodyUnavailable:   "The custody provider could not be reached or answered with an error. Try again.",
 	reasonConfirmAlways:        "This agent's wallet is owner-held, so every purchase waits for a confirmation: confirm can only be always.",
 	reasonNotGatewayHeld:       "This agent's wallet is owner-held: the gateway holds no key for it and cannot sign for it.",
 	reasonSignatureRequired:    "This payment is from your own wallet: read it with GET /v1/purchases/{id}/payment, sign it and confirm with valid_before and signature.",

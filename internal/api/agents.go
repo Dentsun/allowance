@@ -109,7 +109,7 @@ func (s *server) CreateAgent(w http.ResponseWriter, r *http.Request, _ CreateAge
 		return
 	}
 	switch {
-	case custody == agents.CustodyProvider:
+	case custody == agents.CustodyProvider && s.custody == nil:
 		writeError(w, http.StatusConflict, reasonCustodyNotOffered)
 		return
 	case custody == agents.CustodyOwner && confirmGiven && !isAlways(confirm):
@@ -125,10 +125,18 @@ func (s *server) CreateAgent(w http.ResponseWriter, r *http.Request, _ CreateAge
 		writeInternal(w, r, "create agent: generate key", err)
 		return
 	}
-	// Only a gateway-held wallet has a key; an owner-held one is the owner's address and nothing more (ADR 0099).
+	// Made here, not by the database: a provider-held agent's account is named by it (ADR 0102).
+	agentID, err := uuid.NewV7()
+	if err != nil {
+		writeInternal(w, r, "create agent: make the ID", err)
+		return
+	}
+	// Only a gateway-held wallet has a key; an owner-held one is the owner's address and nothing more (ADR 0099), and a
+	// provider-held one is an account at the provider (ADR 0102).
 	var ref *string
 	var keyEnc []byte
-	if custody == agents.CustodyGateway {
+	switch custody {
+	case agents.CustodyGateway:
 		wk, err := wallet.NewKey()
 		if err != nil {
 			writeInternal(w, r, "create agent: generate wallet", err)
@@ -142,6 +150,19 @@ func (s *server) CreateAgent(w http.ResponseWriter, r *http.Request, _ CreateAge
 			writeInternal(w, r, "create agent: seal wallet key", err)
 			return
 		}
+	case agents.CustodyProvider:
+		// Before the first write: while the provider answers, the request holds only its own idempotency claim row.
+		providerAddress, providerRef, err := s.custody.CreateAccount(r.Context(), agentID)
+		switch {
+		case errors.Is(err, wallet.ErrProviderUnavailable):
+			slog.WarnContext(r.Context(), "create agent: the custody provider did not answer", "error", err)
+			writeError(w, http.StatusBadGateway, reasonCustodyUnavailable)
+			return
+		case err != nil:
+			writeInternal(w, r, "create agent: custody provider", err)
+			return
+		}
+		ref, address = &providerRef, providerAddress
 	}
 
 	q := s.q(r)
@@ -153,9 +174,9 @@ func (s *server) CreateAgent(w http.ResponseWriter, r *http.Request, _ CreateAge
 	}
 	agent, err := q.CreateAgent(r.Context(), db.CreateAgentParams{
 		OwnerID: owner, Name: name, KeyHash: key.Hash, KeyPrefix: key.Prefix,
-		WalletAddress: address, WalletKeyRef: ref, WalletCustody: custody, ExpiresAt: expires,
+		WalletAddress: address, WalletKeyRef: ref, WalletCustody: custody, ExpiresAt: expires, ID: &agentID,
 	})
-	if err == nil && ref != nil {
+	if err == nil && keyEnc != nil {
 		err = q.CreateWalletKey(r.Context(), db.CreateWalletKeyParams{Ref: *ref, AgentID: agent.ID, KeyEnc: keyEnc})
 	}
 	var row db.Rule

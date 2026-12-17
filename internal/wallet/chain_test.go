@@ -2,14 +2,9 @@ package wallet_test
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/ed25519"
-	"crypto/elliptic"
-	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"math/big"
-	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
@@ -466,18 +461,7 @@ func TestAuthorizationUsed_ErrorsAreNotCachedAndCarryNoURL(t *testing.T) {
 func cdpChain(t *testing.T) (*wallet.Chain, *cdpfake.Fake, *cdp.Client) {
 	t.Helper()
 	clk := clock.NewFake(time.Unix(1_800_000_000, 0))
-	_, apiKey, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	walletKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := cdpfake.New("test-key", apiKey.Public().(ed25519.PublicKey), &walletKey.PublicKey, clk)
-	srv := httptest.NewServer(f.Handler())
-	t.Cleanup(srv.Close)
-	client := cdp.New(cdp.Settings{KeyID: "test-key", Key: apiKey, WalletKey: walletKey, URL: srv.URL + "/platform"}, clk)
+	f, client := cdpfake.Serve(t, clk)
 	signer := wallet.NewRoutingSigner(fixedSigner{}, map[string]wallet.Signer{cdp.Name: client})
 	return wallet.NewChain(newFakeBackend(), chainID, common.HexToAddress(mockUSDC), clk, signer), f, client
 }

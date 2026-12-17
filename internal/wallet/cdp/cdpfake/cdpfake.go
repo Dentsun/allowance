@@ -8,6 +8,8 @@ import (
 	"bytes"
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -15,10 +17,12 @@ import (
 	"io"
 	"math/big"
 	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -27,6 +31,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Dentsun/allowance/internal/clock"
+	"github.com/Dentsun/allowance/internal/wallet/cdp"
 )
 
 // LeakMarker is in every error message the fake sends, so a test can assert provider text never escapes the adapter.
@@ -67,6 +72,25 @@ type Fake struct {
 func New(keyID string, apiKey ed25519.PublicKey, walletKey *ecdsa.PublicKey, clk clock.Clock) *Fake {
 	return &Fake{keyID: keyID, apiKey: apiKey, walletKey: walletKey, clk: clk,
 		byName: map[string]common.Address{}, keys: map[common.Address]*ecdsa.PrivateKey{}, replies: map[string]storedReply{}}
+}
+
+// Serve starts a fake with fresh keys behind a test server, closed when the test ends, and returns it with a client
+// pointed at it. clk must be the clock the test moves: the fake and the client both date tokens by it.
+func Serve(t *testing.T, clk clock.Clock) (*Fake, *cdp.Client) {
+	t.Helper()
+	_, apiKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	walletKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const keyID = "organizations/fake/apiKeys/fake"
+	f := New(keyID, apiKey.Public().(ed25519.PublicKey), &walletKey.PublicKey, clk)
+	srv := httptest.NewServer(f.Handler())
+	t.Cleanup(srv.Close)
+	return f, cdp.New(cdp.Settings{KeyID: keyID, Key: apiKey, WalletKey: walletKey, URL: srv.URL + "/platform"}, clk)
 }
 
 // Fail makes every call answer status, with LeakMarker in the error message; 0 turns it off.
