@@ -25,6 +25,11 @@ test('every page loads with no console errors and no CSP violation events', asyn
     problems.push(...seen.map((v) => `CSP violation on ${where}: ${v}`));
   };
 
+  // The agent page loads sign.js (ADR 0101); a script the policy blocked would show as a violation, one it never asked
+  // for as no response.
+  let signScript = 0;
+  page.on('response', (r) => { if (new URL(r.url()).pathname === '/static/sign.js') signScript = r.status(); });
+
   await page.goto('/signup');
   await check('/signup');
   await page.goto('/login');
@@ -36,6 +41,7 @@ test('every page loads with no console errors and no CSP violation events', asyn
   await continueToAgent(page, 'ui csp');
   await expect(page.locator('#activity-status')).toHaveText('Live.');
   await check('the agent page');
+  expect(signScript, 'the agent page loads /static/sign.js').toBe(200);
   // The body is hx-boosted, so this click is an htmx navigation the policy must allow; the agent page exists on every stack.
   await page.getByRole('link', { name: 'Wallets' }).click();
   await expect(heading(page, 'Wallets')).toBeVisible();
