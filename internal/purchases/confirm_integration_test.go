@@ -4,6 +4,7 @@ package purchases_test
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,11 +22,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Dentsun/allowance/internal/budget"
+	"github.com/Dentsun/allowance/internal/chaintest/ownersign"
 	"github.com/Dentsun/allowance/internal/db"
 	"github.com/Dentsun/allowance/internal/dbtest"
 	"github.com/Dentsun/allowance/internal/purchases"
 	"github.com/Dentsun/allowance/internal/reasons"
-	"github.com/Dentsun/allowance/internal/wallet"
 	"github.com/Dentsun/allowance/internal/x402"
 )
 
@@ -50,6 +51,73 @@ func (r *rig) confirmAt(owner, id uuid.UUID, now time.Time) error {
 
 // confirm is the owner's yes at the fake clock's time.
 func (r *rig) confirm(id uuid.UUID) error { return r.confirmAt(r.owner, id, r.clk.Now()) }
+
+// confirmSigned is the owner's yes with a signature, at the fake clock's time.
+func (r *rig) confirmSigned(id uuid.UUID, validBefore int64, sig string) error {
+	r.t.Helper()
+	ctx := context.Background()
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := r.svc.ConfirmSignedIn(ctx, db.New(tx), r.clk.Now(), r.owner, id, validBefore, sig); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// paymentToSign is the typed data the owner reads for a waiting purchase, at the fake clock's time.
+func (r *rig) paymentToSign(id uuid.UUID) []byte {
+	r.t.Helper()
+	ctx := context.Background()
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	td, err := r.svc.PaymentToSign(ctx, db.New(tx), r.clk.Now(), r.owner, id)
+	if err != nil {
+		r.t.Fatalf("PaymentToSign: %v", err)
+	}
+	raw, err := json.Marshal(td)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return raw
+}
+
+// ownerSigns reads the payment of a's purchase, lets edit change its message, and signs it with a's owner key. It
+// returns the message's validBefore and the signature.
+func (r *rig) ownerSigns(a db.Agent, id uuid.UUID, edit func(msg map[string]any)) (int64, string) {
+	r.t.Helper()
+	return signTypedData(r.t, r.ownerKey(a), r.paymentToSign(id), edit)
+}
+
+func signTypedData(t *testing.T, key *ecdsa.PrivateKey, typed []byte, edit func(msg map[string]any)) (int64, string) {
+	t.Helper()
+	var td map[string]any
+	if err := json.Unmarshal(typed, &td); err != nil {
+		t.Fatal(err)
+	}
+	msg := td["message"].(map[string]any)
+	if edit != nil {
+		edit(msg)
+	}
+	validBefore, err := strconv.ParseInt(msg["validBefore"].(string), 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(td)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig, err := ownersign.SignTypedData(key, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return validBefore, sig
+}
 
 func (r *rig) reject(id uuid.UUID) error {
 	r.t.Helper()
@@ -980,9 +1048,9 @@ func TestCloseAgentAndReject_B25_TwoWaitingPurchasesEndOnce(t *testing.T) {
 	}
 }
 
-// ADR 0099: an owner-held wallet's purchase waits whatever the rules say, and nothing signs for it. Until the owner can
-// send a signature, a confirm is refused and the purchase keeps waiting; one pushed past the confirm anyway is refused
-// by the signer, and the seller never sees a payment.
+// ADR 0099, P9: an owner-held wallet's purchase waits whatever the rules say, and the gateway never signs for it. A
+// confirm without the owner's signature is refused and the purchase keeps waiting; one pushed past the confirm anyway
+// has no signature to send, and the seller never sees a payment.
 func TestPay_OwnerHeld_ParksAndNeverSigns(t *testing.T) {
 	r := newRig(t)
 	s := newSeller(t, r.anvil)
@@ -992,8 +1060,8 @@ func TestPay_OwnerHeld_ParksAndNeverSigns(t *testing.T) {
 	if r.chain.signCount() != 0 || s.signed.Load() != 0 {
 		t.Fatalf("parking signed %d times, the seller saw %d payments", r.chain.signCount(), s.signed.Load())
 	}
-	if err := r.confirm(res.PurchaseID); !errors.Is(err, wallet.ErrOwnerSigns) {
-		t.Fatalf("confirm: %v, want ErrOwnerSigns", err)
+	if err := r.confirm(res.PurchaseID); !errors.Is(err, purchases.ErrSignatureRequired) {
+		t.Fatalf("confirm: %v, want ErrSignatureRequired", err)
 	}
 	if c := r.confirmRow(res.PurchaseID); c.Status != "awaiting_confirmation" || c.ConfirmedAt != nil {
 		t.Fatalf("after the refused confirm: %+v", c)
