@@ -542,7 +542,7 @@ type Credentials struct {
 type Error struct {
 	Message string `json:"message"`
 
-	// Reason One of invalid_request, unauthorized, invalid_credentials, not_found, method_not_allowed, email_taken, agent_closed, idempotency_conflict, precondition_failed, request_too_large, connection_rejected, missing_scope, account_not_single, connection_in_use, issuer_unavailable, no_connection, already_connected, not_connected, issuer_conflict, insufficient_funds, task_open, task_not_open, balance_unavailable, insufficient_wallet_funds, withdrawals_off, webhooks_off, chain_unavailable, wallet_address_taken, custody_not_offered, confirm_must_be_always, wallet_not_gateway_held, internal_error.
+	// Reason One of invalid_request, unauthorized, invalid_credentials, not_found, method_not_allowed, email_taken, agent_closed, idempotency_conflict, precondition_failed, request_too_large, connection_rejected, missing_scope, account_not_single, connection_in_use, issuer_unavailable, no_connection, already_connected, not_connected, issuer_conflict, insufficient_funds, task_open, task_not_open, balance_unavailable, insufficient_wallet_funds, withdrawals_off, webhooks_off, chain_unavailable, wallet_address_taken, custody_not_offered, confirm_must_be_always, wallet_not_gateway_held, signature_required, signature_not_expected, signature_invalid, internal_error.
 	Reason string `json:"reason"`
 }
 
@@ -618,10 +618,27 @@ type Owner struct {
 	Id              openapi_types.UUID `json:"id"`
 }
 
+// OwnerSignature The owner's signature of the payment that getPurchasePayment returns, and the expiry it was signed with.
+type OwnerSignature struct {
+	// Signature The 65-byte signature, v 0, 1, 27 or 28.
+	Signature string `json:"signature"`
+
+	// ValidBefore The signed validBefore, in seconds since 1970; 30 to 300 seconds ahead of the gateway's clock.
+	ValidBefore int64 `json:"valid_before"`
+}
+
 // OwnerUpdate defines model for OwnerUpdate.
 type OwnerUpdate struct {
 	// DeliveryAddress Empty, or 0x plus 40 hex digits. All lowercase or all uppercase is accepted and stored checksummed (EIP-55); mixed case must already match the checksum, or the request is a 400.
 	DeliveryAddress string `json:"delivery_address"`
+}
+
+// PaymentTypedData EIP-712 typed data of an EIP-3009 transferWithAuthorization, for eth_signTypedData_v4.
+type PaymentTypedData struct {
+	Domain      map[string]any `json:"domain"`
+	Message     map[string]any `json:"message"`
+	PrimaryType string         `json:"primaryType"`
+	Types       map[string]any `json:"types"`
 }
 
 // Profile defines model for Profile.
@@ -956,6 +973,9 @@ type Issuer = string
 // TaskId defines model for TaskId.
 type TaskId = openapi_types.UUID
 
+// ChainUnavailable defines model for ChainUnavailable.
+type ChainUnavailable = Error
+
 // ConfirmMustBeAlways defines model for ConfirmMustBeAlways.
 type ConfirmMustBeAlways = Error
 
@@ -985,6 +1005,9 @@ type NotFound = Error
 
 // RequestTooLarge defines model for RequestTooLarge.
 type RequestTooLarge = Error
+
+// SignatureRefused defines model for SignatureRefused.
+type SignatureRefused = Error
 
 // Unauthorized defines model for Unauthorized.
 type Unauthorized = Error
@@ -1208,6 +1231,9 @@ type UpdateOwnerJSONRequestBody = OwnerUpdate
 // PutProfileJSONRequestBody defines body for PutProfile for application/json ContentType.
 type PutProfileJSONRequestBody = ProfileInput
 
+// ConfirmPurchaseJSONRequestBody defines body for ConfirmPurchase for application/json ContentType.
+type ConfirmPurchaseJSONRequestBody = OwnerSignature
+
 // CreateSessionJSONRequestBody defines body for CreateSession for application/json ContentType.
 type CreateSessionJSONRequestBody = Credentials
 
@@ -1315,6 +1341,9 @@ type ServerInterface interface {
 	// ConfirmPurchase Confirm a purchase that is waiting for the owner
 	// (POST /v1/purchases/{id}/confirm)
 	ConfirmPurchase(w http.ResponseWriter, r *http.Request, id Id, params ConfirmPurchaseParams)
+	// GetPurchasePayment Read the payment an owner-held wallet signs
+	// (GET /v1/purchases/{id}/payment)
+	GetPurchasePayment(w http.ResponseWriter, r *http.Request, id Id)
 	// RejectPurchase Reject a purchase that is waiting for the owner
 	// (POST /v1/purchases/{id}/reject)
 	RejectPurchase(w http.ResponseWriter, r *http.Request, id Id, params RejectPurchaseParams)
@@ -1530,6 +1559,12 @@ func (_ Unimplemented) GetPurchase(w http.ResponseWriter, r *http.Request, id Id
 // ConfirmPurchase Confirm a purchase that is waiting for the owner
 // (POST /v1/purchases/{id}/confirm)
 func (_ Unimplemented) ConfirmPurchase(w http.ResponseWriter, r *http.Request, id Id, params ConfirmPurchaseParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetPurchasePayment Read the payment an owner-held wallet signs
+// (GET /v1/purchases/{id}/payment)
+func (_ Unimplemented) GetPurchasePayment(w http.ResponseWriter, r *http.Request, id Id) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -3024,6 +3059,32 @@ func (siw *ServerInterfaceWrapper) ConfirmPurchase(w http.ResponseWriter, r *htt
 	handler.ServeHTTP(w, r)
 }
 
+// GetPurchasePayment operation middleware
+func (siw *ServerInterfaceWrapper) GetPurchasePayment(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id Id
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetPurchasePayment(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // RejectPurchase operation middleware
 func (siw *ServerInterfaceWrapper) RejectPurchase(w http.ResponseWriter, r *http.Request) {
 
@@ -3435,6 +3496,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/v1/purchases/{id}/confirm", wrapper.ConfirmPurchase)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/v1/purchases/{id}/payment", wrapper.GetPurchasePayment)
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/v1/purchases/{id}/reject", wrapper.RejectPurchase)

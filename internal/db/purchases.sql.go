@@ -13,19 +13,23 @@ import (
 )
 
 const confirmPurchase = `-- name: ConfirmPurchase :one
-update purchases set status = 'reserved', confirmed_at = $1::timestamptz, updated_at = $1::timestamptz
-where id = $2 and status = 'awaiting_confirmation' and confirm_by > $1::timestamptz returning id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, signed_payment, raw, created_at, updated_at, request_hash, needs_confirmation, confirmed_at, confirm_by, confirm_state
+update purchases set status = 'reserved', confirmed_at = $1::timestamptz, updated_at = $1::timestamptz,
+  confirm_state = coalesce($2::bytea, confirm_state)
+where id = $3 and status = 'awaiting_confirmation' and confirm_by > $1::timestamptz returning id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, signed_payment, raw, created_at, updated_at, request_hash, needs_confirmation, confirmed_at, confirm_by, confirm_state
 `
 
 type ConfirmPurchaseParams struct {
-	Now time.Time
-	ID  uuid.UUID
+	Now          time.Time
+	ConfirmState []byte
+	ID           uuid.UUID
 }
 
 // The owner's yes. The new updated_at keeps the reconciler from expiring the purchase mid-payment. No row means the
-// purchase is not waiting or its wait is over.
+// purchase is not waiting or its wait is over. A signed confirm passes the re-sealed state with the owner's signature in
+// the same statement, so a losing confirm cannot overwrite the winner's; every other caller passes null and keeps the
+// stored state.
 func (q *Queries) ConfirmPurchase(ctx context.Context, arg ConfirmPurchaseParams) (Purchase, error) {
-	row := q.db.QueryRow(ctx, confirmPurchase, arg.Now, arg.ID)
+	row := q.db.QueryRow(ctx, confirmPurchase, arg.Now, arg.ConfirmState, arg.ID)
 	var i Purchase
 	err := row.Scan(
 		&i.ID,
@@ -183,8 +187,9 @@ type GetPurchaseRow struct {
 
 // Reads never select signed_payment, except GetPurchaseSignedPayment: only the checkout reconciler reads the sealed
 // payment token back, to replay the complete call it was sent with. Nor do they select confirm_state, the sealed state
-// a waiting purchase resumes from: it is never selected by a read the API or an event serializes, and only
-// GetConfirmedPurchase reads it, for the payment that starts after a confirm.
+// a waiting purchase resumes from: it is never selected by a read the API or an event serializes. GetConfirmedPurchase
+// reads it for the payment that starts after a confirm, and GetWaitingConfirmState for an owner-held wallet's payment
+// read and signed confirm; neither is serialized.
 func (q *Queries) GetPurchase(ctx context.Context, id uuid.UUID) (GetPurchaseRow, error) {
 	row := q.db.QueryRow(ctx, getPurchase, id)
 	var i GetPurchaseRow
@@ -337,6 +342,18 @@ func (q *Queries) GetPurchaseSignedPayment(ctx context.Context, id uuid.UUID) ([
 	var signed_payment []byte
 	err := row.Scan(&signed_payment)
 	return signed_payment, err
+}
+
+const getWaitingConfirmState = `-- name: GetWaitingConfirmState :one
+select confirm_state from purchases where id = $1 and status = 'awaiting_confirmation'
+`
+
+// The sealed state of a purchase that is waiting. No row means it is not waiting any more.
+func (q *Queries) GetWaitingConfirmState(ctx context.Context, id uuid.UUID) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getWaitingConfirmState, id)
+	var confirm_state []byte
+	err := row.Scan(&confirm_state)
+	return confirm_state, err
 }
 
 const getWalletKey = `-- name: GetWalletKey :one

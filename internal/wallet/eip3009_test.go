@@ -1,11 +1,15 @@
 package wallet_test
 
 import (
+	"bytes"
 	"encoding/hex"
+	"encoding/json"
+	"math/big"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/signer/core/apitypes"
 	"github.com/google/uuid"
 
 	"github.com/Dentsun/allowance/internal/wallet"
@@ -102,5 +106,109 @@ func TestPackTransferWithAuthorization_UsesTheTokenSelector(t *testing.T) {
 	}
 	if _, err := wallet.PackTransferWithAuthorization(wallet.Authorization{}, make([]byte, 64)); err == nil {
 		t.Fatal("a 64-byte signature was packed")
+	}
+}
+
+// ADR 0100: the typed data an owner's wallet signs hashes, the standard way, to the digest the token checks.
+func TestTypedData_StandardHashEqualsDigest(t *testing.T) {
+	dom := wallet.Domain{Name: "USDC", Version: "2", ChainID: 31337, Contract: common.HexToAddress(mockUSDC)}
+	_, from := testKey("typed data")
+	a := wallet.NewAuthorization(common.HexToAddress(from), common.HexToAddress(payee), 1_500_000, uuid.New())
+	a.ValidBefore = 1_800_000_300
+	raw, err := json.Marshal(dom.TypedData(a))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var td apitypes.TypedData
+	if err := json.Unmarshal(raw, &td); err != nil {
+		t.Fatal(err)
+	}
+	hash, _, err := apitypes.TypedDataAndHash(td)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := dom.Digest(a); !bytes.Equal(hash, want[:]) {
+		t.Fatalf("standard hash %x, digest %x", hash, want)
+	}
+	if td.PrimaryType != "TransferWithAuthorization" || td.Message["validBefore"] != "1800000300" || td.Message["to"] != payee {
+		t.Fatalf("typed data %s", raw)
+	}
+}
+
+func signedAuthorization(t *testing.T) (wallet.Domain, wallet.Authorization, []byte) {
+	t.Helper()
+	key, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dom := wallet.Domain{Name: "USDC", Version: "2", ChainID: 31337, Contract: common.HexToAddress(mockUSDC)}
+	a := wallet.NewAuthorization(crypto.PubkeyToAddress(key.PublicKey), common.HexToAddress(payee), 1_500_000, uuid.New())
+	a.ValidBefore = 1_800_000_300
+	digest := dom.Digest(a)
+	sig, err := crypto.Sign(digest[:], key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dom, a, sig
+}
+
+func TestVerify_AcceptsEitherVForm(t *testing.T) {
+	dom, a, sig := signedAuthorization(t)
+	high := bytes.Clone(sig)
+	high[64] += 27
+	for name, s := range map[string][]byte{"v 0/1": sig, "v 27/28": high} {
+		got, ok := dom.Verify(a, s)
+		if !ok || !bytes.Equal(got, high) {
+			t.Errorf("%s: ok %v, normalized %x, want %x", name, ok, got, high)
+		}
+	}
+}
+
+func TestVerify_RefusesHighSWrongKeyAndBadLength(t *testing.T) {
+	dom, a, sig := signedAuthorization(t)
+	// The same signature with s' = N - s and v flipped still recovers the wallet, but the token refuses a high s.
+	n := crypto.S256().Params().N
+	malleated := bytes.Clone(sig)
+	copy(malleated[32:64], common.LeftPadBytes(new(big.Int).Sub(n, new(big.Int).SetBytes(sig[32:64])).Bytes(), 32))
+	malleated[64] ^= 1
+	digest := dom.Digest(a)
+	if pub, err := crypto.SigToPub(digest[:], malleated); err != nil || crypto.PubkeyToAddress(*pub) != a.From {
+		t.Fatalf("control: the malleated signature does not recover the wallet: %v", err)
+	}
+	otherKey, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherSig, err := crypto.Sign(digest[:], otherKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badV := bytes.Clone(sig)
+	badV[64] = 29
+	for name, s := range map[string][]byte{
+		"high s":    malleated,
+		"wrong key": otherSig,
+		"short":     sig[:64],
+		"long":      append(bytes.Clone(sig), 0),
+		"bad v":     badV,
+		"empty":     nil,
+	} {
+		if _, ok := dom.Verify(a, s); ok {
+			t.Errorf("%s: verified", name)
+		}
+	}
+	changed := a
+	changed.Value++
+	if _, ok := dom.Verify(changed, sig); ok {
+		t.Error("a signature over another amount verified")
+	}
+}
+
+func TestNewAuthorization_FixedParts(t *testing.T) {
+	id := uuid.New()
+	from, to := common.HexToAddress("0x01"), common.HexToAddress(payee)
+	a := wallet.NewAuthorization(from, to, 42, id)
+	if a.From != from || a.To != to || a.Value != 42 || a.Nonce != wallet.Nonce(id) || a.ValidAfter != 0 || a.ValidBefore != 0 {
+		t.Fatalf("authorization %+v", a)
 	}
 }

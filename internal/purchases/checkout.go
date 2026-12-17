@@ -226,7 +226,7 @@ func (s *Service) Checkout(ctx context.Context, agent db.Agent, in CheckoutInput
 		return s.park(ctx, id, resumeState{Checkout: &checkoutResume{
 			Origin: r.origin, SessionID: in.SessionID, APIVersion: desc.ApiVersion, HandlerID: sess.handlerID, MerchantID: sess.merchantID,
 			Provider: sess.provider, TotalCents: sess.totalCents,
-		}}, min(s.ConfirmWait, maxCheckoutWait))
+		}}, nil, min(s.ConfirmWait, maxCheckoutWait))
 	}
 	return s.payCheckout(ctx, r, desc.ApiVersion, in.SessionID, id, amount, profile, sess, providerURL, link, nil)
 }

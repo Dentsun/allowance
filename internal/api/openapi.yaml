@@ -963,10 +963,18 @@ paths:
         event, to see the outcome. A frozen, closed or expired agent cannot be confirmed for (reason agent_not_active) and
         its purchase keeps waiting. A purchase that is not waiting, or whose wait has run out, is refused (reason
         purchase_not_waiting), as is the loser of a race with a reject or with the expiry. A wallet payment from an
-        owner-held wallet cannot be confirmed yet (reason wallet_not_gateway_held) and keeps waiting.
+        owner-held wallet is confirmed only with the owner's signature (ADR 0100): read it with getPurchasePayment, sign
+        it with the owner's wallet and send valid_before and signature as the body. Every other purchase is confirmed
+        with no body. The signature is checked before the purchase stops waiting and is never shown by any read.
       parameters:
         - $ref: '#/components/parameters/Id'
         - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OwnerSignature'
       responses:
         '202':
           description: The purchase, confirmed; its payment starts in the background.
@@ -974,12 +982,44 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Purchase'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/ConflictPurchaseWaiting'
+        '422':
+          $ref: '#/components/responses/SignatureRefused'
+        '503':
+          $ref: '#/components/responses/ChainUnavailable'
+  /v1/purchases/{id}/payment:
+    get:
+      operationId: getPurchasePayment
+      summary: Read the payment an owner-held wallet signs
+      description: >
+        For a wallet payment from an owner-held wallet that is waiting for a confirmation: the payment as EIP-712 typed
+        data, ready for the owner's wallet (eth_signTypedData_v4). Its validBefore is 300 seconds from now; the confirm
+        takes a valid_before 30 to 300 seconds ahead, so sign within 270 seconds or read it again. The payee, the amount
+        and the one-time number are the ones the gateway checks at the confirm.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: The typed data to sign.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentTypedData'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/ConflictPurchaseWaiting'
+        '503':
+          $ref: '#/components/responses/ChainUnavailable'
   /v1/purchases/{id}/reject:
     post:
       operationId: rejectPurchase
@@ -1226,6 +1266,36 @@ components:
           properties:
             purchase:
               description: The purchase as the webhook body carries it.
+    OwnerSignature:
+      type: object
+      description: The owner's signature of the payment that getPurchasePayment returns, and the expiry it was signed with.
+      required: [valid_before, signature]
+      additionalProperties: false
+      properties:
+        valid_before:
+          type: integer
+          format: int64
+          description: The signed validBefore, in seconds since 1970; 30 to 300 seconds ahead of the gateway's clock.
+        signature:
+          type: string
+          pattern: '^0x[0-9a-fA-F]{130}$'
+          description: The 65-byte signature, v 0, 1, 27 or 28.
+    PaymentTypedData:
+      type: object
+      description: EIP-712 typed data of an EIP-3009 transferWithAuthorization, for eth_signTypedData_v4.
+      required: [types, primaryType, domain, message]
+      properties:
+        types:
+          type: object
+          additionalProperties: true
+        primaryType:
+          type: string
+        domain:
+          type: object
+          additionalProperties: true
+        message:
+          type: object
+          additionalProperties: true
     EventPage:
       type: object
       required: [events, next_after]
@@ -1893,7 +1963,8 @@ components:
             email_taken, agent_closed, idempotency_conflict, precondition_failed, request_too_large, connection_rejected, missing_scope,
             account_not_single, connection_in_use, issuer_unavailable, no_connection, already_connected, not_connected, issuer_conflict, insufficient_funds, task_open, task_not_open, balance_unavailable,
             insufficient_wallet_funds, withdrawals_off, webhooks_off, chain_unavailable, wallet_address_taken, custody_not_offered,
-            confirm_must_be_always, wallet_not_gateway_held, internal_error.
+            confirm_must_be_always, wallet_not_gateway_held, signature_required, signature_not_expected, signature_invalid,
+            internal_error.
         message:
           type: string
   responses:
@@ -1940,9 +2011,23 @@ components:
     ConflictPurchaseWaiting:
       description: >
         The purchase is not waiting for a confirmation, or its wait has run out (reason purchase_not_waiting); the agent is
-        frozen, closed or expired, so the purchase keeps waiting (reason agent_not_active, confirm only); the payment is
-        from an owner-held wallet, so the purchase keeps waiting (reason wallet_not_gateway_held, confirm only); or the
+        frozen, closed or expired, so the purchase keeps waiting (reason agent_not_active, confirm only); or the
         Idempotency-Key was used for a different request (reason idempotency_conflict).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    SignatureRefused:
+      description: >
+        A wallet payment from an owner-held wallet was confirmed without a signature (reason signature_required); a
+        signature was sent for any other purchase (reason signature_not_expected); or the signature or its valid_before
+        is not valid for this payment (reason signature_invalid). The purchase keeps waiting.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ChainUnavailable:
+      description: The chain could not be read (reason chain_unavailable). The purchase keeps waiting; try again.
       content:
         application/json:
           schema:

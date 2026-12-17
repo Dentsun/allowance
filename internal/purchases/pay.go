@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -31,6 +32,7 @@ import (
 	"github.com/Dentsun/allowance/internal/budget"
 	"github.com/Dentsun/allowance/internal/clock"
 	"github.com/Dentsun/allowance/internal/db"
+	"github.com/Dentsun/allowance/internal/events"
 	"github.com/Dentsun/allowance/internal/reasons"
 	"github.com/Dentsun/allowance/internal/wallet"
 	"github.com/Dentsun/allowance/internal/x402"
@@ -277,9 +279,7 @@ func (s *Service) Pay(ctx context.Context, agent db.Agent, in Input) (Result, er
 	}
 	// The domain read warms the chain client, so an outage shows here, before anything is stored. A node that hangs
 	// is cut off at the bound, so the caller hears processor_unavailable and not its own timeout.
-	domainCtx, cancelDomain := context.WithTimeout(ctx, dbTimeout)
-	_, err = s.chain.Domain(domainCtx)
-	cancelDomain()
+	dom, err := s.domain(ctx)
 	if err != nil {
 		return s.chainDown(ctx, "domain", err)
 	}
@@ -317,12 +317,33 @@ func (s *Service) Pay(ctx context.Context, agent db.Agent, in Input) (Result, er
 
 	if out.Confirm {
 		// P7: the owner has not said yes, so nothing is signed until the flow is resumed by a confirm.
-		return s.park(ctx, id, resumeState{URL: r.url, Method: r.method, Body: r.body, PayTo: option.PayTo}, s.ConfirmWait)
+		return s.park(ctx, id, resumeState{URL: r.url, Method: r.method, Body: r.body, PayTo: option.PayTo}, ownerPayment(agent, dom, option.PayTo, amount, id), s.ConfirmWait)
 	}
 	if res, stopped, err := s.agentStopped(ctx, id, agent.ID, amount); stopped {
 		return res, err
 	}
 	return s.signAndPay(ctx, agent, r, id, required, option)
+}
+
+// domain reads the token's signing domain, cut off at dbTimeout so a node that hangs does not hold the caller.
+func (s *Service) domain(ctx context.Context) (wallet.Domain, error) {
+	ctx, cancel := context.WithTimeout(ctx, dbTimeout)
+	defer cancel()
+	return s.chain.Domain(ctx)
+}
+
+// ownerPayment is what an owner-held wallet signs for a purchase, less the expiry, for the event of its park (ADR
+// 0100); nil for any other wallet. payTo is the payee already checked; nothing else from the seller's reply is in it.
+func ownerPayment(agent db.Agent, dom wallet.Domain, payTo string, amount int64, id uuid.UUID) *events.Payment {
+	if agent.WalletCustody != agents.CustodyOwner {
+		return nil
+	}
+	nonce := wallet.Nonce(id)
+	return &events.Payment{
+		From: common.HexToAddress(agent.WalletAddress).Hex(), To: common.HexToAddress(payTo).Hex(), Value: strconv.FormatInt(amount, 10),
+		Nonce: hexutil.Encode(nonce[:]), Token: dom.Contract.Hex(), ChainID: dom.ChainID,
+		Domain: events.PaymentDomain{Name: dom.Name, Version: dom.Version}, ValidBeforeMaxSeconds: ownerWindowMax,
+	}
 }
 
 // agentStopped ends a reserved purchase whose agent is frozen, closed or expired now, with the decline a new purchase from
@@ -341,8 +362,8 @@ func (s *Service) agentStopped(ctx context.Context, id, agentID uuid.UUID, amoun
 	return res, true, err
 }
 
-// signAndPay signs the seller's offer, stores the payment, sends the request that carries it and settles the purchase.
-// It is the end of the flow for a purchase that needs no confirmation and the end of Resume for one that had it.
+// signAndPay signs the seller's offer and sends it. It is the end of the flow for a purchase that needs no confirmation
+// and the end of Resume for one that had it, unless the owner signed it.
 func (s *Service) signAndPay(ctx context.Context, agent db.Agent, r request, id uuid.UUID, required x402.PaymentRequired, option x402.Requirements) (Result, error) {
 	signed, err := s.chain.SignX402(ctx, wallet.KeyRef(agent.WalletKeyRef), agent.WalletAddress, option, id)
 	if err != nil {
@@ -351,6 +372,11 @@ func (s *Service) signAndPay(ctx context.Context, agent db.Agent, r request, id 
 		}
 		return s.abandonOnFault(ctx, id, err)
 	}
+	return s.sendPayment(ctx, r, id, required, option, signed)
+}
+
+// sendPayment stores the signed payment, sends the request that carries it and settles the purchase.
+func (s *Service) sendPayment(ctx context.Context, r request, id uuid.UUID, required x402.PaymentRequired, option x402.Requirements, signed x402.ExactEVMPayload) (Result, error) {
 	paying, header, err := s.storePayment(ctx, id, required.Resource, option, signed)
 	if err != nil {
 		return s.abandonOnFault(ctx, id, err)

@@ -5,6 +5,7 @@ package purchases_test
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -147,6 +149,8 @@ type rig struct {
 	rec      *purchases.Reconciler
 	owner    uuid.UUID
 	agentIDs []uuid.UUID
+	// ownerKeys holds the generated key of each owner-held agent's wallet, as the owner's own wallet would (ADR 0100).
+	ownerKeys map[uuid.UUID]*ecdsa.PrivateKey
 }
 
 func newRig(t *testing.T) *rig { return newRigOn(t, dbtest.New(t)) }
@@ -178,7 +182,8 @@ func newRigOn(t *testing.T, pool *pgxpool.Pool) *rig {
 	svc := purchases.NewService(pool, clk, b, chain, sealer, testKey, purchases.Settings{ChainID: chaintest.ChainID, Token: chaintest.Token, HTTPHosts: []string{"localhost"},
 		Relayer: wallet.NewUnlockedRelayer(anvil.RPC, chaintest.Token)})
 	svc.PollEvery = 20 * time.Millisecond
-	r := &rig{t: t, pool: pool, q: q, anvil: anvil, clk: clk, chain: chain, balance: balance, budget: b, sealer: sealer, svc: svc, rec: purchases.NewReconciler(svc), owner: owner.ID}
+	r := &rig{t: t, pool: pool, q: q, anvil: anvil, clk: clk, chain: chain, balance: balance, budget: b, sealer: sealer, svc: svc, rec: purchases.NewReconciler(svc), owner: owner.ID,
+		ownerKeys: map[uuid.UUID]*ecdsa.PrivateKey{}}
 	t.Cleanup(r.assertBooksBalance)
 	return r
 }
@@ -250,6 +255,9 @@ func (r *rig) agent(o agentOpts) db.Agent {
 	if err == nil && o.status != "" {
 		_, err = r.q.SetAgentStatus(ctx, db.SetAgentStatusParams{ID: a.ID, Status: o.status})
 	}
+	if err == nil && o.ownerHeld {
+		r.ownerKeys[a.ID], err = crypto.ToECDSA(key.Private)
+	}
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -275,6 +283,16 @@ func (r *rig) setDelivery(address string) {
 // syncClock moves the fake clock up to the chain's head time if the chain is ahead of it. Anvil never repeats a
 // block timestamp, so a burst of blocks (every mint and transfer is one) leaves its clock ahead of the host's, and
 // a payment signed for "now plus 60 seconds" would meet a block at or past its end. The clock only moves forward.
+// ownerKey is the key of an owner-held agent's wallet, which only the owner holds.
+func (r *rig) ownerKey(a db.Agent) *ecdsa.PrivateKey {
+	r.t.Helper()
+	k, ok := r.ownerKeys[a.ID]
+	if !ok {
+		r.t.Fatalf("agent %s is not owner-held", a.ID)
+	}
+	return k
+}
+
 func (r *rig) syncClock() {
 	r.t.Helper()
 	head, err := r.anvil.Client.HeaderByNumber(context.Background(), nil)

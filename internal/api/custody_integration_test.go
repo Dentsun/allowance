@@ -275,14 +275,14 @@ func TestFaucet_GrantsToAnOwnerHeldWallet(t *testing.T) {
 	}
 }
 
-// Until the owner can send a signature, a wallet payment from an owner-held wallet cannot be confirmed: the gateway
-// has nothing to sign it with, and the purchase keeps waiting.
+// P9: a wallet payment from an owner-held wallet cannot be confirmed without the owner's signature: the gateway has
+// nothing to sign it with, and the purchase keeps waiting.
 func TestConfirm_OwnerHeld_RefusedAndKeepsWaiting(t *testing.T) {
 	e, p := newConfirmEnv(t, false)
 	_, token := e.signUp("a@example.com")
 	a := e.mustCreateOwnerHeld(token, newAddress(t))
 	purchase := e.waiting(a.Id)
-	wantError(t, e.call(http.MethodPost, "/v1/purchases/"+purchase.String()+"/confirm", token, "c1", ""), http.StatusConflict, "wallet_not_gateway_held")
+	wantError(t, e.call(http.MethodPost, "/v1/purchases/"+purchase.String()+"/confirm", token, "c1", ""), http.StatusUnprocessableEntity, "signature_required")
 	if s := e.purchaseStatus(purchase); s != "awaiting_confirmation" || p.n.Load() != 0 {
 		t.Fatalf("purchase %s, %d payments started; want it waiting and none", s, p.n.Load())
 	}

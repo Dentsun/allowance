@@ -1,7 +1,8 @@
 -- Reads never select signed_payment, except GetPurchaseSignedPayment: only the checkout reconciler reads the sealed
 -- payment token back, to replay the complete call it was sent with. Nor do they select confirm_state, the sealed state
--- a waiting purchase resumes from: it is never selected by a read the API or an event serializes, and only
--- GetConfirmedPurchase reads it, for the payment that starts after a confirm.
+-- a waiting purchase resumes from: it is never selected by a read the API or an event serializes. GetConfirmedPurchase
+-- reads it for the payment that starts after a confirm, and GetWaitingConfirmState for an owner-held wallet's payment
+-- read and signed confirm; neither is serialized.
 
 -- name: GetPurchase :one
 select id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, raw, created_at, updated_at, confirm_by
@@ -82,15 +83,22 @@ update purchases set status = 'awaiting_confirmation', confirm_by = sqlc.arg(con
 where id = sqlc.arg(id) and status = 'reserved' and needs_confirmation and confirmed_at is null returning *;
 
 -- The owner's yes. The new updated_at keeps the reconciler from expiring the purchase mid-payment. No row means the
--- purchase is not waiting or its wait is over.
+-- purchase is not waiting or its wait is over. A signed confirm passes the re-sealed state with the owner's signature in
+-- the same statement, so a losing confirm cannot overwrite the winner's; every other caller passes null and keeps the
+-- stored state.
 -- name: ConfirmPurchase :one
-update purchases set status = 'reserved', confirmed_at = sqlc.arg(now)::timestamptz, updated_at = sqlc.arg(now)::timestamptz
+update purchases set status = 'reserved', confirmed_at = sqlc.arg(now)::timestamptz, updated_at = sqlc.arg(now)::timestamptz,
+  confirm_state = coalesce(sqlc.narg(confirm_state)::bytea, confirm_state)
 where id = sqlc.arg(id) and status = 'awaiting_confirmation' and confirm_by > sqlc.arg(now)::timestamptz returning *;
 
 -- A purchase that was confirmed and is not yet paid, with the sealed state its payment resumes from.
 -- name: GetConfirmedPurchase :one
 select id, agent_id, amount_micro, confirm_state from purchases
 where id = $1 and status = 'reserved' and confirmed_at is not null and confirm_state is not null;
+
+-- The sealed state of a purchase that is waiting. No row means it is not waiting any more.
+-- name: GetWaitingConfirmState :one
+select confirm_state from purchases where id = $1 and status = 'awaiting_confirmation';
 
 -- Waiting purchases whose wait is over, and those of a closed agent: a purchase parked after the close committed is not
 -- in the close's list, so this is where it ends.

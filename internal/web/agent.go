@@ -413,11 +413,11 @@ func (s *server) answerPurchase(w http.ResponseWriter, r *http.Request, verb, no
 		}
 		return s.call(r, http.MethodPost, "/v1/purchases/"+purchase.String()+"/"+verb, token, formKey(r), nil)
 	}, nil, nil, map[string]string{
-		"":                        "The purchase was not " + verb + "ed.",
-		"purchase_not_waiting":    "That purchase is no longer waiting for you: it was already confirmed or rejected, or its time ran out.",
-		"agent_not_active":        "This agent is frozen, closed or expired, so it cannot pay. Unfreeze a frozen agent to confirm; a closed agent's purchase will be declined.",
-		"wallet_not_gateway_held": "This agent pays from your own wallet, and the gateway cannot sign for it: such a payment cannot be confirmed here yet. Reject it, or let it expire.",
-		"idempotency_conflict":    sameFormTwice,
+		"":                     "The purchase was not " + verb + "ed.",
+		"purchase_not_waiting": "That purchase is no longer waiting for you: it was already confirmed or rejected, or its time ran out.",
+		"agent_not_active":     "This agent is frozen, closed or expired, so it cannot pay. Unfreeze a frozen agent to confirm; a closed agent's purchase will be declined.",
+		"signature_required":   "This agent pays from your own wallet, so the payment needs your wallet's signature. Print it with allowancectl purchase payment <id>, sign it, then send allowancectl purchase confirm <id> --valid-before N --signature 0x...; or reject it.",
+		"idempotency_conflict": sameFormTwice,
 	})
 }
 
