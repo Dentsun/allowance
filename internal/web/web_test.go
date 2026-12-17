@@ -440,11 +440,13 @@ func TestPosts_RefuseACrossSiteOrigin(t *testing.T) {
 	c := g.login(t)
 	before := len(g.api.keys)
 	for path, form := range map[string]url.Values{
-		"/agents":             {"name": {"x"}, "per_purchase": {"1"}, "daily": {"1"}},
-		"/connections":        {"client_id": {"c"}, "client_secret": {"s"}},
-		"/connections/delete": {"idem": {"k"}},
-		"/logout":             nil,
-		"/login":              {"email": {"o@example.com"}, "password": {password}},
+		"/agents":                     {"name": {"x"}, "per_purchase": {"1"}, "daily": {"1"}},
+		"/connections":                {"client_id": {"c"}, "client_secret": {"s"}},
+		"/connections/delete":         {"idem": {"k"}},
+		"/connections/webhook":        {"url": {"https://hooks.example/x"}, "idem": {"k"}},
+		"/connections/webhook/delete": {"idem": {"k"}},
+		"/logout":                     nil,
+		"/login":                      {"email": {"o@example.com"}, "password": {password}},
 	} {
 		rec := g.do(http.MethodPost, path, form, c, "Origin", "https://evil.example", "Sec-Fetch-Site", "cross-site")
 		if rec.Code != http.StatusForbidden {
@@ -649,7 +651,7 @@ func TestPageForms_OversizedBodyRefused(t *testing.T) {
 	cookie := g.login(t)
 	sent := len(g.api.keys)
 	big := url.Values{"email": {strings.Repeat("a", 1<<20+1)}, "idem": {"k"}}
-	for _, path := range []string{"/signup", "/login", "/logout", "/agents", "/connections", "/connections/delete"} {
+	for _, path := range []string{"/signup", "/login", "/logout", "/agents", "/connections", "/connections/delete", "/connections/webhook", "/connections/webhook/delete"} {
 		if rec := g.do(http.MethodPost, path, big, cookie); rec.Code != http.StatusRequestEntityTooLarge {
 			t.Errorf("POST %s over 1 MiB = %d, want 413", path, rec.Code)
 		}

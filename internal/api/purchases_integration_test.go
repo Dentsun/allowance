@@ -192,3 +192,54 @@ func TestGetPurchase_FieldsAreStable(t *testing.T) {
 		t.Errorf("created_at = %v", m["created_at"])
 	}
 }
+
+func TestListPurchases_StatusFilter(t *testing.T) {
+	e := newEnv(t)
+	owner, token := e.signUp("a@example.com")
+	other, otherToken := e.signUp("b@example.com")
+	agent, otherAgent := e.insertAgent(owner), e.insertAgent(other)
+	waitingOld := e.seed(agent, "w1", "awaiting_confirmation", "", "{}")
+	for i := range 120 { // newer rows that would push the waiting one past the newest 100
+		e.seed(agent, fmt.Sprintf("d%d", i), "declined", "limit_exceeded", "{}")
+	}
+	waitingNew := e.seed(agent, "w2", "awaiting_confirmation", "", "{}")
+	e.seed(otherAgent, "bw", "awaiting_confirmation", "", "{}")
+	path := "/v1/agents/" + agent.String() + "/purchases"
+
+	rec := e.call(http.MethodGet, path+"?status=awaiting_confirmation&limit=100", token, "", "")
+	var list []api.Purchase
+	decode(t, rec, &list)
+	if rec.Code != http.StatusOK || len(list) != 2 || list[0].Id != waitingNew || list[1].Id != waitingOld {
+		t.Fatalf("waiting list = %d, %d purchases: %s", rec.Code, len(list), rec.Body)
+	}
+	for _, p := range list {
+		if p.Status != api.AwaitingConfirmation {
+			t.Errorf("purchase %s has status %s", p.Id, p.Status)
+		}
+	}
+	rec = e.call(http.MethodGet, path+"?status=declined&limit=100", token, "", "")
+	decode(t, rec, &list)
+	if len(list) != 100 {
+		t.Errorf("declined with limit 100: %d purchases, want 100", len(list))
+	}
+	rec = e.call(http.MethodGet, path+"?status=approved", token, "", "")
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != "[]" {
+		t.Errorf("a status with no purchases: %d %s", rec.Code, rec.Body)
+	}
+	// No status is every status, as before.
+	rec = e.call(http.MethodGet, path+"?limit=100", token, "", "")
+	decode(t, rec, &list)
+	if len(list) != 100 {
+		t.Errorf("no status: %d purchases, want the newest 100", len(list))
+	}
+	// Another owner's agent stays a 404, filter or not.
+	rec = e.call(http.MethodGet, path+"?status=awaiting_confirmation", otherToken, "", "")
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("another owner's agent with a status: %d, want 404", rec.Code)
+	}
+	for _, bad := range []string{"?status=bogus", "?status=", "?status=APPROVED"} {
+		if rec := e.call(http.MethodGet, path+bad, token, "", ""); rec.Code != http.StatusBadRequest {
+			t.Errorf("%q: %d, want 400", bad, rec.Code)
+		}
+	}
+}

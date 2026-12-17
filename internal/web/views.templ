@@ -51,6 +51,14 @@ type connectionsPage struct {
 	// Agents are the owner's agents with their balances, which say who uses the link and what the wallets hold.
 	Agents       []api.Agent
 	AgentsUnread bool // the agent list could not be read, so nothing is said about either
+	// The webhook section: Webhook is the one set (nil for none) and WebhookShown is false when the gateway has webhooks off.
+	// WebhookURL is what the owner typed in a refused set. The secret is not a field: only webhookSecretView shows it.
+	Webhook       *api.Webhook
+	WebhookShown  bool
+	WebhookUnread bool
+	WebhookURL    string
+	WebhookIdem   string // the set form's key and the remove form's: one key never serves two forms
+	RemoveIdem    string
 }
 
 // profilePage is the owner's checkout profile with its form. Unread means the saved profile could not be read.
@@ -94,11 +102,13 @@ templ layout(title string, signedIn bool, active string) {
 								@iconWallet()
 								Wallets
 							</a>
-							if cardsOn(ctx) {
+							if cardsOn(ctx) || webhooksOn(ctx) {
 								<a href="/connections" if active == "connections" { aria-current="page" }>
 									@iconLink()
 									Connections
 								</a>
+							}
+							if cardsOn(ctx) {
 								<a href="/profile" if active == "profile" { aria-current="page" }>
 									@iconProfile()
 									Profile
@@ -397,95 +407,201 @@ templ keyView(p keyPage) {
 }
 
 templ connectionsView(p connectionsPage) {
+	@layout("Connections", true, "connections") {
+		@pageHead("Connections", connectionsSub(ctx))
+		@message(p.Error, p.Notice)
+		if cardsOn(ctx) {
+			@issuerPanels(p)
+		}
+		if p.WebhookShown {
+			@webhookPanel(p)
+		}
+	}
+}
+
+// connectionsSub says what the page is for: the issuer link when one is offered, and the webhook when the gateway has them.
+func connectionsSub(ctx context.Context) string {
+	switch {
+	case cardsOn(ctx) && webhooksOn(ctx):
+		return "Link a card issuer to give agents cards, and say where purchase events are sent. USDC wallets work without an issuer."
+	case cardsOn(ctx):
+		return "Link a card issuer to give agents cards. USDC wallets work without one."
+	}
+	return "Say where the gateway sends purchase events."
+}
+
+// issuerPanels is the card issuer's side of the Connections page: its connections, the wallets and the form that links a key pair.
+templ issuerPanels(p connectionsPage) {
 	{{ users, unread := cardUsers(p.Agents) }}
 	{{ o := overviewOf(p.Agents) }}
 	{{ label := issuerLabel(ctx) }}
-	@layout("Connections", true, "connections") {
-		@pageHead("Connections", "Link a card issuer to give agents cards. USDC wallets work without one.")
-		@message(p.Error, p.Notice)
-		if len(p.Connections) == 0 {
-			<p class="empty">No issuer is linked yet.</p>
+if len(p.Connections) == 0 {
+	<p class="empty">No issuer is linked yet.</p>
+}
+for _, c := range p.Connections {
+	<section class="panel">
+		@panelHead(capitalize(c.Issuer), checkedAt(c))
+		<div class="panel-body">
+			<dl class="fields">
+				<div><dt>Account</dt><dd class="mono">{ c.AccountId }</dd></div>
+				<div><dt>Client ID</dt><dd class="mono">{ c.ClientId }</dd></div>
+				<div><dt>Agents using it</dt><dd>@agentsUsing(p.AgentsUnread, users)</dd></div>
+				if c.Status == api.IssuerConnectionStatus("broken") {
+					<div><dt>Status</dt><dd class="status-warning">Broken</dd></div>
+				}
+			</dl>
+			if !p.AgentsUnread && unread > 0 {
+				<p class="status-warning">{ count(unread, "agent") } did not answer in time, so this list may be missing agents. Reload to try again.</p>
+			}
+			if c.Status == api.IssuerConnectionStatus("broken") {
+				<p class="status-warning">The issuer rejected the key pair, so card payments are declined. Link a new pair below to restore it.</p>
+			}
+			<div class="panel-foot">
+				<span class="hint">Disconnect works once no agent uses this connection.</span>
+				<div class="actions">
+					<a class="btn" href="#link">Replace key pair</a>
+					<form method="post" action="/connections/delete">
+						<input type="hidden" name="idem" value={ p.Idem }/>
+						<button class="btn" type="submit">Disconnect</button>
+					</form>
+				</div>
+			</div>
+		</div>
+	</section>
+}
+<section class="panel">
+	@panelHead("USDC wallets", "No connection needed")
+	<div class="panel-body">
+		<dl class="fields">
+			<div>
+				<dt>Wallets</dt>
+				<dd>
+					if p.AgentsUnread {
+						<span class="meta">Not read</span>
+					} else if len(p.Agents) == 0 {
+						{ "No agents yet" }
+					} else {
+						{ count(len(p.Agents), "agent") }
+					}
+				</dd>
+			</div>
+			if !p.AgentsUnread && len(p.Agents) > 0 {
+				<div><dt>Available</dt><dd class="tabular">{ o.USDC } USDC</dd></div>
+			}
+		</dl>
+		<p class="hint">Agents pay sellers straight from their own wallet. There is nothing to link, and each wallet is funded by sending USDC to its address.</p>
+		if !p.AgentsUnread && o.WalletMissed > 0 {
+			<p class="status-warning">{ count(o.WalletMissed, "agent") } did not answer in time, so the total leaves out what could not be read. Reload to try again.</p>
 		}
-		for _, c := range p.Connections {
-			<section class="panel">
-				@panelHead(capitalize(c.Issuer), checkedAt(c))
-				<div class="panel-body">
-					<dl class="fields">
-						<div><dt>Account</dt><dd class="mono">{ c.AccountId }</dd></div>
-						<div><dt>Client ID</dt><dd class="mono">{ c.ClientId }</dd></div>
-						<div><dt>Agents using it</dt><dd>@agentsUsing(p.AgentsUnread, users)</dd></div>
-						if c.Status == api.IssuerConnectionStatus("broken") {
-							<div><dt>Status</dt><dd class="status-warning">Broken</dd></div>
-						}
-					</dl>
-					if !p.AgentsUnread && unread > 0 {
-						<p class="status-warning">{ count(unread, "agent") } did not answer in time, so this list may be missing agents. Reload to try again.</p>
+	</div>
+</section>
+<section class="panel" id="link">
+	@panelHead("Replace or link a key pair", "")
+	<div class="panel-body">
+		if p.Hosted {
+			<p class="hint">Connect your own account on the { label } demo; its card money is simulated.</p>
+		}
+		<p class="sub">Create an API client with the sub-accounts scope in { label } and paste its ID and secret here. Linking again replaces the pair and restores a broken connection. The secret is never shown again.</p>
+		<form class="form-row" method="post" action="/connections">
+			<input type="hidden" name="idem" value={ p.Idem }/>
+			<label class="input">
+				Client ID
+				<input class="mono" type="text" name="client_id" value={ p.ClientID } maxlength="255" autocomplete="off" required/>
+			</label>
+			<label class="input">
+				Client secret
+				<input type="password" name="client_secret" maxlength="512" autocomplete="off" placeholder="Paste the secret" required/>
+			</label>
+			<button class="btn primary" type="submit">Link { label }</button>
+		</form>
+	</div>
+</section>
+}
+
+// webhookPanel is the owner's webhook: its address and when it was set, a form that sets or replaces it, and a Remove
+// button. The secret is shown once, on the page that answers the set form.
+templ webhookPanel(p connectionsPage) {
+	<section class="panel" id="webhook">
+		@panelHead("Webhook", webhookMeta(p.Webhook))
+		<div class="panel-body">
+			if p.WebhookUnread {
+				<p class="status-warning">The webhook could not be read. Reload to try again.</p>
+			} else if p.Webhook == nil {
+				<p class="empty">No webhook is set.</p>
+			} else {
+				<dl class="fields">
+					<div><dt>Address</dt><dd class="mono">{ p.Webhook.Url }</dd></div>
+					<div><dt>Set</dt><dd>{ day(p.Webhook.CreatedAt) }</dd></div>
+				</dl>
+			}
+			<p class="sub">The gateway sends every purchase event to this address, signed with a secret it shows once, right after you set the address. Setting it again replaces the address and makes a new secret.</p>
+			<form class="form-row" method="post" action="/connections/webhook">
+				<input type="hidden" name="idem" value={ p.WebhookIdem }/>
+				<label class="input">
+					Address
+					<input class="mono" type="url" name="url" value={ p.WebhookURL } maxlength="2048" autocomplete="off" placeholder="https://example.com/allowance" required/>
+				</label>
+				<button class="btn primary" type="submit">
+					if p.Webhook == nil {
+						Set webhook
+					} else {
+						Replace webhook
 					}
-					if c.Status == api.IssuerConnectionStatus("broken") {
-						<p class="status-warning">The issuer rejected the key pair, so card payments are declined. Link a new pair below to restore it.</p>
-					}
-					<div class="panel-foot">
-						<span class="hint">Disconnect works once no agent uses this connection.</span>
-						<div class="actions">
-							<a class="btn" href="#link">Replace key pair</a>
-							<form method="post" action="/connections/delete">
-								<input type="hidden" name="idem" value={ p.Idem }/>
-								<button class="btn" type="submit">Disconnect</button>
-							</form>
-						</div>
+				</button>
+			</form>
+			if p.Webhook != nil {
+				<div class="panel-foot">
+					<span class="hint">Removing it gives up the events still waiting to be sent.</span>
+					<div class="actions">
+						<form method="post" action="/connections/webhook/delete">
+							<input type="hidden" name="idem" value={ p.RemoveIdem }/>
+							<button class="btn" type="submit">Remove</button>
+						</form>
 					</div>
 				</div>
-			</section>
-		}
-		<section class="panel">
-			@panelHead("USDC wallets", "No connection needed")
+			}
+		</div>
+	</section>
+}
+
+func webhookMeta(h *api.Webhook) string {
+	if h == nil {
+		return ""
+	}
+	return "Set " + day(h.CreatedAt)
+}
+
+// webhookSecretView shows a webhook's secret once: it is only in the reply that made it.
+templ webhookSecretView(p api.WebhookWithSecret) {
+	@layout("Webhook set", true, "connections") {
+		@pageHead("Webhook set", "The gateway now sends every purchase event to this address. Save the secret before you leave this page.")
+		<section class="panel once" hx-history="false" aria-live="polite">
+			<div class="panel-head">
+				<h2>Webhook secret</h2>
+				<span class="status-warning">Shown once</span>
+			</div>
 			<div class="panel-body">
-				<dl class="fields">
-					<div>
-						<dt>Wallets</dt>
-						<dd>
-							if p.AgentsUnread {
-								<span class="meta">Not read</span>
-							} else if len(p.Agents) == 0 {
-								{ "No agents yet" }
-							} else {
-								{ count(len(p.Agents), "agent") }
-							}
-						</dd>
+				<div class="stack">
+					<span class="label">Signing secret</span>
+					<div class="copy-row">
+						<span class="well" id="webhook-secret">{ p.Secret }</span>
+						<button class="btn" type="button" data-copy="webhook-secret">Copy</button>
 					</div>
-					if !p.AgentsUnread && len(p.Agents) > 0 {
-						<div><dt>Available</dt><dd class="tabular">{ o.USDC } USDC</dd></div>
-					}
-				</dl>
-				<p class="hint">Agents pay sellers straight from their own wallet. There is nothing to link, and each wallet is funded by sending USDC to its address.</p>
-				if !p.AgentsUnread && o.WalletMissed > 0 {
-					<p class="status-warning">{ count(o.WalletMissed, "agent") } did not answer in time, so the total leaves out what could not be read. Reload to try again.</p>
-				}
+					<p class="hint">Check the Allowance-Signature header of each event with it. It cannot be read again; if you lose it, set the address again to get a new one.</p>
+				</div>
+				<div class="stack divided">
+					<span class="label">Address</span>
+					<span class="mono">{ p.Url }</span>
+				</div>
 			</div>
 		</section>
-		<section class="panel" id="link">
-			@panelHead("Replace or link a key pair", "")
-			<div class="panel-body">
-				if p.Hosted {
-					<p class="hint">Connect your own account on the { label } demo; its card money is simulated.</p>
-				}
-				<p class="sub">Create an API client with the sub-accounts scope in { label } and paste its ID and secret here. Linking again replaces the pair and restores a broken connection. The secret is never shown again.</p>
-				<form class="form-row" method="post" action="/connections">
-					<input type="hidden" name="idem" value={ p.Idem }/>
-					<label class="input">
-						Client ID
-						<input class="mono" type="text" name="client_id" value={ p.ClientID } maxlength="255" autocomplete="off" required/>
-					</label>
-					<label class="input">
-						Client secret
-						<input type="password" name="client_secret" maxlength="512" autocomplete="off" placeholder="Paste the secret" required/>
-					</label>
-					<button class="btn primary" type="submit">Link { label }</button>
-				</form>
-			</div>
-		</section>
+		<form class="confirm" method="get" action="/connections" hx-boost="false">
+			<label class="check"><input type="checkbox" required/> I saved the webhook secret</label>
+			<button class="btn primary" type="submit">Continue to Connections</button>
+		</form>
 	}
 }
+
 
 // walletsView lists each agent's USDC wallet and card, with only figures the other pages already show. It has no form:
 // funding is a transfer to the wallet's address.

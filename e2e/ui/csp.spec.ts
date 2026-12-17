@@ -40,10 +40,17 @@ test('every page loads with no console errors and no CSP violation events', asyn
   await page.getByRole('link', { name: 'Wallets' }).click();
   await expect(heading(page, 'Wallets')).toBeVisible();
   await check('/wallets');
-  // The connections page exists only on a gateway that offers a card issuer (scenario B22).
+  // The connections page exists on a gateway that offers a card issuer or, with none, is not hosted (scenario B22).
   if ((await page.getByRole('link', { name: 'Connections' }).count()) > 0) {
     await page.goto('/connections');
     await check('/connections');
+    // The webhook's secret is shown in the reply to the form, so that page is checked too. A hosted gateway has no form.
+    if ((await page.getByRole('button', { name: 'Set webhook' }).count()) > 0) {
+      await page.getByLabel('Address').fill('https://hooks.example/csp');
+      await page.getByRole('button', { name: 'Set webhook' }).click();
+      await expect(heading(page, 'Webhook set')).toBeVisible();
+      await check('the webhook secret page');
+    }
   }
 
   expect(problems).toEqual([]);

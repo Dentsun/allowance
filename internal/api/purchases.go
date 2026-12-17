@@ -49,8 +49,16 @@ func (s *server) ListAgentPurchases(w http.ResponseWriter, r *http.Request, id I
 		writeError(w, http.StatusBadRequest, reasonInvalidRequest)
 		return
 	}
+	var status *string
+	if params.Status != nil {
+		if !params.Status.Valid() {
+			writeError(w, http.StatusBadRequest, reasonInvalidRequest)
+			return
+		}
+		status = (*string)(params.Status)
+	}
 	owner, _ := ownerFrom(r.Context())
-	rows, err := s.q(r).ListPurchasesForAgent(r.Context(), db.ListPurchasesForAgentParams{AgentID: id, OwnerID: owner, Limit: int32(limit)}) //nolint:gosec // limit is 1 to 100
+	rows, err := s.q(r).ListPurchasesForAgent(r.Context(), db.ListPurchasesForAgentParams{AgentID: id, OwnerID: owner, Status: status, RowLimit: int32(limit)}) //nolint:gosec // limit is 1 to 100
 	if err != nil {
 		writeInternal(w, r, "list purchases", err)
 		return

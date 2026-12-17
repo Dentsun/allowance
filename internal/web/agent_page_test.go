@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -48,6 +49,8 @@ type agentAPI struct {
 	stream http.Header       // headers of the last stream call
 	query  string            // query of the last stream call
 
+	purchaseQueries []string // the query of every purchases read
+
 	balances, tasks, purchases, activity string
 	balancesStatus                       int
 	taskBusy                             bool
@@ -68,6 +71,24 @@ const (
 	noProfileJSON       = `{"name":"","email":"","phone":"","line_one":"","line_two":"","city":"","region":"","postal_code":"","country":"","complete":false,"missing":["name","email","line_one","city","region","postal_code","country"]}`
 	completeProfileJSON = `{"name":"Ada","email":"ada@example.com","phone":"","line_one":"1 Test Street","line_two":"","city":"Spring<b>field</b>","region":"OR","postal_code":"97477","country":"US","complete":true,"missing":[]}`
 )
+
+// withStatus keeps the purchases of a JSON list that have status, as the API's status filter does; "" keeps all.
+func withStatus(list, status string) string {
+	if status == "" {
+		return list
+	}
+	var all []json.RawMessage
+	kept := []json.RawMessage{}
+	_ = json.Unmarshal([]byte(list), &all)
+	for _, p := range all {
+		var s struct{ Status string }
+		if json.Unmarshal(p, &s) == nil && s.Status == status {
+			kept = append(kept, p)
+		}
+	}
+	out, _ := json.Marshal(kept)
+	return string(out)
+}
 
 func (f *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	fail := func(status int, reason string) {
@@ -164,7 +185,10 @@ func (f *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "GET /activity":
 		_, _ = w.Write([]byte(f.activity))
 	case "GET /purchases":
-		_, _ = w.Write([]byte(f.purchases))
+		f.mu.Lock()
+		f.purchaseQueries = append(f.purchaseQueries, r.URL.RawQuery)
+		f.mu.Unlock()
+		_, _ = w.Write([]byte(withStatus(f.purchases, r.URL.Query().Get("status"))))
 	case "GET /activity/stream":
 		f.mu.Lock()
 		f.stream, f.query = r.Header.Clone(), r.URL.RawQuery
@@ -1316,5 +1340,27 @@ func TestAgentPage_B25_ActivityScriptShowsAReloadLineForPurchases(t *testing.T) 
 	js := g.do(http.MethodGet, "/static/activity.js", nil, nil).Body.String()
 	if !strings.Contains(js, "'purchase'") || !strings.Contains(js, "purchase-update") || strings.Contains(js, "location.reload") {
 		t.Error("activity.js should unhide #purchase-update for a purchase row and never reload by itself")
+	}
+}
+
+// The waiting panel is its own read, by status; the purchases table keeps a read of its own with no status.
+func TestAgentPage_B25_WaitingPanelReadsByStatus(t *testing.T) {
+	g := newAgentRig(t)
+	g.api.purchases = "[" + paidJSON + "," + waitingJSON(time.Now().Add(10*time.Minute)) + "]"
+	body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
+	slices.Sort(g.api.purchaseQueries)
+	want := []string{"limit=20", "limit=100&status=awaiting_confirmation"}
+	slices.Sort(want)
+	if !slices.Equal(g.api.purchaseQueries, want) {
+		t.Errorf("purchases reads = %q, want the table's read and the waiting read %q", g.api.purchaseQueries, want)
+	}
+	if !strings.Contains(body, "Waiting for your confirmation") || !strings.Contains(body, "paid.example") {
+		t.Errorf("want the waiting panel and the table: %s", body)
+	}
+
+	g = newAgentRig(t)
+	g.api.purchases = "not json"
+	if body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String(); !strings.Contains(body, "Some of this page could not be read") {
+		t.Errorf("a failed read says so: %s", body)
 	}
 }

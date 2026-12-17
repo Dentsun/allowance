@@ -61,6 +61,13 @@ func newRig(t *testing.T, maxConns int) *rig { return newRigWith(t, maxConns, ni
 // newRigWith is a rig whose gateway has real money on for the given methods, as the pages and the API are told.
 func newRigWith(t *testing.T, maxConns int, realMoney []string) *rig {
 	t.Helper()
+	return newRigGateway(t, maxConns, realMoney, false, true)
+}
+
+// newRigGateway is a rig whose gateway is hosted or not, and offers the Drizzle issuer or none, as the gateway's main
+// wires them: a hosted gateway has no webhook keystore, so the API answers 503 webhooks_off.
+func newRigGateway(t *testing.T, maxConns int, realMoney []string, hosted, withIssuer bool) *rig {
+	t.Helper()
 	pool := dbtest.NewLimited(t, maxConns)
 	tokens, err := owners.NewTokens(testKey, clock.System{})
 	if err != nil {
@@ -93,9 +100,16 @@ func newRigWith(t *testing.T, maxConns int, realMoney []string) *rig {
 	l := links.New(pool, intents, clock.System{}, map[string]issuer.Issuer{drizzle.Name: f}, issuerSecrets, cardKeys)
 	balances := budget.NewReader(pool, fixedBalance(12_500_000), l)
 	taskSvc := tasks.New(clock.System{}, tasks.Limits{Steps: 30, Duration: 300 * time.Second, CostMicro: 500_000})
+	var webhooks wallet.Keystore
+	if !hosted {
+		if webhooks, err = wallet.NewKeystore(testKey, "webhook secrets"); err != nil {
+			t.Fatal(err)
+		}
+	}
 	r := &rig{}
 	router := api.NewRouter(api.Deps{
-		Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: api.DeriveFingerprintKey(testKey), Replies: replies, Wallets: wallets, Tasks: taskSvc, Balances: balances,
+		Webhooks: webhooks,
+		Ready:    pool, Pool: pool, Tokens: tokens, FingerprintKey: api.DeriveFingerprintKey(testKey), Replies: replies, Wallets: wallets, Tasks: taskSvc, Balances: balances,
 		Issuers: map[string]api.IssuerTarget{drizzle.Name: {Verifier: f, BaseURL: "http://drizzle.test"}}, KnownIssuers: map[string]bool{drizzle.Name: true}, IssuerSecrets: issuerSecrets, Links: l, Clock: clock.System{}, RealMoney: len(realMoney) > 0,
 		ResumePayment: func(uuid.UUID) bool { r.started.Add(1); return true },
 	})
@@ -106,7 +120,11 @@ func newRigWith(t *testing.T, maxConns int, realMoney []string) *rig {
 		}
 		return n
 	}
-	r.site, r.api, r.count, r.pool, r.issuer, r.links = web.New(web.Deps{API: router, Tokens: tokens, Issuer: "drizzle", IssuerLabel: "Drizzle", RealMoney: realMoney}), router, count, pool, f, l
+	deps := web.Deps{API: router, Tokens: tokens, Hosted: hosted, RealMoney: realMoney}
+	if withIssuer {
+		deps.Issuer, deps.IssuerLabel = "drizzle", "Drizzle"
+	}
+	r.site, r.api, r.count, r.pool, r.issuer, r.links = web.New(deps), router, count, pool, f, l
 	return r
 }
 

@@ -17,7 +17,7 @@ make down    # stop everything and delete the database volume
 
 | Service | URL or address (127.0.0.1 only) |
 | --- | --- |
-| Gateway | `http://127.0.0.1:8081` (`/healthz`, `/readyz`; the pages at `/signup`, `/login`, `/agents` and `/wallets`, and `/connections` and `/profile` when a card issuer is configured) |
+| Gateway | `http://127.0.0.1:8081` (`/healthz`, `/readyz`; the pages at `/signup`, `/login`, `/agents` and `/wallets`, and `/connections` unless the gateway is hosted with no issuer, and `/profile` when a card issuer is configured) |
 | Postgres | `127.0.0.1:5433`, user, password and database `allowance` |
 | Anvil (local chain) | `http://127.0.0.1:8546`, chain 31337 |
 | Sample x402 seller | `http://seller:8080/nft/{id}` on the Compose network only (no host port); 1.50 USDC per NFT, see [`examples/seller`](../examples/seller/main.go) |
@@ -35,11 +35,11 @@ Run these locally before a pull request. CI runs the fast job on pull requests i
 - `make test-e2e`: the end-to-end suite against `make up`. Run `make down` afterwards.
 - `make test-e2e-shop3`: the card scenarios (B10 to B21) and the Shop3 NFT scenario, against Shop3 and a fake issuer that the gateway reaches through its real Drizzle adapter. Afterwards: `make down COMPOSE_EXTRA="deploy/compose/compose.shop3.yml deploy/compose/compose.fake-issuer.yml"`. Shop3 comes from `../shop3` (or `SHOP3_DIR`); from a git worktree, give an absolute path.
 - `make test-e2e-hosted`: the hosted rehearsal (see [Hosted demo](#hosted-demo)). Afterwards: `make down COMPOSE_EXTRA=deploy/compose/compose.hosted.yml`.
-- `make test-ui`: the browser tests of the pages, after `make up`. A spec tagged `@no-issuer` needs a gateway with no card issuer (the plain stack); `@issuer` and `@fake-issuer` need one that offers an issuer, so on the plain stack run `make test-ui UI_ARGS="--grep-invert '@issuer|@fake-issuer'"`. `make test-ui-headed` opens the browser.
+- `make test-ui`: the browser tests of the pages, after `make up`. A spec tagged `@no-issuer` needs a gateway with no card issuer (the plain stack); `@issuer` and `@fake-issuer` need one that offers an issuer, so on the plain stack run `make test-ui UI_ARGS="--grep-invert '@issuer|@fake-issuer'"`. A spec tagged `@webhooks` needs a gateway that is not hosted, which is every Compose stack here except the hosted rehearsal. To run the webhook spec and the page policy on the plain stack: `make test-ui UI_ARGS="connections-webhook.spec.ts connections.spec.ts csp.spec.ts --grep-invert '@issuer|@fake-issuer'"`. `make test-ui-headed` opens the browser.
 
 ### Browser tests of the pages
 
-[`e2e/ui`](../e2e/ui) holds Playwright specs for the sign-up, log-in, agents, agent, wallets and connections pages, and for the page policy: each page loads with no console error and no Content-Security-Policy violation (ADR 0054). Each test is a client of the running stack. It signs up a new owner with a random email, so tests share nothing.
+[`e2e/ui`](../e2e/ui) holds Playwright specs for the sign-up, log-in, agents, agent, wallets and connections pages (the webhook form too), and for the page policy: each page loads with no console error and no Content-Security-Policy violation (ADR 0054). Each test is a client of the running stack. It signs up a new owner with a random email, so tests share nothing.
 
 - Needs Node 22 or newer and the Chromium build for Playwright 1.65.2 on the machine. Nothing here installs the browser. Install the pinned package once with `npm ci --prefix e2e/ui`.
 - `ALLOWANCE_UI_URL` points the suite at another gateway (default `http://127.0.0.1:8081`).
