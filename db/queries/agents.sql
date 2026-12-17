@@ -1,6 +1,8 @@
 -- name: CreateAgent :one
-insert into agents (owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, wallet_custody, expires_at)
-values ($1, $2, $3, $4, $5, $6, $7, $8) returning *;
+-- id is optional: a provider-held agent's ID is made first, to name its account at the provider (ADR 0102).
+insert into agents (owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, wallet_custody, expires_at, id)
+values (@owner_id, @name, @key_hash, @key_prefix, @wallet_address, @wallet_key_ref, @wallet_custody, @expires_at,
+  coalesce(sqlc.narg(id)::uuid, uuidv7())) returning *;
 
 -- name: CreateWalletKey :exec
 insert into wallet_keys (ref, agent_id, key_enc) values ($1, $2, $3);
