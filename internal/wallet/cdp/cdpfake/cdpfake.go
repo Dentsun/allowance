@@ -144,6 +144,12 @@ func (f *Fake) Handler() http.Handler {
 	mux.HandleFunc("GET /platform/v2/evm/accounts/by-name/{name}", f.byNameRead)
 	mux.HandleFunc("POST /platform/v2/evm/accounts/{address}/sign", f.sign)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The body is read first: the server notices a client that hung up, and ends the stall, only after that.
+		body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_request", "unreadable body")
+			return
+		}
 		f.mu.Lock()
 		stall, fail := f.stall, f.fail
 		f.mu.Unlock()
@@ -156,11 +162,6 @@ func (f *Fake) Handler() http.Handler {
 		}
 		if fail != 0 {
 			writeError(w, fail, "internal", "told to fail")
-			return
-		}
-		body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "invalid_request", "unreadable body")
 			return
 		}
 		if why := f.checkTokens(r, body); why != "" {

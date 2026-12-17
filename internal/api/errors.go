@@ -39,7 +39,7 @@ const (
 	reasonWalletAddressTaken   = "wallet_address_taken"
 	reasonCustodyNotOffered    = "custody_not_offered"
 	reasonCustodyUnavailable   = "custody_unavailable"
-	reasonConfirmAlways       = "confirm_must_be_always"
+	reasonConfirmAlways        = "confirm_must_be_always"
 	reasonNotGatewayHeld       = "wallet_not_gateway_held"
 	reasonSignatureRequired    = "signature_required"
 	reasonSignatureNotExpected = "signature_not_expected"

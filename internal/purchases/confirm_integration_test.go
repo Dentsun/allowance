@@ -1048,6 +1048,26 @@ func TestCloseAgentAndReject_B25_TwoWaitingPurchasesEndOnce(t *testing.T) {
 	}
 }
 
+// P7 for a provider-held wallet (ADR 0102): with confirm always, the custody provider is not asked to sign until the
+// owner has confirmed, and then the purchase is paid through it.
+func TestP7_ProviderHeld_WithConfirmAlways_NotSignedBeforeConfirm(t *testing.T) {
+	r := newRig(t)
+	s := newSeller(t, r.anvil)
+	a := r.agent(agentOpts{providerHeld: true, confirmAbove: always()})
+
+	res := r.parked(a, s.url("/nft/1"), "provider-p7")
+	if r.cdp.Signs() != 0 || r.chain.signCount() != 0 || s.signed.Load() != 0 {
+		t.Fatalf("before the confirm: the provider signed %d times, the gateway asked %d times, the seller saw %d payments", r.cdp.Signs(), r.chain.signCount(), s.signed.Load())
+	}
+	if err := r.confirm(res.PurchaseID); err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+	r.resume(res.PurchaseID)
+	if p := r.purchase(a, "provider-p7"); p.Status != "approved" || r.cdp.Signs() != 1 || s.signed.Load() != 1 {
+		t.Fatalf("after the confirm: purchase %s, %d provider signatures, %d payments; want approved, 1 and 1", p.Status, r.cdp.Signs(), s.signed.Load())
+	}
+}
+
 // ADR 0099, P9: an owner-held wallet's purchase waits whatever the rules say, and the gateway never signs for it. A
 // confirm without the owner's signature is refused and the purchase keeps waiting; one pushed past the confirm anyway
 // has no signature to send, and the seller never sees a payment.

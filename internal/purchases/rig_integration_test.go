@@ -31,6 +31,8 @@ import (
 	"github.com/Dentsun/allowance/internal/dbtest"
 	"github.com/Dentsun/allowance/internal/purchases"
 	"github.com/Dentsun/allowance/internal/wallet"
+	"github.com/Dentsun/allowance/internal/wallet/cdp"
+	"github.com/Dentsun/allowance/internal/wallet/cdp/cdpfake"
 	"github.com/Dentsun/allowance/internal/x402"
 )
 
@@ -151,6 +153,9 @@ type rig struct {
 	agentIDs []uuid.UUID
 	// ownerKeys holds the generated key of each owner-held agent's wallet, as the owner's own wallet would (ADR 0100).
 	ownerKeys map[uuid.UUID]*ecdsa.PrivateKey
+	// cdp is the fake custody provider behind custody, the client the signer routes cdp: references to (ADR 0102).
+	cdp     *cdpfake.Fake
+	custody *cdp.Client
 }
 
 func newRig(t *testing.T) *rig { return newRigOn(t, dbtest.New(t)) }
@@ -170,8 +175,13 @@ func newRigOn(t *testing.T, pool *pgxpool.Pool) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Routed as the gateway wires it, so an owner-held wallet that reaches a signing path is refused (ADR 0099).
-	signer := wallet.NewRoutingSigner(wallet.NewSoftwareSigner(walletKS, func(ctx context.Context, ref string) ([]byte, error) { return q.GetWalletKey(ctx, ref) }), nil)
+	// The custody provider is the fake, on the rig's clock, which tests move past the confirm wait.
+	cdpFake, custody := cdpfake.Serve(t, clk)
+	custody.Timeout = 500 * time.Millisecond
+	// Routed as the gateway wires it, so an owner-held wallet that reaches a signing path is refused (ADR 0099) and a
+	// provider-held one signs at the provider (ADR 0102).
+	signer := wallet.NewRoutingSigner(wallet.NewSoftwareSigner(walletKS, func(ctx context.Context, ref string) ([]byte, error) { return q.GetWalletKey(ctx, ref) }),
+		map[string]wallet.Signer{cdp.Name: custody})
 	chain := &faultChain{Chain: wallet.NewChain(anvil.Client, chaintest.ChainID, chaintest.Token, clk, signer)}
 	balance := &flakyBalance{inner: chain.Chain}
 	sealer, err := wallet.NewKeystore(testKey, "signed payments")
@@ -183,7 +193,7 @@ func newRigOn(t *testing.T, pool *pgxpool.Pool) *rig {
 		Relayer: wallet.NewUnlockedRelayer(anvil.RPC, chaintest.Token)})
 	svc.PollEvery = 20 * time.Millisecond
 	r := &rig{t: t, pool: pool, q: q, anvil: anvil, clk: clk, chain: chain, balance: balance, budget: b, sealer: sealer, svc: svc, rec: purchases.NewReconciler(svc), owner: owner.ID,
-		ownerKeys: map[uuid.UUID]*ecdsa.PrivateKey{}}
+		ownerKeys: map[uuid.UUID]*ecdsa.PrivateKey{}, cdp: cdpFake, custody: custody}
 	t.Cleanup(r.assertBooksBalance)
 	return r
 }
@@ -202,6 +212,9 @@ type agentOpts struct {
 	// ownerHeld stores the wallet owner-held (ADR 0099): its address is the generated key's, and the gateway keeps no
 	// reference to it and no key row.
 	ownerHeld bool
+	// providerHeld makes the wallet an account at the fake custody provider, named by the agent ID (ADR 0102), with no
+	// key row.
+	providerHeld bool
 }
 
 // agent stores an agent with its own sealed wallet key, rules that allow the test seller and funds in its wallet.
@@ -230,12 +243,24 @@ func (r *rig) agent(o agentOpts) db.Agent {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	keyRef, custody := &ref, "gateway"
-	if o.ownerHeld {
+	keyRef, custody, address := &ref, "gateway", key.Address
+	var id *uuid.UUID
+	switch {
+	case o.ownerHeld:
 		keyRef, custody = nil, "owner"
+	case o.providerHeld:
+		agentID, err := uuid.NewV7()
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		providerAddress, providerRef, err := r.custody.CreateAccount(ctx, agentID)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		id, keyRef, custody, address = &agentID, &providerRef, "provider", providerAddress
 	}
-	a, err := r.q.CreateAgent(ctx, db.CreateAgentParams{OwnerID: r.owner, Name: "a", KeyHash: []byte(ref), KeyPrefix: "alw_test", WalletAddress: key.Address, WalletKeyRef: keyRef, WalletCustody: custody, ExpiresAt: o.expires})
-	if err == nil && !o.ownerHeld {
+	a, err := r.q.CreateAgent(ctx, db.CreateAgentParams{OwnerID: r.owner, Name: "a", KeyHash: []byte(ref), KeyPrefix: "alw_test", WalletAddress: address, WalletKeyRef: keyRef, WalletCustody: custody, ExpiresAt: o.expires, ID: id})
+	if err == nil && custody == "gateway" {
 		err = r.q.CreateWalletKey(ctx, db.CreateWalletKeyParams{Ref: ref, AgentID: a.ID, KeyEnc: enc})
 	}
 	if err == nil {
