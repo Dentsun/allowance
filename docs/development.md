@@ -39,7 +39,7 @@ Run these locally before a pull request. CI runs the fast job on pull requests i
 
 ### Browser tests of the pages
 
-[`e2e/ui`](../e2e/ui) holds Playwright specs for the sign-up, log-in, agents, agent, wallets and connections pages (the webhook form too), and for the page policy: each page loads with no console error and no Content-Security-Policy violation (ADR 0054). Each test is a client of the running stack. It signs up a new owner with a random email, so tests share nothing.
+[`e2e/ui`](../e2e/ui) holds Playwright specs for the sign-up, log-in, agents, agent, wallets and connections pages (the webhook form too), and for the page policy: each page loads with no console error and no Content-Security-Policy violation (ADR 0054). `sign-confirm.spec.ts` checks Sign and confirm for an owner-held wallet (ADR 0101): it injects a stand-in `window.ethereum` whose signature comes from the Go command `internal/chaintest/ownersign/standin`, which the spec builds once per worker with `go build` (so it needs Go), and which also makes the throwaway key, funds it on the stack's Anvil (`ALLOWANCE_ANVIL_URL`, default `http://127.0.0.1:8546`) and has the agent pay the sample seller. Each test is a client of the running stack. It signs up a new owner with a random email, so tests share nothing.
 
 - Needs Node 22 or newer and the Chromium build for Playwright 1.65.2 on the machine. Nothing here installs the browser. Install the pinned package once with `npm ci --prefix e2e/ui`.
 - `ALLOWANCE_UI_URL` points the suite at another gateway (default `http://127.0.0.1:8081`).

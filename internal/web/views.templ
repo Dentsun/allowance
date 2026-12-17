@@ -31,6 +31,7 @@ type createForm struct {
 	Name, PerPurchase, Daily, Sellers string
 	AnySeller                         bool
 	Confirm, ConfirmAbove             string // "" until chosen, so the form offers the gateway's default
+	Custody, Address                  string // "owner" with the owner's own wallet address; anything else is gateway-held
 }
 
 // keyPage shows an agent key once: after a create or a rotation, in the reply to the request that made it.
@@ -315,6 +316,16 @@ templ agentsView(p agentsPage) {
 				</label>
 				<p class="hint">{ sellersHint(ctx) }</p>
 				<label class="check"><input type="checkbox" name="any_seller" checked?={ p.Form.AnySeller }/> Allow any seller</label>
+				<fieldset class="custody">
+					<legend class="label">Wallet</legend>
+					<label class="check"><input type="radio" name="custody" value="gateway" checked?={ p.Form.Custody != "owner" }/> A new wallet the gateway holds</label>
+					<label class="check"><input type="radio" name="custody" value="owner" checked?={ p.Form.Custody == "owner" }/> My own wallet</label>
+					<label class="input">
+						Your wallet address
+						<input type="text" name="wallet_address" value={ p.Form.Address } placeholder="0x…" autocomplete="off" spellcheck="false"/>
+					</label>
+					<p class="hint">Only for your own wallet. The gateway never holds its key: every purchase waits for your wallet's signature, so Ask me first is Always.</p>
+				</fieldset>
 				@confirmFields(createConfirm(ctx, p.Form.Confirm), p.Form.ConfirmAbove)
 				<div><button class="btn" type="submit">Create agent</button></div>
 			</form>
@@ -656,7 +667,12 @@ templ walletsView(p walletsPage) {
 												<span class="meta">Not read</span>
 											}
 										</td>
-										<td><span class="mono">{ a.WalletAddress }</span></td>
+										<td>
+											<div class="cell">
+												<span class="mono">{ a.WalletAddress }</span>
+												<span class="meta">{ custodyWord(a.WalletCustody) }</span>
+											</div>
+										</td>
 									</tr>
 								}
 							</tbody>

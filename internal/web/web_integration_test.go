@@ -65,8 +65,9 @@ func newRigWith(t *testing.T, maxConns int, realMoney []string) *rig {
 }
 
 // newRigGateway is a rig whose gateway is hosted or not, and offers the Drizzle issuer or none, as the gateway's main
-// wires them: a hosted gateway has no webhook keystore, so the API answers 503 webhooks_off.
-func newRigGateway(t *testing.T, maxConns int, realMoney []string, hosted, withIssuer bool) *rig {
+// wires them: a hosted gateway has no webhook keystore, so the API answers 503 webhooks_off. Each option changes the
+// API's dependencies before the router is built.
+func newRigGateway(t *testing.T, maxConns int, realMoney []string, hosted, withIssuer bool, options ...func(*api.Deps)) *rig {
 	t.Helper()
 	pool := dbtest.NewLimited(t, maxConns)
 	tokens, err := owners.NewTokens(testKey, clock.System{})
@@ -107,12 +108,16 @@ func newRigGateway(t *testing.T, maxConns int, realMoney []string, hosted, withI
 		}
 	}
 	r := &rig{}
-	router := api.NewRouter(api.Deps{
+	deps := api.Deps{
 		Webhooks: webhooks,
 		Ready:    pool, Pool: pool, Tokens: tokens, FingerprintKey: api.DeriveFingerprintKey(testKey), Replies: replies, Wallets: wallets, Tasks: taskSvc, Balances: balances,
 		Issuers: map[string]api.IssuerTarget{drizzle.Name: {Verifier: f, BaseURL: "http://drizzle.test"}}, KnownIssuers: map[string]bool{drizzle.Name: true}, IssuerSecrets: issuerSecrets, Links: l, Clock: clock.System{}, RealMoney: len(realMoney) > 0,
 		ResumePayment: func(uuid.UUID) bool { r.started.Add(1); return true },
-	})
+	}
+	for _, o := range options {
+		o(&deps)
+	}
+	router := api.NewRouter(deps)
 	count := func(table string) int {
 		var n int
 		if err := pool.QueryRow(context.Background(), "select count(*) from "+table).Scan(&n); err != nil { //nolint:gosec // a fixed table name from this test
@@ -120,11 +125,11 @@ func newRigGateway(t *testing.T, maxConns int, realMoney []string, hosted, withI
 		}
 		return n
 	}
-	deps := web.Deps{API: router, Tokens: tokens, Hosted: hosted, RealMoney: realMoney}
+	pages := web.Deps{API: router, Tokens: tokens, Hosted: hosted, RealMoney: realMoney}
 	if withIssuer {
-		deps.Issuer, deps.IssuerLabel = "drizzle", "Drizzle"
+		pages.Issuer, pages.IssuerLabel = "drizzle", "Drizzle"
 	}
-	r.site, r.api, r.count, r.pool, r.issuer, r.links = web.New(deps), router, count, pool, f, l
+	r.site, r.api, r.count, r.pool, r.issuer, r.links = web.New(pages), router, count, pool, f, l
 	return r
 }
 
