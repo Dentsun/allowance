@@ -54,6 +54,9 @@ type Fake struct {
 	apiKey    ed25519.PublicKey
 	walletKey *ecdsa.PublicKey
 	clk       clock.Clock
+	// OnSign, when set before the fake serves, is told the checksummed address of each account it signs for. It runs
+	// while the fake holds its lock, so it must be quick and must not call back into the fake.
+	OnSign func(address string)
 
 	mu       sync.Mutex
 	byName   map[string]common.Address
@@ -249,6 +252,9 @@ func (f *Fake) sign(w http.ResponseWriter, r *http.Request) {
 	}
 	sig[64] += 27 // the documented form ends in 1b or 1c
 	f.signs++
+	if f.OnSign != nil {
+		f.OnSign(common.HexToAddress(address).Hex())
+	}
 	reply, _ := json.Marshal(map[string]string{"signature": hexutil.Encode(sig)})
 	writeJSON(w, http.StatusOK, reply)
 }
