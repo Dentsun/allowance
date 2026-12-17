@@ -608,7 +608,9 @@ func (q *Queries) ListWaitingForAgent(ctx context.Context, agentID uuid.UUID) ([
 
 const markPurchasePaying = `-- name: MarkPurchasePaying :execrows
 update purchases set status = 'paying', signed_payment = $1, raw = raw || $2::jsonb, updated_at = $3
-where id = $4 and status = 'reserved' and (not needs_confirmation or confirmed_at is not null)
+where purchases.id = $4 and purchases.status = 'reserved' and (not needs_confirmation or confirmed_at is not null)
+  and exists (select 1 from agents a where a.id = purchases.agent_id and a.status = 'active'
+              and (a.expires_at is null or a.expires_at > $3))
 `
 
 type MarkPurchasePayingParams struct {
@@ -618,8 +620,9 @@ type MarkPurchasePayingParams struct {
 	ID            uuid.UUID
 }
 
-// 0 rows means another settler moved the purchase first, or the purchase needs a confirmation it has not had (P7): this
-// statement is where the database refuses an unconfirmed payment, before the x402 paid request and the card complete call.
+// 0 rows means another settler moved the purchase first, the purchase needs a confirmation it has not had (P7), or its
+// agent is frozen, closed or at or past its expiry by the gateway's clock, updated_at (P8): this statement is where the
+// database refuses those payments, before the x402 paid request and the card complete call.
 func (q *Queries) MarkPurchasePaying(ctx context.Context, arg MarkPurchasePayingParams) (int64, error) {
 	result, err := q.db.Exec(ctx, markPurchasePaying,
 		arg.SignedPayment,

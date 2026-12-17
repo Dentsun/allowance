@@ -40,11 +40,14 @@ select p.id, p.agent_id, p.task_id, p.seller_host, p.rail, p.source, p.dedupe_ke
 from purchases p join agents a on a.id = p.agent_id
 where p.id = $1 and a.owner_id = $2;
 
--- 0 rows means another settler moved the purchase first, or the purchase needs a confirmation it has not had (P7): this
--- statement is where the database refuses an unconfirmed payment, before the x402 paid request and the card complete call.
+-- 0 rows means another settler moved the purchase first, the purchase needs a confirmation it has not had (P7), or its
+-- agent is frozen, closed or at or past its expiry by the gateway's clock, updated_at (P8): this statement is where the
+-- database refuses those payments, before the x402 paid request and the card complete call.
 -- name: MarkPurchasePaying :execrows
 update purchases set status = 'paying', signed_payment = sqlc.arg(signed_payment), raw = raw || sqlc.arg(raw)::jsonb, updated_at = sqlc.arg(updated_at)
-where id = sqlc.arg(id) and status = 'reserved' and (not needs_confirmation or confirmed_at is not null);
+where purchases.id = sqlc.arg(id) and purchases.status = 'reserved' and (not needs_confirmation or confirmed_at is not null)
+  and exists (select 1 from agents a where a.id = purchases.agent_id and a.status = 'active'
+              and (a.expires_at is null or a.expires_at > sqlc.arg(updated_at)));
 
 -- No row means another settler moved the purchase first. The row it returns is the one the event reports.
 -- name: FinishPurchase :one

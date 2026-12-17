@@ -22,16 +22,18 @@ sequenceDiagram
     G->>S: GET /checkout_sessions/ID
     G->>G: the provider must be on the operator's list
     G->>D: reserve the total in USD micros (rules and daily limit)
+    G->>D: the agent is still active and unexpired
     G->>S: POST /checkout_sessions/ID (buyer, fulfillment_details.address, purchase key)
     G->>S: GET /checkout_sessions/ID (ready, same total, handler and merchant)
+    G->>D: the agent is still active and unexpired
     G->>P: one-time token for this merchant, session, amount, 4m30s
-    G->>D: store the sealed token, purchase paying
+    G->>D: store the sealed token, purchase paying (the agent is active)
     G->>S: POST /checkout_sessions/ID/complete (token, purchase key)
     G->>D: record approved or declined, activity row
     G-->>A: status, reason, retryable, payment_ref
 ```
 
-**Confirmation.** When the owner's confirm setting asks for it, the purchase waits after the merchant check and before the profile is sent: nothing goes to the shop or the payment provider, and `pay_checkout` answers `awaiting_confirmation` for the same session until the owner confirms or rejects it or the wait ends. A card purchase waits for the shorter of `ALLOWANCE_CONFIRM_SECONDS` and 10 minutes, because the shop's session lives 15. After a confirm the gateway checks the card link, the issuer's sync and the profile again (`no_funding_source`, `processor_unavailable`, `profile_incomplete`), reads the session again, sends the profile, and reads it once more: a changed total, merchant, handler or provider, or a session that can no longer be paid, declines as `seller_terms_changed`. When the wait ran out, the next call on the same session makes a new attempt (ADR 0090).
+**Confirmation.** When the owner's confirm setting asks for it, the purchase waits after the merchant check and before the profile is sent: nothing goes to the shop or the payment provider, and `pay_checkout` answers `awaiting_confirmation` for the same session until the owner confirms or rejects it or the wait ends. A card purchase waits for the shorter of `ALLOWANCE_CONFIRM_SECONDS` and 10 minutes, because the shop's session lives 15. After a confirm the gateway checks that the agent is still active (`agent_frozen`, `agent_expired`, ADR 0096), then the card link, the issuer's sync and the profile again (`no_funding_source`, `processor_unavailable`, `profile_incomplete`), reads the session again, sends the profile, and reads it once more: a changed total, merchant, handler or provider, or a session that can no longer be paid, declines as `seller_terms_changed`. When the wait ran out, the next call on the same session makes a new attempt (ADR 0090).
 
 A decline maps the card response code to one of the same reasons the rules use. After a retryable decline, the next call on the same session makes a new attempt (ADR 0036). A shop refund is read back by polling, not by a call from the shop (ADR 0046).
 
@@ -53,8 +55,9 @@ sequenceDiagram
     G->>C: read the token's domain (bounded at 5 seconds)
     G->>D: reserve the amount in USDC micros (rules, balance, daily limit)
     G->>G: payee must match the owner's record or the descriptor
+    G->>D: the agent is still active and unexpired
     G->>G: sign an EIP-3009 authorization (nonce from the purchase ID)
-    G->>D: store the sealed payment, purchase paying
+    G->>D: store the sealed payment, purchase paying (the agent is active)
     G->>X: request the URL again with the payment
     X-->>G: 200 with the seller's reply
     G->>D: store the seller's reply on the paying purchase
@@ -63,6 +66,8 @@ sequenceDiagram
 ```
 
 If the seller never answers the second request, the reconciler reads the token's `authorizationState` after the payment's window and settles the purchase by what the chain says. It never resends a payment. The seller's reply is stored before settlement, so a purchase the reconciler settles keeps it, and an expired purchase's message names a seller refusal (ADR 0068).
+
+**A stopped agent.** Freezing an agent stops every payment it has not sent yet, on both paths (P8). Before it signs, sends the owner's profile or asks for a card token, the gateway reads the agent again, and the statement that moves a purchase to paying refuses one whose agent is frozen, closed or at or past its expiry. Such a purchase is declined with the reason a new one would get (`agent_frozen`, or `agent_expired`; a closed agent's purchase reads `agent_frozen`), not retryable, its reservation released, with one `purchase.declined` event. A purchase confirmed and then stopped is declined the same way, before the seller is asked again. A payment already paying is not stopped: it has been sent, and the reconciler settles it as before (ADR 0096).
 ## Design notes
 
 How the safety properties in [AGENTS.md](../AGENTS.md) are met.
