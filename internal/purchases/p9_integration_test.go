@@ -68,8 +68,10 @@ func TestP9_OwnerHeldPaysOnlyWithTheOwnersSignature(t *testing.T) {
 			return r.ownerSigns(a, id, func(m map[string]any) { m["nonce"] = "0x" + hex.EncodeToString(otherNonce[:]) })
 		},
 		"another expiry": func() (int64, string) {
-			vb, sig := r.ownerSigns(a, id, nil)
-			return vb + 1, sig
+			// Both inside the window, so only the signature check can refuse it.
+			signed := r.clk.Now().Unix() + 200
+			_, sig := r.ownerSigns(a, id, func(m map[string]any) { m["validBefore"] = strconv.FormatInt(signed, 10) })
+			return signed + 1, sig
 		},
 	} {
 		vb, sig := sign()

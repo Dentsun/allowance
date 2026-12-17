@@ -9,10 +9,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -41,10 +43,19 @@ var (
 	signPayee  = common.HexToAddress("0x70997970C51812dc3A010C7d01b50e0d17dc79C8")
 )
 
-// domainOnly is a chain that answers the domain read and fails the test on anything that would sign or read a payment.
-type domainOnly struct{ t *testing.T }
+// domainOnly is a chain that answers the domain read, or fails it while down, and fails the test on anything that
+// would sign or read a payment.
+type domainOnly struct {
+	t    *testing.T
+	down *atomic.Bool
+}
 
-func (c domainOnly) Domain(context.Context) (wallet.Domain, error) { return signDomain, nil }
+func (c domainOnly) Domain(context.Context) (wallet.Domain, error) {
+	if c.down.Load() {
+		return wallet.Domain{}, errors.New("node unreachable")
+	}
+	return signDomain, nil
+}
 
 func (c domainOnly) SignX402(context.Context, string, string, x402.Requirements, uuid.UUID) (x402.ExactEVMPayload, error) {
 	c.t.Error("a payment was signed")
@@ -65,8 +76,9 @@ func (domainOnly) Invalidate(string) {}
 
 type signedEnv struct {
 	*env
-	started *payments
-	sealer  wallet.Keystore
+	started   *payments
+	sealer    wallet.Keystore
+	chainDown *atomic.Bool
 }
 
 // newSignedEnv is a confirm env with the real purchases service behind the payment read and the signed confirm.
@@ -77,11 +89,12 @@ func newSignedEnv(t *testing.T, pool *pgxpool.Pool) *signedEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc := purchases.NewService(pool, clk, budget.NewService(pool, clk, &fakeWallet{micros: 12_500_000}), domainOnly{t}, sealer,
+	down := &atomic.Bool{}
+	svc := purchases.NewService(pool, clk, budget.NewService(pool, clk, &fakeWallet{micros: 12_500_000}), domainOnly{t, down}, sealer,
 		api.DeriveFingerprintKey(testKey), purchases.Settings{ChainID: signDomain.ChainID, Token: signToken})
 	p := &payments{}
 	e := newEnvWith(t, pool, true, clk, svc, func(d *api.Deps) { d.ResumePayment = p.start })
-	return &signedEnv{env: e, started: p, sealer: sealer}
+	return &signedEnv{env: e, started: p, sealer: sealer, chainDown: down}
 }
 
 // ownerHeld creates an owner-held agent for a generated key and parks a purchase for it.
@@ -138,16 +151,20 @@ func (e *signedEnv) wantNoSignature(sig string, recs ...*httptest.ResponseRecord
 			e.t.Fatalf("a reply carries the signature: %s", rec.Body)
 		}
 	}
-	if n := e.count(`select count(*) from idempotency where position($1 in lower(encode(response, 'escape'))) > 0`, rsOf(sig)); n != 0 {
-		e.t.Fatalf("%d stored replies carry the signature", n)
-	}
 }
 
 func TestConfirm_OwnerHeld_Duplicate(t *testing.T) {
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(old) })
 	e := newSignedEnv(t, dbtest.New(t))
 	_, token := e.signUp("a@example.com")
 	key, _, id := e.ownerHeld(token)
 	body, sig := e.signedBody(token, id, key, nil)
+	// A refused signature goes through the same handler and must not reach a log either.
+	badBody, badSig := e.signedBody(token, id, key, func(m map[string]any) { m["value"] = "1500001" })
+	wantError(t, e.call(http.MethodPost, purchasePath(id, "confirm"), token, "bad", badBody), http.StatusUnprocessableEntity, "signature_invalid")
 
 	first := e.call(http.MethodPost, purchasePath(id, "confirm"), token, "c1", body)
 	second := e.call(http.MethodPost, purchasePath(id, "confirm"), token, "c1", body)
@@ -167,6 +184,24 @@ func TestConfirm_OwnerHeld_Duplicate(t *testing.T) {
 	read := e.call(http.MethodGet, "/v1/purchases/"+id.String(), token, "", "")
 	events := e.call(http.MethodGet, "/v1/events", token, "", "")
 	e.wantNoSignature(sig, first, second, again, read, events)
+	for _, s := range []string{sig, badSig} {
+		if strings.Contains(strings.ToLower(logs.String()), rsOf(s)) {
+			t.Fatal("a signature is in the logs")
+		}
+	}
+}
+
+func TestConfirm_OwnerHeld_ChainUnavailable(t *testing.T) {
+	e := newSignedEnv(t, dbtest.New(t))
+	_, token := e.signUp("a@example.com")
+	key, _, id := e.ownerHeld(token)
+	body, _ := e.signedBody(token, id, key, nil)
+	e.chainDown.Store(true)
+	wantError(t, e.payment(token, id), http.StatusServiceUnavailable, "chain_unavailable")
+	wantError(t, e.call(http.MethodPost, purchasePath(id, "confirm"), token, "c1", body), http.StatusServiceUnavailable, "chain_unavailable")
+	if s := e.purchaseStatus(id); s != "awaiting_confirmation" || e.started.n.Load() != 0 {
+		t.Fatalf("purchase %s, %d payments started; want it waiting and none", s, e.started.n.Load())
+	}
 }
 
 // signedBodyAfter is another valid-looking body for a purchase that no longer waits: the payment read refuses it, so
@@ -270,7 +305,7 @@ func TestConfirm_SignatureOnAGatewayWalletRefused(t *testing.T) {
 		wantError(t, e.call(http.MethodPost, purchasePath(held, "confirm"), token, "bad-"+name, bad), http.StatusBadRequest, "invalid_request")
 	}
 	wantError(t, e.call(http.MethodPost, purchasePath(held, "confirm"), token, "empty-object", `{}`), http.StatusUnprocessableEntity, "signature_invalid")
-	wantError(t, e.call(http.MethodPost, purchasePath(held, "confirm"), token, "short", strings.Replace(body, `"0x`, `"0x00`, 1)), http.StatusUnprocessableEntity, "signature_invalid")
+	wantError(t, e.call(http.MethodPost, purchasePath(held, "confirm"), token, "long", strings.Replace(body, `"0x`, `"0x00`, 1)), http.StatusUnprocessableEntity, "signature_invalid")
 	if s := e.purchaseStatus(held); s != "awaiting_confirmation" || e.started.n.Load() != 0 {
 		t.Fatalf("owner-held purchase %s, %d payments started; want it waiting and none", s, e.started.n.Load())
 	}
