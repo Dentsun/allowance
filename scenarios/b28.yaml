@@ -22,6 +22,8 @@ steps:
     args: {url: "http://seller:8080/nft/1", request_id: b28-1}
     times: 2
     expect: {status: approved, amount: "1.50", source: wallet, payment_ref: "<txhash>"}
+  # A signature the repeat asked for would be in the log by now; a little longer in case the log trails.
+  - wait: 2s
   - provider: {signs: 1}
   - tool: get_budget
     expect:
