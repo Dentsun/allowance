@@ -33,6 +33,7 @@ test('set a webhook, see its secret once, see the address on Connections, remove
 test('an address the gateway refuses reads as a sentence', { tag: '@webhooks' }, async ({ page }) => {
   await signUp(page);
   await page.getByRole('link', { name: 'Connections' }).click();
+  await expect(heading(page, 'Connections')).toBeVisible();
   await page.getByLabel('Address').fill('ftp://hooks.example/allowance');
   await page.getByRole('button', { name: 'Set webhook' }).click();
   await expect(page.getByRole('alert')).toContainText('That address was not accepted.');
