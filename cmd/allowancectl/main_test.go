@@ -164,6 +164,28 @@ func TestCreate_B25_SendsTheConfirmSetting(t *testing.T) {
 	}
 }
 
+// ADR 0099: an owner-held agent is asked for with its custody kind and the owner's address; with neither flag the body
+// has no wallet and the agent is gateway-held.
+func TestCreate_SendsTheCustody(t *testing.T) {
+	g := newGateway(t)
+	args := []string{"agent", "create", "--name", "b", "--per-purchase", "1", "--daily", "2"}
+	if _, err := do(g, args...); err != nil {
+		t.Fatal(err)
+	}
+	if g.create["wallet"] != nil {
+		t.Fatalf("no flag, but the body asks for a wallet: %v", g.create["wallet"])
+	}
+	if _, err := do(g, append(args, "--custody", "owner", "--wallet-address", toAddr)...); err != nil {
+		t.Fatal(err)
+	}
+	if w, _ := g.create["wallet"].(map[string]any); w["custody"] != "owner" || w["address"] != toAddr {
+		t.Fatalf("body wallet %v", g.create["wallet"])
+	}
+	if _, err := do(g, append(args, "--wallet-address", toAddr)...); err == nil {
+		t.Fatal("an address with no custody kind was sent")
+	}
+}
+
 func TestPurchase_B25_ConfirmAndReject(t *testing.T) {
 	g := newGateway(t)
 	id := "0190a000-0000-7000-8000-0000000000b1"

@@ -16,6 +16,7 @@ import (
 	"github.com/Dentsun/allowance/internal/agents"
 	"github.com/Dentsun/allowance/internal/db"
 	"github.com/Dentsun/allowance/internal/money"
+	"github.com/Dentsun/allowance/internal/owners"
 	"github.com/Dentsun/allowance/internal/purchases"
 	"github.com/Dentsun/allowance/internal/wallet"
 )
@@ -61,7 +62,7 @@ func agentBody(a db.Agent, r ruleValues, version int64) Agent {
 	}
 	confirm, confirmAbove := confirmOf(r.confirmAbove)
 	return Agent{
-		Id: a.ID, Name: a.Name, Status: AgentStatus(a.Status), WalletAddress: a.WalletAddress, KeyPrefix: a.KeyPrefix,
+		Id: a.ID, Name: a.Name, Status: AgentStatus(a.Status), WalletAddress: a.WalletAddress, WalletCustody: WalletCustody(a.WalletCustody), KeyPrefix: a.KeyPrefix,
 		ExpiresAt: expires, CreatedAt: a.CreatedAt.UTC(),
 		Rules: Rules{
 			PerPurchase: money.Format(r.perPurchase), Daily: money.Format(r.daily), AnySeller: r.anySeller,
@@ -102,12 +103,20 @@ func (s *server) CreateAgent(w http.ResponseWriter, r *http.Request, _ CreateAge
 	blocked, blockedOK := normalizeAll(deref(in.Rules.BlockedCategories), agents.NormalizeCategory)
 	pastExpiry := in.ExpiresAt != nil && !in.ExpiresAt.After(s.clock.Now())
 	confirm, confirmGiven, confirmOK := parseConfirm(in.Rules.Confirm, in.Rules.ConfirmAbove)
-	if nameErr != nil || ppErr != nil || dailyErr != nil || !sellersOK || !blockedOK || pastExpiry || !confirmOK {
+	custody, address, walletOK := walletOf(in.Wallet)
+	if nameErr != nil || ppErr != nil || dailyErr != nil || !sellersOK || !blockedOK || pastExpiry || !confirmOK || !walletOK {
 		writeError(w, http.StatusBadRequest, reasonInvalidRequest)
 		return
 	}
-	if !confirmGiven && s.realMoney {
-		confirm = new(int64) // with real money on, a new agent asks its owner about every purchase
+	switch {
+	case custody == agents.CustodyProvider:
+		writeError(w, http.StatusConflict, reasonCustodyNotOffered)
+		return
+	case custody == agents.CustodyOwner && confirmGiven && !isAlways(confirm):
+		writeError(w, http.StatusUnprocessableEntity, reasonConfirmAlways)
+		return
+	case custody == agents.CustodyOwner, !confirmGiven && s.realMoney:
+		confirm = new(int64) // an owner-held wallet, or real money on: a new agent asks its owner about every purchase
 	}
 	rules := ruleValues{perPurchase, daily, in.Rules.AnySeller != nil && *in.Rules.AnySeller, blocked, sellers, confirm}
 
@@ -116,17 +125,23 @@ func (s *server) CreateAgent(w http.ResponseWriter, r *http.Request, _ CreateAge
 		writeInternal(w, r, "create agent: generate key", err)
 		return
 	}
-	wk, err := wallet.NewKey()
-	if err != nil {
-		writeInternal(w, r, "create agent: generate wallet", err)
-		return
-	}
-	ref := uuid.NewString()
-	keyEnc, err := wallet.SealKey(s.wallets, ref, wk.Private)
-	clear(wk.Private)
-	if err != nil {
-		writeInternal(w, r, "create agent: seal wallet key", err)
-		return
+	// Only a gateway-held wallet has a key; an owner-held one is the owner's address and nothing more (ADR 0099).
+	var ref *string
+	var keyEnc []byte
+	if custody == agents.CustodyGateway {
+		wk, err := wallet.NewKey()
+		if err != nil {
+			writeInternal(w, r, "create agent: generate wallet", err)
+			return
+		}
+		id := uuid.NewString()
+		ref, address = &id, wk.Address
+		keyEnc, err = wallet.SealKey(s.wallets, *ref, wk.Private)
+		clear(wk.Private)
+		if err != nil {
+			writeInternal(w, r, "create agent: seal wallet key", err)
+			return
+		}
 	}
 
 	q := s.q(r)
@@ -138,10 +153,10 @@ func (s *server) CreateAgent(w http.ResponseWriter, r *http.Request, _ CreateAge
 	}
 	agent, err := q.CreateAgent(r.Context(), db.CreateAgentParams{
 		OwnerID: owner, Name: name, KeyHash: key.Hash, KeyPrefix: key.Prefix,
-		WalletAddress: wk.Address, WalletKeyRef: ref, ExpiresAt: expires,
+		WalletAddress: address, WalletKeyRef: ref, WalletCustody: custody, ExpiresAt: expires,
 	})
-	if err == nil {
-		err = q.CreateWalletKey(r.Context(), db.CreateWalletKeyParams{Ref: ref, AgentID: agent.ID, KeyEnc: keyEnc})
+	if err == nil && ref != nil {
+		err = q.CreateWalletKey(r.Context(), db.CreateWalletKeyParams{Ref: *ref, AgentID: agent.ID, KeyEnc: keyEnc})
 	}
 	var row db.Rule
 	if err == nil {
@@ -161,6 +176,10 @@ func (s *server) CreateAgent(w http.ResponseWriter, r *http.Request, _ CreateAge
 	// Last, so the day row it locks is held only until the commit.
 	if err == nil && s.faucet != nil {
 		err = s.grantFaucet(r.Context(), q, agent.ID)
+	}
+	if isConstraint(err, "agents_wallet_address_key") {
+		writeError(w, http.StatusConflict, reasonWalletAddressTaken)
+		return
 	}
 	if err != nil {
 		writeInternal(w, r, "create agent: insert", err)
@@ -309,6 +328,10 @@ func (s *server) UpdateAgent(w http.ResponseWriter, r *http.Request, id Id, para
 		writeError(w, http.StatusBadRequest, reasonInvalidRequest)
 		return
 	}
+	if agent.WalletCustody == agents.CustodyOwner && !isAlways(next.confirmAbove) {
+		writeError(w, http.StatusUnprocessableEntity, reasonConfirmAlways)
+		return
+	}
 	if !next.equal(current) {
 		row, err = q.UpdateRules(r.Context(), db.UpdateRulesParams{
 			AgentID: agent.ID, PerPurchaseMicro: next.perPurchase, DailyMicro: next.daily, AnySeller: next.anySeller, BlockedCategories: orEmpty(next.blocked),
@@ -401,6 +424,26 @@ func (s *server) RotateAgentKey(w http.ResponseWriter, r *http.Request, id Id, _
 	}
 	writeJSON(w, http.StatusOK, agentWithKey{body, key.Plain})
 }
+
+// walletOf reads the optional wallet object: its custody kind and, for an owner-held wallet, the owner's address in
+// checksummed form. ok is false for an unknown kind, an owner-held wallet without a valid address, and an address with
+// any other kind.
+func walletOf(in *WalletInput) (custody, address string, ok bool) {
+	switch {
+	case in == nil:
+		return agents.CustodyGateway, "", true
+	case !in.Custody.Valid():
+		return "", "", false
+	case in.Custody != WalletCustodyOwner:
+		return string(in.Custody), "", in.Address == nil
+	case in.Address == nil || *in.Address == "": // the withdrawal rule takes "" as "no address"; an owner-held wallet needs one
+		return "", "", false
+	}
+	address, err := owners.NormalizeDeliveryAddress(*in.Address)
+	return agents.CustodyOwner, address, err == nil
+}
+
+func isAlways(confirmAbove *int64) bool { return confirmAbove != nil && *confirmAbove == 0 }
 
 // agentFound answers 404 or 500 for a failed agent lookup and reports whether the handler may go on.
 func agentFound(w http.ResponseWriter, r *http.Request, err error) bool {

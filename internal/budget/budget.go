@@ -173,8 +173,9 @@ func (s *Service) Reserve(ctx context.Context, req Request) (Outcome, error) {
 		}
 	}
 
-	// Read under the agent lock with the other rules, so a purchase never gains or loses the flag later.
-	confirm := d == nil && rules.ConfirmAboveMicro != nil && req.AmountMicro > *rules.ConfirmAboveMicro
+	// Read under the agent lock with the other rules, so a purchase never gains or loses the flag later. An owner-held
+	// wallet always asks, whatever the rules say: only the owner can sign for it (ADR 0099).
+	confirm := d == nil && (agent.WalletCustody == agents.CustodyOwner || rules.ConfirmAboveMicro != nil && req.AmountMicro > *rules.ConfirmAboveMicro)
 	out, err := record(ctx, q, req, now, day, d, confirm)
 	if err != nil {
 		return Outcome{}, err

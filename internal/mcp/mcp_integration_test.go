@@ -162,7 +162,7 @@ func (r *rig) agent(o agentOpts) (db.Agent, string) {
 		r.t.Fatal(err)
 	}
 	ref := uuid.NewString()
-	a, err := r.q.CreateAgent(ctx, db.CreateAgentParams{OwnerID: r.owner, Name: "a", KeyHash: key.Hash, KeyPrefix: key.Prefix, WalletAddress: "0x" + strings.ReplaceAll(uuid.NewString()+uuid.NewString(), "-", "")[:40], WalletKeyRef: ref, ExpiresAt: o.expires})
+	a, err := r.q.CreateAgent(ctx, db.CreateAgentParams{OwnerID: r.owner, Name: "a", KeyHash: key.Hash, KeyPrefix: key.Prefix, WalletAddress: "0x" + strings.ReplaceAll(uuid.NewString()+uuid.NewString(), "-", "")[:40], WalletKeyRef: &ref, WalletCustody: "gateway", ExpiresAt: o.expires})
 	if err == nil {
 		err = r.q.CreateWalletKey(ctx, db.CreateWalletKeyParams{Ref: ref, AgentID: a.ID, KeyEnc: []byte("sealed")})
 	}

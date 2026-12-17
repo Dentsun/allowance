@@ -344,7 +344,7 @@ func (s *Service) agentStopped(ctx context.Context, id, agentID uuid.UUID, amoun
 // signAndPay signs the seller's offer, stores the payment, sends the request that carries it and settles the purchase.
 // It is the end of the flow for a purchase that needs no confirmation and the end of Resume for one that had it.
 func (s *Service) signAndPay(ctx context.Context, agent db.Agent, r request, id uuid.UUID, required x402.PaymentRequired, option x402.Requirements) (Result, error) {
-	signed, err := s.chain.SignX402(ctx, agent.WalletKeyRef, agent.WalletAddress, option, id)
+	signed, err := s.chain.SignX402(ctx, wallet.KeyRef(agent.WalletKeyRef), agent.WalletAddress, option, id)
 	if err != nil {
 		if errors.Is(err, wallet.ErrUnsupportedRequirements) {
 			return s.abandon(ctx, id, budget.Decline{Reason: reasons.SellerError})

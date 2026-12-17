@@ -11,6 +11,7 @@ import (
 	"github.com/Dentsun/allowance/internal/db"
 	"github.com/Dentsun/allowance/internal/money"
 	"github.com/Dentsun/allowance/internal/purchases"
+	"github.com/Dentsun/allowance/internal/wallet"
 )
 
 func withdrawalBody(w db.Withdrawal) Withdrawal {
@@ -47,6 +48,9 @@ func (s *server) CreateWithdrawal(w http.ResponseWriter, r *http.Request, id Id,
 	switch {
 	case errors.Is(err, purchases.ErrWithdrawalsOff):
 		writeError(w, http.StatusServiceUnavailable, reasonWithdrawalsOff)
+		return
+	case errors.Is(err, wallet.ErrOwnerSigns):
+		writeError(w, http.StatusConflict, reasonNotGatewayHeld)
 		return
 	case errors.Is(err, budget.ErrBalanceUnavailable):
 		writeError(w, http.StatusServiceUnavailable, reasonChainUnavailable)

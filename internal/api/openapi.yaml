@@ -277,7 +277,11 @@ paths:
     post:
       operationId: createAgent
       summary: Create an agent
-      description: Creates the agent, its rules and a new wallet. The reply carries the agent key once; it is never shown again.
+      description: >
+        Creates the agent, its rules and its wallet. With no wallet, or custody gateway, the gateway makes a new wallet
+        and holds its key. With custody owner the owner's address becomes the agent's wallet: the gateway holds no key
+        for it, every purchase waits for the owner's confirmation and withdrawals are refused. The custody kind never
+        changes. The reply carries the agent key once; it is never shown again.
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -298,9 +302,18 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '409':
-          $ref: '#/components/responses/IdempotencyConflict'
+          description: >
+            Another agent already uses this wallet address (reason wallet_address_taken), this gateway does not offer
+            the custody kind (reason custody_not_offered), or the Idempotency-Key was used for a different request
+            (reason idempotency_conflict).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '413':
           $ref: '#/components/responses/RequestTooLarge'
+        '422':
+          $ref: '#/components/responses/ConfirmMustBeAlways'
     get:
       operationId: listAgents
       summary: List the owner's agents
@@ -397,6 +410,8 @@ paths:
                 $ref: '#/components/schemas/Error'
         '413':
           $ref: '#/components/responses/RequestTooLarge'
+        '422':
+          $ref: '#/components/responses/ConfirmMustBeAlways'
     delete:
       operationId: closeAgent
       summary: Close one agent
@@ -673,7 +688,8 @@ paths:
         withdrawals. The withdrawal is recorded pending, then the agent's wallet signs the transfer and a relayer sends
         it and pays the gas. It does not count against the daily limit, and a frozen or closed agent may withdraw. The
         reply is always pending, a repeat included; read the current status with the list. A withdrawal never sent
-        fails once its 5-minute signing window has passed, and its amount is free again.
+        fails once its 5-minute signing window has passed, and its amount is free again. An owner-held wallet is
+        refused (reason wallet_not_gateway_held): the gateway cannot sign for it, and the owner moves its money.
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -696,7 +712,13 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          $ref: '#/components/responses/IdempotencyConflict'
+          description: >
+            The agent's wallet is owner-held (reason wallet_not_gateway_held), or the Idempotency-Key was used for a
+            different request (reason idempotency_conflict). Nothing is saved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '413':
           $ref: '#/components/responses/RequestTooLarge'
         '422':
@@ -940,7 +962,8 @@ paths:
         longer asks for payment, declines the purchase (reason seller_terms_changed). Read the purchase, or wait for its
         event, to see the outcome. A frozen, closed or expired agent cannot be confirmed for (reason agent_not_active) and
         its purchase keeps waiting. A purchase that is not waiting, or whose wait has run out, is refused (reason
-        purchase_not_waiting), as is the loser of a race with a reject or with the expiry.
+        purchase_not_waiting), as is the loser of a race with a reject or with the expiry. A wallet payment from an
+        owner-held wallet cannot be confirmed yet (reason wallet_not_gateway_held) and keeps waiting.
       parameters:
         - $ref: '#/components/parameters/Id'
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -1424,6 +1447,28 @@ components:
           type: string
           format: date-time
           description: Optional, and in the future.
+        wallet:
+          $ref: '#/components/schemas/WalletInput'
+    WalletCustody:
+      type: string
+      enum: [gateway, owner, provider]
+      description: >
+        Who holds the wallet's key, fixed when the agent is created. gateway: the gateway holds it and signs. owner: the
+        owner holds it; every purchase waits for a confirmation and withdrawals are refused. provider: a key custody
+        provider holds it (not offered yet).
+    WalletInput:
+      type: object
+      required: [custody]
+      description: Optional. Without it the agent is gateway-held.
+      properties:
+        custody:
+          $ref: '#/components/schemas/WalletCustody'
+        address:
+          type: string
+          description: >
+            Required with custody owner and refused with any other kind: the owner's wallet, 0x plus 40 hex digits,
+            all lower case, all upper case or with a valid EIP-55 checksum, and not used by any other agent. With custody
+            owner, rules.confirm must be always, or left out (it then defaults to always).
     AgentUpdate:
       type: object
       description: At least one field.
@@ -1434,7 +1479,7 @@ components:
           type: boolean
     Agent:
       type: object
-      required: [id, name, status, wallet_address, key_prefix, rules, created_at]
+      required: [id, name, status, wallet_address, wallet_custody, key_prefix, rules, created_at]
       properties:
         id:
           type: string
@@ -1447,6 +1492,8 @@ components:
         wallet_address:
           type: string
           description: The agent's own wallet, 0x plus 40 hex digits, EIP-55 checksummed.
+        wallet_custody:
+          $ref: '#/components/schemas/WalletCustody'
         key_prefix:
           type: string
           description: The first 8 characters of the current key, to tell keys apart.
@@ -1845,7 +1892,8 @@ components:
             One of invalid_request, unauthorized, invalid_credentials, not_found, method_not_allowed,
             email_taken, agent_closed, idempotency_conflict, precondition_failed, request_too_large, connection_rejected, missing_scope,
             account_not_single, connection_in_use, issuer_unavailable, no_connection, already_connected, not_connected, issuer_conflict, insufficient_funds, task_open, task_not_open, balance_unavailable,
-            insufficient_wallet_funds, withdrawals_off, webhooks_off, chain_unavailable, internal_error.
+            insufficient_wallet_funds, withdrawals_off, webhooks_off, chain_unavailable, wallet_address_taken, custody_not_offered,
+            confirm_must_be_always, wallet_not_gateway_held, internal_error.
         message:
           type: string
   responses:
@@ -1892,8 +1940,15 @@ components:
     ConflictPurchaseWaiting:
       description: >
         The purchase is not waiting for a confirmation, or its wait has run out (reason purchase_not_waiting); the agent is
-        frozen, closed or expired, so the purchase keeps waiting (reason agent_not_active, confirm only); or the
+        frozen, closed or expired, so the purchase keeps waiting (reason agent_not_active, confirm only); the payment is
+        from an owner-held wallet, so the purchase keeps waiting (reason wallet_not_gateway_held, confirm only); or the
         Idempotency-Key was used for a different request (reason idempotency_conflict).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ConfirmMustBeAlways:
+      description: The agent's wallet is owner-held, so its confirm setting can only be always (reason confirm_must_be_always). Nothing is saved.
       content:
         application/json:
           schema:

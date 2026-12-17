@@ -201,9 +201,10 @@ func run() error {
 	}
 	eth := ethclient.NewClient(rpcClient)
 	defer eth.Close()
-	signer := wallet.NewSoftwareSigner(wallets, func(ctx context.Context, ref string) ([]byte, error) {
+	// No provider signer yet: a provider reference is refused, and so is an owner-held wallet's empty one (ADR 0099).
+	signer := wallet.NewRoutingSigner(wallet.NewSoftwareSigner(wallets, func(ctx context.Context, ref string) ([]byte, error) {
 		return db.New(pool).GetWalletKey(ctx, ref)
-	})
+	}), nil)
 	chain := wallet.NewChain(eth, cfg.ChainID, cfg.TokenAddress, clock.System{}, signer)
 	// Before the mode line: "test money only" is false when the node is on a chain that holds real money.
 	if err := checkNodeChain(context.Background(), chain); err != nil {

@@ -25,6 +25,7 @@ import (
 	"github.com/Dentsun/allowance/internal/dbtest"
 	"github.com/Dentsun/allowance/internal/purchases"
 	"github.com/Dentsun/allowance/internal/reasons"
+	"github.com/Dentsun/allowance/internal/wallet"
 	"github.com/Dentsun/allowance/internal/x402"
 )
 
@@ -976,5 +977,36 @@ func TestCloseAgentAndReject_B25_TwoWaitingPurchasesEndOnce(t *testing.T) {
 		if r.used(a) != 0 {
 			t.Fatalf("round %d: counter %d, want 0", round, r.used(a))
 		}
+	}
+}
+
+// ADR 0099: an owner-held wallet's purchase waits whatever the rules say, and nothing signs for it. Until the owner can
+// send a signature, a confirm is refused and the purchase keeps waiting; one pushed past the confirm anyway is refused
+// by the signer, and the seller never sees a payment.
+func TestPay_OwnerHeld_ParksAndNeverSigns(t *testing.T) {
+	r := newRig(t)
+	s := newSeller(t, r.anvil)
+	a := r.agent(agentOpts{ownerHeld: true}) // the stored rules never ask
+
+	res := r.parked(a, s.url("/nft/1"), "held-1")
+	if r.chain.signCount() != 0 || s.signed.Load() != 0 {
+		t.Fatalf("parking signed %d times, the seller saw %d payments", r.chain.signCount(), s.signed.Load())
+	}
+	if err := r.confirm(res.PurchaseID); !errors.Is(err, wallet.ErrOwnerSigns) {
+		t.Fatalf("confirm: %v, want ErrOwnerSigns", err)
+	}
+	if c := r.confirmRow(res.PurchaseID); c.Status != "awaiting_confirmation" || c.ConfirmedAt != nil {
+		t.Fatalf("after the refused confirm: %+v", c)
+	}
+
+	if _, err := db.New(r.pool).ConfirmPurchase(context.Background(), db.ConfirmPurchaseParams{ID: res.PurchaseID, Now: r.clk.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	r.resume(res.PurchaseID)
+	if s.signed.Load() != 0 || r.onChain(a) != 10*unit {
+		t.Fatalf("the seller saw %d payments, the wallet holds %d", s.signed.Load(), r.onChain(a))
+	}
+	if c := r.confirmRow(res.PurchaseID); c.Status != "declined" || c.HasSignedPayment || r.reservationOf(res.PurchaseID) != "released" {
+		t.Fatalf("after a forced resume: %+v, reservation %s", c, r.reservationOf(res.PurchaseID))
 	}
 }

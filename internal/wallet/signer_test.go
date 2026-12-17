@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -94,5 +95,47 @@ func TestKeySigner_SignsAuthorizationsFromItsOwnAddressOnly(t *testing.T) {
 	a.From = common.HexToAddress(other)
 	if _, err := c.SignAuthorization(context.Background(), "any ref", a); err == nil {
 		t.Fatal("the pool key signed for another address")
+	}
+}
+
+// namedSigner records the refs it was asked to sign for and answers with its name.
+type namedSigner struct {
+	name string
+	refs *[]string
+}
+
+func (s namedSigner) SignHash(_ context.Context, ref string, _ [32]byte) ([]byte, error) {
+	*s.refs = append(*s.refs, s.name+" "+ref)
+	return []byte(s.name), nil
+}
+
+// ADR 0099: a gateway reference goes to the software signer, <provider>:<account> to that provider's signer, and a
+// provider with no signer is an error, never the software signer.
+func TestRoutingSigner_PicksByReference(t *testing.T) {
+	var refs []string
+	signer := wallet.NewRoutingSigner(namedSigner{"software", &refs}, map[string]wallet.Signer{"cdp": namedSigner{"cdp", &refs}})
+	for _, c := range []struct{ ref, want string }{{"0190a000-0000-7000-8000-000000000001", "software"}, {"cdp:acct-1", "cdp"}} {
+		got, err := signer.SignHash(context.Background(), c.ref, [32]byte{})
+		if err != nil || string(got) != c.want {
+			t.Errorf("ref %q: signed by %q, %v; want %s", c.ref, got, err, c.want)
+		}
+	}
+	if _, err := signer.SignHash(context.Background(), "other:acct-1", [32]byte{}); err == nil {
+		t.Error("a provider with no signer signed")
+	}
+	if got := strings.Join(refs, ","); got != "software 0190a000-0000-7000-8000-000000000001,cdp cdp:acct-1" {
+		t.Errorf("calls %s: each signer must get the whole ref, once", got)
+	}
+}
+
+// ADR 0099: an owner-held wallet has no key reference, and nothing signs for it.
+func TestRoutingSigner_EmptyReferenceIsAnError(t *testing.T) {
+	var refs []string
+	signer := wallet.NewRoutingSigner(namedSigner{"software", &refs}, nil)
+	if _, err := signer.SignHash(context.Background(), wallet.KeyRef(nil), [32]byte{}); !errors.Is(err, wallet.ErrOwnerSigns) {
+		t.Fatalf("err = %v, want ErrOwnerSigns", err)
+	}
+	if len(refs) != 0 {
+		t.Fatalf("a signer was asked: %v", refs)
 	}
 }
