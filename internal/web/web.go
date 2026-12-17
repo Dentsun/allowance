@@ -90,6 +90,7 @@ func New(d Deps) http.Handler {
 	page("POST /agents/{id}/tasks/{task}/stop", capForm(s.stopTask))
 	page("POST /agents/{id}/purchases/{purchase}/confirm", capForm(s.confirmPurchase))
 	page("POST /agents/{id}/purchases/{purchase}/reject", capForm(s.rejectPurchase))
+	page("GET /agents/{id}/purchases/{purchase}/payment", s.purchasePayment)
 	// The card, connection and profile routes exist only when an issuer is offered; without one they are the page layout's 404, or the log-in page for a visitor with no session.
 	cardPage := func(pattern string, h http.HandlerFunc) {
 		if s.issuer == "" {
@@ -466,6 +467,12 @@ func (s *server) createAgent(w http.ResponseWriter, r *http.Request) {
 		Name: strings.TrimSpace(r.PostFormValue("name")), PerPurchase: strings.TrimSpace(r.PostFormValue("per_purchase")),
 		Daily: strings.TrimSpace(r.PostFormValue("daily")), Sellers: r.PostFormValue("sellers"), AnySeller: r.PostFormValue("any_seller") != "",
 		Confirm: r.PostFormValue("confirm"), ConfirmAbove: strings.TrimSpace(r.PostFormValue("confirm_above")),
+		Custody: r.PostFormValue("custody"), Address: strings.TrimSpace(r.PostFormValue("wallet_address")),
+	}
+	ownWallet := form.Custody == string(api.WalletCustodyOwner)
+	if ownWallet && form.Address == "" {
+		s.showAgents(w, r, token, agentsPage{Form: form, Error: "The agent was not created. To use your own wallet, enter your wallet's address."})
+		return
 	}
 	in := api.AgentCreate{Name: form.Name, Rules: api.RulesInput{PerPurchase: form.PerPurchase, Daily: form.Daily}}
 	if sellers := splitHosts(form.Sellers); len(sellers) > 0 {
@@ -474,19 +481,34 @@ func (s *server) createAgent(w http.ResponseWriter, r *http.Request) {
 	if form.AnySeller {
 		in.Rules.AnySeller = &form.AnySeller
 	}
-	in.Rules.Confirm, in.Rules.ConfirmAbove = confirmPatch(form.Confirm, form.ConfirmAbove)
+	if ownWallet {
+		// The API makes an owner-held agent ask about every purchase; the form's own default may be never.
+		in.Wallet = &api.WalletInput{Custody: api.WalletCustodyOwner, Address: &form.Address}
+	} else {
+		in.Rules.Confirm, in.Rules.ConfirmAbove = confirmPatch(form.Confirm, form.ConfirmAbove)
+	}
 	status, body := s.call(r, http.MethodPost, "/v1/agents", token, formKey(r), in)
 	var created api.AgentWithKey
 	switch {
 	case status == http.StatusCreated && json.Unmarshal(body, &created) == nil:
-		render(w, r, keyView(keyPage{Title: "Agent created", Intro: created.Name + " now has a wallet and a key. Save the key before you leave this page.", Agent: created}))
+		intro := created.Name + " now has a wallet and a key. Save the key before you leave this page."
+		if ownWallet {
+			intro = created.Name + " now has a key and pays from your own wallet. Save the key before you leave this page."
+		}
+		render(w, r, keyView(keyPage{Title: "Agent created", Intro: intro, Agent: created}))
 	case status == http.StatusUnauthorized:
 		s.clearSession(w, r)
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 	case status >= 500:
 		s.showAgents(w, r, token, agentsPage{Form: form, Error: "The agent was not created. " + serverTrouble})
+	case reasonOf(body) == "wallet_address_taken":
+		s.showAgents(w, r, token, agentsPage{Form: form, Error: "The agent was not created. Another agent already uses that wallet address."})
 	default:
-		s.showAgents(w, r, token, agentsPage{Form: form, Error: "The agent was not created. Check that the name is 1 to 100 characters, the amounts look like 1.50, each seller is a host name such as seller.example and an ask-above amount is above zero."})
+		msg := "The agent was not created. Check that the name is 1 to 100 characters, the amounts look like 1.50, each seller is a host name such as seller.example and an ask-above amount is above zero."
+		if ownWallet {
+			msg += " Your wallet's address is 0x and 40 hex digits."
+		}
+		s.showAgents(w, r, token, agentsPage{Form: form, Error: msg})
 	}
 }
 

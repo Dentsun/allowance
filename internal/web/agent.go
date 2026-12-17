@@ -95,11 +95,28 @@ func aboveText(a *string) string {
 func custodyText(kind api.WalletCustody) string {
 	switch kind {
 	case api.WalletCustodyOwner:
-		return "You hold this wallet: the gateway has no key for it, so every purchase waits for you, and you move its money yourself."
+		return "You hold this wallet: the gateway has no key for it, so every purchase waits for your wallet's signature, and the gateway cannot withdraw from it: you move its money yourself."
 	case api.WalletCustodyProvider:
 		return "A key custody provider holds this wallet and signs its payments."
 	}
 	return "The gateway holds this wallet and signs its payments."
+}
+
+// custodyWord is custodyText in a few words, for a list.
+func custodyWord(kind api.WalletCustody) string {
+	switch kind {
+	case api.WalletCustodyOwner:
+		return "Your own wallet"
+	case api.WalletCustodyProvider:
+		return "Held by a custody provider"
+	}
+	return "Held by the gateway"
+}
+
+// ownerSigns is true when the owner's wallet signs this purchase at the confirm: a wallet payment of an owner-held
+// agent (ADR 0100). A card purchase of the same agent confirms with no signature.
+func ownerSigns(a api.Agent, p api.Purchase) bool {
+	return a.WalletCustody == api.WalletCustodyOwner && p.Source == api.Wallet
 }
 
 // purchasesShown is how many purchases the table lists and reads.
@@ -400,25 +417,67 @@ func (s *server) answerPurchase(w http.ResponseWriter, r *http.Request, verb, no
 		s.notFound(w, r)
 		return
 	}
+	// The owner's signature, filled in by sign.js for an owner-held wallet (ADR 0101); none for every other purchase.
+	var signed any
+	validBefore, sig := r.PostFormValue("valid_before"), r.PostFormValue("signature")
+	before, parseErr := strconv.ParseInt(validBefore, 10, 64)
+	if verb == "confirm" && (validBefore != "" || sig != "") {
+		signed = api.OwnerSignature{ValidBefore: before, Signature: sig}
+	}
 	s.act(w, r, []int{ok}, notice, func(token string, agent uuid.UUID) (int, []byte) {
-		// The API checks the owner, not the agent in the path: read the purchase first, so another agent's purchase,
-		// or a path that is no agent of this owner, is a 404 and nothing is answered.
-		status, body := s.call(r, http.MethodGet, "/v1/purchases/"+purchase.String(), token, "", nil)
-		var read api.Purchase
-		if status != http.StatusOK {
-			return status, body
+		if signed != nil && (sig == "" || parseErr != nil) {
+			return http.StatusUnprocessableEntity, nil // half a signature is refused here, never sent as a plain confirm
 		}
-		if json.Unmarshal(body, &read) != nil || read.AgentId != agent {
-			return http.StatusNotFound, nil
-		}
-		return s.call(r, http.MethodPost, "/v1/purchases/"+purchase.String()+"/"+verb, token, formKey(r), nil)
+		return s.ofAgent(r, token, agent, purchase, func() (int, []byte) {
+			return s.call(r, http.MethodPost, "/v1/purchases/"+purchase.String()+"/"+verb, token, formKey(r), signed)
+		})
 	}, nil, nil, map[string]string{
-		"":                     "The purchase was not " + verb + "ed.",
-		"purchase_not_waiting": "That purchase is no longer waiting for you: it was already confirmed or rejected, or its time ran out.",
-		"agent_not_active":     "This agent is frozen, closed or expired, so it cannot pay. Unfreeze a frozen agent to confirm; a closed agent's purchase will be declined.",
-		"signature_required":   "This agent pays from your own wallet, so the payment needs your wallet's signature. Print it with allowancectl purchase payment <id>, sign it, then send allowancectl purchase confirm <id> --valid-before N --signature 0x...; or reject it.",
-		"idempotency_conflict": sameFormTwice,
+		"":                       "The purchase was not " + verb + "ed.",
+		"purchase_not_waiting":   "That purchase is no longer waiting for you: it was already confirmed or rejected, or its time ran out.",
+		"agent_not_active":       "This agent is frozen, closed or expired, so it cannot pay. Unfreeze a frozen agent to confirm; a closed agent's purchase will be declined.",
+		"signature_required":     "This agent pays from your own wallet, so the payment needs your wallet's signature. Print it with allowancectl purchase payment <id>, sign it, then send allowancectl purchase confirm <id> --valid-before N --signature 0x...; or reject it.",
+		"signature_invalid":      "Your wallet's signature did not match this payment, or it was signed too long ago, so nothing was paid and the purchase is still waiting. Sign and confirm again.",
+		"signature_not_expected": "This purchase pays from a wallet the gateway holds or from the card, so it needs no signature. Reload the page and confirm it.",
+		"chain_unavailable":      "The chain could not be reached to check the signature, so nothing was paid and the purchase is still waiting. Try again in a moment.",
+		"idempotency_conflict":   sameFormTwice,
 	})
+}
+
+// ofAgent runs then for a purchase of the agent in the path. The API checks the owner, not the agent: the purchase is
+// read first, so another agent's purchase, or a path that is no agent of this owner, is a 404 and then never runs.
+func (s *server) ofAgent(r *http.Request, token string, agent, purchase uuid.UUID, then func() (int, []byte)) (int, []byte) {
+	status, body := s.call(r, http.MethodGet, "/v1/purchases/"+purchase.String(), token, "", nil)
+	var read api.Purchase
+	if status != http.StatusOK {
+		return status, body
+	}
+	if json.Unmarshal(body, &read) != nil || read.AgentId != agent {
+		return http.StatusNotFound, []byte(`{"reason":"not_found","message":"There is no such purchase."}`)
+	}
+	return then()
+}
+
+// purchasePayment is the payment an owner-held wallet signs, as the API's typed data, for sign.js to hand to the browser
+// wallet (ADR 0101). The page cannot call the API itself: the session cookie is not readable by scripts. The API's
+// status and JSON pass through, so a refusal keeps its reason.
+func (s *server) purchasePayment(w http.ResponseWriter, r *http.Request) {
+	token, signedIn := s.session(w, r)
+	if !signedIn {
+		http.Error(w, "Log in again.", http.StatusUnauthorized)
+		return
+	}
+	agent, valid := pathAgentID(r)
+	purchase, err := uuid.Parse(r.PathValue("purchase"))
+	if !valid || err != nil {
+		http.Error(w, "Not found.", http.StatusNotFound)
+		return
+	}
+	status, body := s.ofAgent(r, token, agent, purchase, func() (int, []byte) {
+		return s.call(r, http.MethodGet, "/v1/purchases/"+purchase.String()+"/payment", token, "", nil)
+	})
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(body)
 }
 
 func (s *server) confirmPurchase(w http.ResponseWriter, r *http.Request) {

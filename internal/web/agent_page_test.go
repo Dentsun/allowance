@@ -65,6 +65,7 @@ type agentAPI struct {
 	agent                                string // the agent read, "" for agentJSON
 	purchaseAgent                        string // the agent the purchase read belongs to, "" for the page's agent
 	confirmRefusal                       string // the reason confirm and reject answer 409 with, "" for success
+	paymentRefusal                       string // the reason the payment read answers 409 with, "" for success
 }
 
 const (
@@ -173,6 +174,12 @@ func (f *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{}`))
 	case "GET /v1/purchases/" + waitingID:
 		_, _ = w.Write([]byte(strings.Replace(waitingJSON(time.Now().Add(10*time.Minute)), agentID, cmp.Or(f.purchaseAgent, agentID), 1)))
+	case "GET /v1/purchases/" + waitingID + "/payment":
+		if f.paymentRefusal != "" {
+			fail(http.StatusConflict, f.paymentRefusal)
+			return
+		}
+		_, _ = w.Write([]byte(paymentJSON))
 	case "POST /v1/purchases/" + waitingID + "/confirm", "POST /v1/purchases/" + waitingID + "/reject":
 		if f.confirmRefusal != "" {
 			fail(http.StatusConflict, f.confirmRefusal)

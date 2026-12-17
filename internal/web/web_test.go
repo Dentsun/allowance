@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/google/uuid"
 
 	"github.com/Dentsun/allowance/internal/api"
@@ -42,6 +44,7 @@ type fakeAPI struct {
 	agentsBad  bool             // makes GET /v1/agents fail
 	profile    api.ProfileInput // what GET /v1/profile answers and PUT /v1/profile stores
 	profileBad bool             // makes GET /v1/profile fail
+	created    []map[string]any // the body of each POST /v1/agents
 }
 
 // profileReply is the API's Profile for p.
@@ -112,6 +115,17 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		_, _ = w.Write([]byte(`[{"id":"0190a000-0000-7000-8000-000000000001","name":"<script>alert(1)</script>","status":"active","wallet_address":"0xabc","key_prefix":"alw_ABCD","rules":{"per_purchase":"1.50","daily":"10.00","any_seller":false,"allowed_sellers":["seller"],"blocked_categories":[],"version":1},"created_at":"2026-12-05T00:00:00Z"}]`))
 	case "POST /v1/agents":
+		f.mu.Lock()
+		f.created = append(f.created, in)
+		f.mu.Unlock()
+		if wallet, _ := in["wallet"].(map[string]any); wallet != nil && wallet["address"] == takenAddress {
+			fail(http.StatusConflict, "wallet_address_taken")
+			return
+		}
+		if wallet, _ := in["wallet"].(map[string]any); wallet != nil && !common.IsHexAddress(fmt.Sprint(wallet["address"])) {
+			fail(http.StatusBadRequest, "invalid_request")
+			return
+		}
 		if in["name"] == "" {
 			fail(http.StatusBadRequest, "invalid_request")
 			return

@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -167,7 +168,11 @@ templ agentView(p agentPage) {
 						</label>
 						<p class="hint">{ sellersHint(ctx) }</p>
 						<label class="check"><input type="checkbox" name="any_seller" checked?={ p.RulesForm.AnySeller }/> Allow any seller</label>
-						@confirmFields(p.RulesForm.Confirm, p.RulesForm.ConfirmAbove)
+						if p.Agent.WalletCustody == api.WalletCustodyOwner {
+							@confirmAlways()
+						} else {
+							@confirmFields(p.RulesForm.Confirm, p.RulesForm.ConfirmAbove)
+						}
 						<div><button class="btn" type="submit">Save rules</button></div>
 					</form>
 				</section>
@@ -193,6 +198,7 @@ templ agentView(p agentPage) {
 			@waitingPanel(p)
 			@purchasesPanel(p.Purchases, pageDigits(p.Balances))
 			<script src="/static/activity.js" defer></script>
+			<script src="/static/sign.js" defer></script>
 		</div>
 	}
 }
@@ -478,6 +484,18 @@ templ confirmFields(mode, above string) {
 	<p class="hint">A purchase that waits for you keeps its money reserved and is paid only after you confirm it. Fill in the amount only for "above".</p>
 }
 
+// confirmAlways is confirmFields for an owner-held agent, whose setting is fixed at always (ADR 0099): one option, so
+// saving the other rules sends always back.
+templ confirmAlways() {
+	<label class="input">
+		Ask me first
+		<select name="confirm">
+			<option value="always" selected>Always: every purchase waits for my wallet's signature</option>
+		</select>
+	</label>
+	<p class="hint">This agent pays from your own wallet, so every purchase waits for you.</p>
+}
+
 // waitingPanel lists the purchases waiting for the owner, each with its own Confirm and Reject forms, and holds the line
 // activity.js unhides when a purchase event arrives: the page does not reload by itself.
 templ waitingPanel(p agentPage) {
@@ -487,6 +505,10 @@ templ waitingPanel(p agentPage) {
 	if len(p.Waiting) > 0 {
 		<section class="panel" id="waiting">
 			@panelHead("Waiting for your confirmation", "Nothing is paid until you confirm")
+			if slices.ContainsFunc(p.Waiting, func(pu api.Purchase) bool { return ownerSigns(p.Agent, pu) }) {
+				<p class="panel-note hint">This agent pays from your own wallet: Sign and confirm asks your browser wallet to sign the payment. Without one, print it with allowancectl purchase payment and send the signature with allowancectl purchase confirm.</p>
+				<p class="panel-note error" id="sign-message" role="alert" hidden></p>
+			}
 			<div class="table-wrap">
 				<table class="list">
 					<thead>
@@ -501,10 +523,19 @@ templ waitingPanel(p agentPage) {
 								<td>{ timeLeft(pu, p.Now) }</td>
 								<td class="num">
 									if pu.ConfirmBy != nil && pu.ConfirmBy.After(p.Now) {
-										<form method="post" action={ templ.URL(agentURL(p.Agent, "/purchases/"+pu.Id.String()+"/confirm")) }>
-											<input type="hidden" name="idem" value={ newKey() }/>
-											<button class="btn primary" type="submit" aria-label={ "Confirm the " + amount(pu.Amount, pu.Currency) + " purchase at " + pu.SellerHost }>Confirm</button>
-										</form>
+										if ownerSigns(p.Agent, pu) {
+											<form method="post" action={ templ.URL(agentURL(p.Agent, "/purchases/"+pu.Id.String()+"/confirm")) } data-payment={ agentURL(p.Agent, "/purchases/"+pu.Id.String()+"/payment") } data-wallet={ p.Agent.WalletAddress } data-purchase={ pu.Id.String() }>
+												<input type="hidden" name="idem" value={ newKey() }/>
+												<input type="hidden" name="valid_before" value=""/>
+												<input type="hidden" name="signature" value=""/>
+												<button class="btn primary" type="submit" aria-label={ "Sign and confirm the " + amount(pu.Amount, pu.Currency) + " purchase at " + pu.SellerHost }>Sign and confirm</button>
+											</form>
+										} else {
+											<form method="post" action={ templ.URL(agentURL(p.Agent, "/purchases/"+pu.Id.String()+"/confirm")) }>
+												<input type="hidden" name="idem" value={ newKey() }/>
+												<button class="btn primary" type="submit" aria-label={ "Confirm the " + amount(pu.Amount, pu.Currency) + " purchase at " + pu.SellerHost }>Confirm</button>
+											</form>
+										}
 										<form method="post" action={ templ.URL(agentURL(p.Agent, "/purchases/"+pu.Id.String()+"/reject")) }>
 											<input type="hidden" name="idem" value={ newKey() }/>
 											<button class="btn" type="submit" aria-label={ "Reject the " + amount(pu.Amount, pu.Currency) + " purchase at " + pu.SellerHost }>Reject</button>
