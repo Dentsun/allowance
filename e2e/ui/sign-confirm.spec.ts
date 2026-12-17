@@ -34,8 +34,9 @@ test.beforeAll(async ({}, testInfo) => {
 });
 
 // waitingPurchase signs up, creates an owner-held agent for a new funded key through the create form, and has the agent
-// pay the seller, which parks the purchase for the owner. It leaves the page on the agent and returns the key.
-async function waitingPurchase(page: Page, baseURL: string, name: string): Promise<{ key: string; address: string }> {
+// pay the seller, which parks the purchase for the owner. It leaves the page on the agent and returns the key and the
+// agent page's path.
+async function waitingPurchase(page: Page, baseURL: string, name: string): Promise<{ key: string; address: string; agentPath: string }> {
   const wallet = JSON.parse(standin(['new'])) as { key: string; address: string };
   standin(['fund', anvil, wallet.address, '10000000']);
   await signUp(page);
@@ -50,10 +51,12 @@ async function waitingPurchase(page: Page, baseURL: string, name: string): Promi
   const agentKey = (await page.locator('#agent-key').innerText()).trim();
   await continueToAgent(page, name);
   await expect(page.locator('#wallet-custody')).toContainText('You hold this wallet');
+  const agentPath = new URL(page.url()).pathname;
+  expect(agentPath).toMatch(/^\/agents\/[0-9a-f-]{36}$/);
 
   const paid = JSON.parse(standin(['pay', `${baseURL}/mcp`, seller], { agent_key: agentKey })) as { status: string };
   expect(paid.status).toBe('awaiting_confirmation');
-  return wallet;
+  return { ...wallet, agentPath };
 }
 
 test('Sign and confirm pays from the owner-held wallet with the browser wallet', async ({ page, baseURL }) => {
@@ -97,10 +100,11 @@ test('Sign and confirm pays from the owner-held wallet with the browser wallet',
   expect(calls).toEqual(['eth_requestAccounts', 'eth_chainId', 'wallet_switchEthereumChain', 'eth_signTypedData_v4']);
   expect(problems).toEqual([]);
 
-  // The gateway pays the seller with the owner's signature; the page does not reload by itself.
+  // The gateway pays the seller with the owner's signature; the page does not reload by itself. The page now stands on
+  // the confirm form's address, so it is opened again by its own.
   const purchases = page.locator('section.panel', { hasText: 'Most recent first' });
   await expect(async () => {
-    await page.reload();
+    await page.goto(wallet.agentPath);
     await expect(purchases.getByText('Approved', { exact: true })).toBeVisible({ timeout: 1_000 });
   }).toPass({ timeout: 60_000 });
   await expect(page.getByRole('button', { name: /^Sign and confirm/ })).toHaveCount(0);
