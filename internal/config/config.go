@@ -2,7 +2,13 @@
 package config
 
 import (
+	"bytes"
+	"cmp"
 	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/x509"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -107,6 +113,101 @@ type Config struct {
 	// RealMoney names the payment methods ("wallet", "card") the operator has allowed to spend real money, from
 	// ALLOWANCE_REAL_MONEY (ADR 0087). Empty means test money only.
 	RealMoney map[string]bool
+	// CustodyCDP is the Coinbase CDP custody provider (ADRs 0085 and 0102). Nil means provider custody is off.
+	CustodyCDP *CDP
+}
+
+// defaultCDPURL is CDP's REST API.
+const defaultCDPURL = "https://api.cdp.coinbase.com/platform"
+
+// cdpVars are the CDP settings, the three secrets first.
+var cdpVars = []string{"ALLOWANCE_CUSTODY_CDP_KEY_ID", "ALLOWANCE_CUSTODY_CDP_KEY_SECRET", "ALLOWANCE_CUSTODY_CDP_WALLET_SECRET", "ALLOWANCE_CUSTODY_CDP_URL"}
+
+var cdpKeyID = regexp.MustCompile(`^[\x21-\x7e]{1,255}$`)
+
+// CDP is an operator's CDP API key and wallet secret, and the API's base URL without a trailing slash. Both keys are
+// never printed, logged or put in an error.
+type CDP struct {
+	KeyID     string
+	Key       ed25519.PrivateKey
+	WalletKey *ecdsa.PrivateKey
+	URL       string
+}
+
+// String names the key and the URL and redacts both keys: without it %+v prints them as decimal numbers.
+func (c CDP) String() string {
+	return fmt.Sprintf("config.CDP{key_id=%s url=%s key=<redacted> wallet_key=<redacted>}", c.KeyID, c.URL)
+}
+
+// GoString makes %#v redact too.
+func (c CDP) GoString() string { return c.String() }
+
+// LogValue makes slog redact too.
+func (c CDP) LogValue() slog.Value {
+	return slog.GroupValue(slog.String("key_id", c.KeyID), slog.String("url", c.URL), slog.String("key", "<redacted>"), slog.String("wallet_key", "<redacted>"))
+}
+
+// custodyCDP reads the CDP settings: the three secrets together or none, and the URL only with them. Every error is
+// fixed text that never repeats a value.
+func custodyCDP(local bool) (*CDP, error) {
+	keyID, keySecret, walletSecret, rawURL := os.Getenv(cdpVars[0]), os.Getenv(cdpVars[1]), os.Getenv(cdpVars[2]), os.Getenv(cdpVars[3])
+	set := 0
+	for _, v := range []string{keyID, keySecret, walletSecret} {
+		if v != "" {
+			set++
+		}
+	}
+	switch {
+	case set == 0 && rawURL == "":
+		return nil, nil
+	case set == 0:
+		return nil, errors.New("config: ALLOWANCE_CUSTODY_CDP_URL is set without the CDP key ID, key secret and wallet secret")
+	case set < 3:
+		return nil, errors.New("config: ALLOWANCE_CUSTODY_CDP_KEY_ID, ALLOWANCE_CUSTODY_CDP_KEY_SECRET and ALLOWANCE_CUSTODY_CDP_WALLET_SECRET are set together or not at all")
+	case !cdpKeyID.MatchString(keyID):
+		return nil, errors.New("config: ALLOWANCE_CUSTODY_CDP_KEY_ID must be 1 to 255 visible ASCII characters")
+	}
+	key, err := cdpAPIKey(keySecret)
+	if err != nil {
+		return nil, err
+	}
+	walletKey, err := cdpWalletKey(walletSecret)
+	if err != nil {
+		return nil, err
+	}
+	u, err := baseURL(cdpVars[3], cmp.Or(rawURL, defaultCDPURL), local)
+	if err != nil {
+		return nil, err
+	}
+	return &CDP{KeyID: keyID, Key: key, WalletKey: walletKey, URL: u}, nil
+}
+
+// cdpAPIKey parses an Ed25519 API key secret: base64 of the 64-byte seed and public key.
+func cdpAPIKey(raw string) (ed25519.PrivateKey, error) {
+	// shortcut: Ed25519 API keys only, add ES256 API keys if an operator needs one
+	if strings.Contains(raw, "-----BEGIN") {
+		return nil, errors.New("config: ALLOWANCE_CUSTODY_CDP_KEY_SECRET is an EC (PEM) API key; provider custody needs an Ed25519 API key")
+	}
+	b, err := base64.StdEncoding.DecodeString(raw)
+	if err != nil || len(b) != ed25519.PrivateKeySize || !bytes.Equal(ed25519.NewKeyFromSeed(b[:ed25519.SeedSize]), b) {
+		return nil, errors.New("config: ALLOWANCE_CUSTODY_CDP_KEY_SECRET must be an Ed25519 API key secret: base64 of 64 bytes")
+	}
+	return ed25519.PrivateKey(b), nil
+}
+
+// cdpWalletKey parses a wallet secret: base64 of a PKCS#8 P-256 key.
+func cdpWalletKey(raw string) (*ecdsa.PrivateKey, error) {
+	bad := errors.New("config: ALLOWANCE_CUSTODY_CDP_WALLET_SECRET must be a CDP wallet secret: base64 of a PKCS#8 P-256 key")
+	der, err := base64.StdEncoding.DecodeString(raw)
+	if err != nil {
+		return nil, bad
+	}
+	k, err := x509.ParsePKCS8PrivateKey(der)
+	ec, ok := k.(*ecdsa.PrivateKey)
+	if err != nil || !ok || ec.Curve != elliptic.P256() {
+		return nil, bad
+	}
+	return ec, nil
 }
 
 // testChains are the chain IDs that hold test money: the local chain and Base Sepolia (ADR 0087). Any other chain needs
@@ -180,6 +281,9 @@ func issuers(local bool) (map[string]string, error) {
 // ALLOWANCE_REAL_MONEY (default none) is a comma list of wallet and card, the payment methods allowed to spend real
 // money (ADR 0087). A chain that is not in testChains needs wallet; wallet on a test chain, an unknown or repeated
 // word, and any word when hosted are refused. The gateway's start-up check holds card to the offered issuer.
+// ALLOWANCE_CUSTODY_CDP_KEY_ID, ALLOWANCE_CUSTODY_CDP_KEY_SECRET and ALLOWANCE_CUSTODY_CDP_WALLET_SECRET (default none,
+// all three or none) turn on Coinbase CDP provider custody, and ALLOWANCE_CUSTODY_CDP_URL (default CDP's API, checked as
+// the issuer URL is) moves it; any of the four is refused when hosted (ADR 0102).
 func Load() (Config, error) {
 	cfg := Config{
 		DatabaseURL: env("ALLOWANCE_DATABASE_URL", "postgres://allowance:allowance@localhost:5433/allowance?sslmode=disable"),
@@ -257,6 +361,15 @@ func Load() (Config, error) {
 	}
 	if cfg.Hosted && cfg.PublicURL == "" {
 		return Config{}, errors.New("config: ALLOWANCE_PUBLIC_URL is required when ALLOWANCE_HOSTED is true")
+	}
+	// Presence only, before any secret is parsed (ADR 0102).
+	for _, name := range cdpVars {
+		if cfg.Hosted && os.Getenv(name) != "" {
+			return Config{}, fmt.Errorf("config: %s must not be set when ALLOWANCE_HOSTED is true; a hosted gateway offers no custody provider", name)
+		}
+	}
+	if cfg.CustodyCDP, err = custodyCDP(cfg.Env == "local"); err != nil {
+		return Config{}, err
 	}
 	if cfg.Issuers, err = issuers(cfg.Env == "local"); err != nil {
 		return Config{}, err
@@ -467,7 +580,7 @@ var errHosted = errors.New("config: ALLOWANCE_HOSTED must be true or false")
 
 // String redacts the database URL so formatting a Config never leaks the password.
 func (c Config) String() string {
-	return fmt.Sprintf("config.Config{database_url=<redacted> jwt_key=<redacted> master_key=<redacted> relayer_key=<redacted> faucet_key=<redacted> http_port=%d chain_rpc_url=<redacted> chain_id=%d real_money=%s token_address=%s}", c.HTTPPort, c.ChainID, strings.Join(c.RealMoneyMethods(), ","), c.TokenAddress)
+	return fmt.Sprintf("config.Config{database_url=<redacted> jwt_key=<redacted> master_key=<redacted> relayer_key=<redacted> faucet_key=<redacted> http_port=%d chain_rpc_url=<redacted> chain_id=%d real_money=%s token_address=%s custody_cdp=%s}", c.HTTPPort, c.ChainID, strings.Join(c.RealMoneyMethods(), ","), c.TokenAddress, c.custodyCDPState())
 }
 
 // GoString makes %#v redact too.
@@ -476,7 +589,15 @@ func (c Config) GoString() string { return c.String() }
 // LogValue makes slog redact the URL instead of encoding the struct.
 func (c Config) LogValue() slog.Value {
 	return slog.GroupValue(slog.String("database_url", "<redacted>"), slog.String("jwt_key", "<redacted>"), slog.String("master_key", "<redacted>"), slog.String("relayer_key", "<redacted>"), slog.String("faucet_key", "<redacted>"), slog.Int("http_port", c.HTTPPort),
-		slog.String("chain_rpc_url", "<redacted>"), slog.Int64("chain_id", c.ChainID), slog.String("real_money", strings.Join(c.RealMoneyMethods(), ",")), slog.String("token_address", c.TokenAddress.Hex()))
+		slog.String("chain_rpc_url", "<redacted>"), slog.Int64("chain_id", c.ChainID), slog.String("real_money", strings.Join(c.RealMoneyMethods(), ",")), slog.String("token_address", c.TokenAddress.Hex()),
+		slog.String("custody_cdp", c.custodyCDPState()))
+}
+
+func (c Config) custodyCDPState() string {
+	if c.CustodyCDP == nil {
+		return "off"
+	}
+	return "on"
 }
 
 func env(key, def string) string {
