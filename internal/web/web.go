@@ -46,22 +46,26 @@ type Deps struct {
 	// RealMoney names the payment methods ("wallet", "card") that may spend real money (config.Config.RealMoneyMethods,
 	// ADR 0087): every page shows a banner naming them, and the test-money wording goes for each method that is on.
 	RealMoney []string
+	// ProviderCustody says the gateway offers provider-held wallets (ADR 0102): the create form then offers one.
+	ProviderCustody bool
 }
 
 type server struct {
-	api         http.Handler
-	tokens      *owners.Tokens
-	hosted      bool
-	baseURL     string
-	shopURL     string
-	issuer      string
-	issuerLabel string
-	realMoney   []string
+	api             http.Handler
+	tokens          *owners.Tokens
+	hosted          bool
+	baseURL         string
+	shopURL         string
+	issuer          string
+	issuerLabel     string
+	realMoney       []string
+	providerCustody bool
 }
 
 // New returns the page routes in front of d.API: what the pages do not serve goes to it unchanged.
 func New(d Deps) http.Handler {
-	s := &server{api: d.API, tokens: d.Tokens, hosted: d.Hosted, baseURL: d.BaseURL, shopURL: d.ShopURL, issuer: d.Issuer, realMoney: d.RealMoney}
+	s := &server{api: d.API, tokens: d.Tokens, hosted: d.Hosted, baseURL: d.BaseURL, shopURL: d.ShopURL, issuer: d.Issuer, realMoney: d.RealMoney,
+		providerCustody: d.ProviderCustody}
 	if d.Issuer != "" { // the label alone offers nothing, so the routes and the pages agree
 		s.issuerLabel = cmp.Or(d.IssuerLabel, capitalize(d.Issuer))
 	}
@@ -433,7 +437,7 @@ func (s *server) showAgents(w http.ResponseWriter, r *http.Request, token string
 	if err != nil {
 		p.Error = serverTrouble
 	}
-	p.Agents, p.Idem = agents, newKey()
+	p.Agents, p.Idem, p.Provider = agents, newKey(), s.providerCustody
 	render(w, r, agentsView(p))
 }
 
@@ -481,24 +485,33 @@ func (s *server) createAgent(w http.ResponseWriter, r *http.Request) {
 	if form.AnySeller {
 		in.Rules.AnySeller = &form.AnySeller
 	}
+	providerWallet := form.Custody == string(api.WalletCustodyProvider)
 	if ownWallet {
 		// The API makes an owner-held agent ask about every purchase; the form's own default may be never.
 		in.Wallet = &api.WalletInput{Custody: api.WalletCustodyOwner, Address: &form.Address}
 	} else {
 		in.Rules.Confirm, in.Rules.ConfirmAbove = confirmPatch(form.Confirm, form.ConfirmAbove)
 	}
+	if providerWallet {
+		in.Wallet = &api.WalletInput{Custody: api.WalletCustodyProvider}
+	}
 	status, body := s.call(r, http.MethodPost, "/v1/agents", token, formKey(r), in)
 	var created api.AgentWithKey
 	switch {
 	case status == http.StatusCreated && json.Unmarshal(body, &created) == nil:
 		intro := created.Name + " now has a wallet and a key. Save the key before you leave this page."
-		if ownWallet {
+		switch {
+		case ownWallet:
 			intro = created.Name + " now has a key and pays from your own wallet. Save the key before you leave this page."
+		case providerWallet:
+			intro = created.Name + " now has a wallet at the custody provider and a key. Save the key before you leave this page."
 		}
 		render(w, r, keyView(keyPage{Title: "Agent created", Intro: intro, Agent: created}))
 	case status == http.StatusUnauthorized:
 		s.clearSession(w, r)
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
+	case reasonOf(body) == "custody_unavailable":
+		s.showAgents(w, r, token, agentsPage{Form: form, Error: "The agent was not created. The custody provider did not answer. Try again."})
 	case status >= 500:
 		s.showAgents(w, r, token, agentsPage{Form: form, Error: "The agent was not created. " + serverTrouble})
 	case reasonOf(body) == "wallet_address_taken":

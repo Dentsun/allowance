@@ -25,13 +25,17 @@ type agentsPage struct {
 	Agents []api.Agent
 	Error  string
 	Form   createForm
+	// Provider offers a wallet at the custody provider (ADR 0102).
+	Provider bool
 }
 
 type createForm struct {
 	Name, PerPurchase, Daily, Sellers string
 	AnySeller                         bool
 	Confirm, ConfirmAbove             string // "" until chosen, so the form offers the gateway's default
-	Custody, Address                  string // "owner" with the owner's own wallet address; anything else is gateway-held
+	// Custody is "owner" with the owner's own wallet address, "provider" for a wallet at the custody provider; anything
+	// else is gateway-held.
+	Custody, Address string
 }
 
 // keyPage shows an agent key once: after a create or a rotation, in the reply to the request that made it.
@@ -318,7 +322,10 @@ templ agentsView(p agentsPage) {
 				<label class="check"><input type="checkbox" name="any_seller" checked?={ p.Form.AnySeller }/> Allow any seller</label>
 				<fieldset class="custody">
 					<legend class="label">Wallet</legend>
-					<label class="check"><input type="radio" name="custody" value="gateway" checked?={ p.Form.Custody != "owner" }/> A new wallet the gateway holds</label>
+					<label class="check"><input type="radio" name="custody" value="gateway" checked?={ p.Form.Custody != "owner" && (p.Form.Custody != "provider" || !p.Provider) }/> A new wallet the gateway holds</label>
+					if p.Provider {
+						<label class="check"><input type="radio" name="custody" value="provider" checked?={ p.Form.Custody == "provider" }/> A new wallet at the custody provider</label>
+					}
 					<label class="check"><input type="radio" name="custody" value="owner" checked?={ p.Form.Custody == "owner" }/> My own wallet</label>
 					<label class="input">
 						Your wallet address

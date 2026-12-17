@@ -86,6 +86,45 @@ func TestCreateForm_Custody_OffersTheGatewayAndTheOwnersOwn(t *testing.T) {
 	}
 }
 
+// providerDownName is the agent name the fake API answers 502 custody_unavailable for.
+const providerDownName = "provider down"
+
+// ADR 0102: with a custody provider on, the form offers a wallet there, and the agent keeps the rules it is given.
+func TestCreateForm_Custody_ProviderOfferedWhenOn(t *testing.T) {
+	g := newRigWith(t, func(d *Deps) { d.ProviderCustody = true })
+	c := g.login(t)
+	body := g.do(http.MethodGet, "/agents", nil, c).Body.String()
+	for _, want := range []string{`name="custody" value="gateway" checked`, `name="custody" value="provider"`, "A new wallet at the custody provider", `name="custody" value="owner"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the create form lacks %s", want)
+		}
+	}
+	rec := g.do(http.MethodPost, "/agents", custodyForm("provider", ""), c)
+	if len(g.api.created) != 1 {
+		t.Fatalf("%d creates reached the API", len(g.api.created))
+	}
+	sent, _ := json.Marshal(g.api.created[0])
+	if !strings.Contains(string(sent), `"wallet":{"custody":"provider"}`) || !strings.Contains(string(sent), `"confirm":"never"`) {
+		t.Errorf("a provider-held create = %s, want the provider wallet and the confirm fields", sent)
+	}
+	if !strings.Contains(rec.Body.String(), "now has a wallet at the custody provider and a key.") {
+		t.Errorf("the key page does not say where the wallet is: %s", rec.Body)
+	}
+}
+
+func TestCreateForm_Custody_ProviderDownReadsAsASentence(t *testing.T) {
+	g := newRigWith(t, func(d *Deps) { d.ProviderCustody = true })
+	form := custodyForm("provider", "")
+	form.Set("name", providerDownName)
+	body := g.do(http.MethodPost, "/agents", form, g.login(t)).Body.String()
+	if !strings.Contains(body, "The agent was not created. The custody provider did not answer. Try again.") {
+		t.Errorf("a provider outage: %s", body)
+	}
+	if !regexp.MustCompile(`value="provider" checked`).MatchString(body) || strings.Contains(body, `value="gateway" checked`) {
+		t.Error("the form does not keep the provider choice, and only it, after the failure")
+	}
+}
+
 func signForm(body string) string {
 	return regexp.MustCompile(`(?s)<form[^>]*action="/agents/` + agentID + `/purchases/` + waitingID + `/confirm"[^>]*>.*?</form>`).FindString(body)
 }

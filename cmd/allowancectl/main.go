@@ -33,7 +33,7 @@ const usage = `usage: allowancectl <command>
 
   signup                                     create the owner account
   agent create --name N --per-purchase 1.50 --daily 10.00 [--seller host[,host]] [--any-seller] [--expires-in 24h]
-                     [--confirm never|always|above [--confirm-above 5.00]] [--custody owner --wallet-address 0x...]
+                     [--confirm never|always|above [--confirm-above 5.00]] [--custody provider | --custody owner --wallet-address 0x...]
   agent list
   agent freeze <id> | unfreeze <id>
   agent allow-seller <id> <host>
@@ -348,7 +348,7 @@ func create(ctx context.Context, c *ownerclient.Client, args []string, out io.Wr
 	expires := fs.Duration("expires-in", 0, "expire the agent after this long")
 	confirm := fs.String("confirm", "", "never, always or above: whether a purchase waits for you; the default is always with real money on, else never")
 	confirmAbove := fs.String("confirm-above", "", "with --confirm above, the amount over which a purchase waits, such as 5.00")
-	custody := fs.String("custody", "", "who holds the wallet's key: gateway (the default) or owner; it never changes")
+	custody := fs.String("custody", "", "who holds the wallet's key: gateway (the default), owner or provider; it never changes")
 	address := fs.String("wallet-address", "", "with --custody owner, your own wallet's address")
 	if err := fs.Parse(args); err != nil {
 		return err

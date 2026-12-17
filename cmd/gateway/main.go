@@ -41,6 +41,7 @@ import (
 	"github.com/Dentsun/allowance/internal/tasks"
 	"github.com/Dentsun/allowance/internal/telemetry"
 	"github.com/Dentsun/allowance/internal/wallet"
+	"github.com/Dentsun/allowance/internal/wallet/cdp"
 	"github.com/Dentsun/allowance/internal/web"
 )
 
@@ -201,10 +202,20 @@ func run() error {
 	}
 	eth := ethclient.NewClient(rpcClient)
 	defer eth.Close()
-	// No provider signer yet: a provider reference is refused, and so is an owner-held wallet's empty one (ADR 0099).
+	// Only a configured provider gets an entry: assigning a nil *cdp.Client to custody would make a non-nil interface.
+	providers := map[string]wallet.Signer{}
+	var custody api.ProviderCustody
+	if cfg.CustodyCDP != nil {
+		client := cdp.New(cdp.Settings{KeyID: cfg.CustodyCDP.KeyID, Key: cfg.CustodyCDP.Key, WalletKey: cfg.CustodyCDP.WalletKey, URL: cfg.CustodyCDP.URL}, clock.System{})
+		providers[cdp.Name] = client
+		custody = client
+		slog.Info("custody provider on", "provider", cdp.Name)
+	}
+	// cdp:<address> goes to the CDP adapter, an owner-held wallet's empty reference is refused, and any other reference
+	// is a sealed gateway key (ADRs 0099 and 0102).
 	signer := wallet.NewRoutingSigner(wallet.NewSoftwareSigner(wallets, func(ctx context.Context, ref string) ([]byte, error) {
 		return db.New(pool).GetWalletKey(ctx, ref)
-	}), nil)
+	}), providers)
 	chain := wallet.NewChain(eth, cfg.ChainID, cfg.TokenAddress, clock.System{}, signer)
 	// Before the mode line: "test money only" is false when the node is on a chain that holds real money.
 	if err := checkNodeChain(context.Background(), chain); err != nil {
@@ -288,7 +299,7 @@ func run() error {
 	loginEmailLimit := ratelimit.New(loginEvery, cfg.LoginPerHour, clock.System{})
 	router := api.NewRouter(api.Deps{Ready: pool, Pool: pool, Tokens: tokens, FingerprintKey: fpKey, Replies: replies, Wallets: wallets,
 		Issuers: issuers, KnownIssuers: knownIssuers, IssuerSecrets: issuerSecrets, Links: agentLinks, Tasks: taskSvc, Balances: balances, Done: ctx.Done(), Withdrawals: pay, Faucet: faucet,
-		Webhooks: webhookSecrets, WebhooksHTTP: cfg.Env == "local", RealMoney: len(methods) > 0,
+		Webhooks: webhookSecrets, WebhooksHTTP: cfg.Env == "local", RealMoney: len(methods) > 0, Custody: custody,
 		ResumePayment: func(id uuid.UUID) bool {
 			return jobsCtx.Err() == nil && jobs.Go(func() {
 				if err := pay.Resume(jobsCtx, id); err != nil {
@@ -301,7 +312,7 @@ func run() error {
 		MCP: mcp.NewHandler(mcp.Deps{Pool: pool, Pay: pay, Reader: balances, Tasks: taskSvc, Limit: agentLimit, Cards: offeredName != ""})})
 	srv := &http.Server{
 		Addr:              net.JoinHostPort(cfg.HTTPHost, strconv.Itoa(cfg.HTTPPort)),
-		Handler:           web.New(web.Deps{API: router, Tokens: tokens, Hosted: cfg.Hosted, BaseURL: cfg.BaseURL(), ShopURL: cfg.ShopURL, Issuer: offeredName, IssuerLabel: kind.Label, RealMoney: methods}),
+		Handler:           web.New(web.Deps{API: router, Tokens: tokens, Hosted: cfg.Hosted, BaseURL: cfg.BaseURL(), ShopURL: cfg.ShopURL, Issuer: offeredName, IssuerLabel: kind.Label, RealMoney: methods, ProviderCustody: cfg.CustodyCDP != nil}),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
