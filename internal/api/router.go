@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/netip"
 	"time"
@@ -50,7 +51,9 @@ type Deps struct {
 	ActivityPoll time.Duration
 	// Done ends every open activity stream when it closes, so a shutdown does not wait on them. Nil means never.
 	Done <-chan struct{}
-	// Withdrawals runs owner withdrawals from agent wallets. Nil makes a withdrawal answer 503 withdrawals_off.
+	// Withdrawals is the purchases service: it runs owner withdrawals from agent wallets, and serves an owner-held
+	// wallet's payment read and signed confirm (ADR 0100). Nil makes a withdrawal answer 503 withdrawals_off and those
+	// two answer 503 chain_unavailable.
 	Withdrawals *purchases.Service
 	// SignupLimit limits sign-ups per client address, the address read through TrustedProxies. AgentLimit limits each
 	// agent on the runner routes; the gateway gives /mcp the same one. Nil means no limit (ADR 0056).
@@ -72,6 +75,17 @@ type Deps struct {
 	ResumePayment func(purchase uuid.UUID) bool
 	// RealMoney says the gateway moves real money: a new agent then asks its owner to confirm every purchase unless told otherwise (ADR 0087).
 	RealMoney bool
+	// Custody is the custody provider that makes each provider-held agent's account (ADR 0102). Nil: provider custody is
+	// not offered, ADR 0099.
+	Custody ProviderCustody
+}
+
+// ProviderCustody makes a provider-held agent's wallet at the custody provider (ADR 0102).
+type ProviderCustody interface {
+	// CreateAccount makes the agent's account, named by its ID, and returns its address and the wallet key reference
+	// <provider>:<account>. A second call for the same agent returns the same account. Every failure wraps
+	// wallet.ErrProviderUnavailable.
+	CreateAccount(ctx context.Context, agentID uuid.UUID) (address, ref string, err error)
 }
 
 // NewRouter returns the gateway's routes: /healthz and /readyz, /mcp when given, and the /v1 API behind its middlewares.
@@ -95,7 +109,8 @@ func NewRouter(d Deps) http.Handler {
 	}
 	srv := &server{pool: d.Pool, tokens: d.Tokens, wallets: d.Wallets, clock: d.Clock, issuers: d.Issuers, issuerSecrets: d.IssuerSecrets, links: d.Links,
 		tasks: d.Tasks, balances: d.Balances, activityPoll: d.ActivityPoll, done: d.Done, withdrawals: d.Withdrawals, faucet: d.Faucet,
-		webhooks: d.Webhooks, webhooksHTTP: d.WebhooksHTTP, loginEmailLimit: d.LoginEmailLimit, resumePayment: d.ResumePayment, realMoney: d.RealMoney}
+		webhooks: d.Webhooks, webhooksHTTP: d.WebhooksHTTP, loginEmailLimit: d.LoginEmailLimit, resumePayment: d.ResumePayment, realMoney: d.RealMoney,
+		custody: d.Custody}
 	// The runner routes take an agent key, not an owner token, so they sit outside /v1 and its guard, as /mcp does.
 	if d.Tasks != nil {
 		r.Group(func(runner chi.Router) {

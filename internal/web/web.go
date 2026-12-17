@@ -46,22 +46,26 @@ type Deps struct {
 	// RealMoney names the payment methods ("wallet", "card") that may spend real money (config.Config.RealMoneyMethods,
 	// ADR 0087): every page shows a banner naming them, and the test-money wording goes for each method that is on.
 	RealMoney []string
+	// ProviderCustody says the gateway offers provider-held wallets (ADR 0102): the create form then offers one.
+	ProviderCustody bool
 }
 
 type server struct {
-	api         http.Handler
-	tokens      *owners.Tokens
-	hosted      bool
-	baseURL     string
-	shopURL     string
-	issuer      string
-	issuerLabel string
-	realMoney   []string
+	api             http.Handler
+	tokens          *owners.Tokens
+	hosted          bool
+	baseURL         string
+	shopURL         string
+	issuer          string
+	issuerLabel     string
+	realMoney       []string
+	providerCustody bool
 }
 
 // New returns the page routes in front of d.API: what the pages do not serve goes to it unchanged.
 func New(d Deps) http.Handler {
-	s := &server{api: d.API, tokens: d.Tokens, hosted: d.Hosted, baseURL: d.BaseURL, shopURL: d.ShopURL, issuer: d.Issuer, realMoney: d.RealMoney}
+	s := &server{api: d.API, tokens: d.Tokens, hosted: d.Hosted, baseURL: d.BaseURL, shopURL: d.ShopURL, issuer: d.Issuer, realMoney: d.RealMoney,
+		providerCustody: d.ProviderCustody}
 	if d.Issuer != "" { // the label alone offers nothing, so the routes and the pages agree
 		s.issuerLabel = cmp.Or(d.IssuerLabel, capitalize(d.Issuer))
 	}
@@ -90,6 +94,7 @@ func New(d Deps) http.Handler {
 	page("POST /agents/{id}/tasks/{task}/stop", capForm(s.stopTask))
 	page("POST /agents/{id}/purchases/{purchase}/confirm", capForm(s.confirmPurchase))
 	page("POST /agents/{id}/purchases/{purchase}/reject", capForm(s.rejectPurchase))
+	page("GET /agents/{id}/purchases/{purchase}/payment", s.purchasePayment)
 	// The card, connection and profile routes exist only when an issuer is offered; without one they are the page layout's 404, or the log-in page for a visitor with no session.
 	cardPage := func(pattern string, h http.HandlerFunc) {
 		if s.issuer == "" {
@@ -100,7 +105,21 @@ func New(d Deps) http.Handler {
 	cardPage("POST /agents/{id}/card/allocate", capForm(s.allocateCard))
 	cardPage("POST /agents/{id}/card/return", capForm(s.returnCard))
 	cardPage("POST /agents/{id}/card/connect", capForm(s.connectCard))
-	cardPage("GET /connections", s.connections)
+	// The Connections page holds the issuer link and the webhook form: it exists when an issuer is offered or, with none, when
+	// the gateway is not hosted (a hosted gateway has webhooks off, ADR 0091).
+	connectionsRoute := s.connections
+	if s.issuer == "" && s.hosted {
+		connectionsRoute = s.unavailable
+	}
+	page("GET /connections", connectionsRoute)
+	webhookPage := func(pattern string, h http.HandlerFunc) {
+		if s.hosted {
+			h = s.unavailable
+		}
+		page(pattern, h)
+	}
+	webhookPage("POST /connections/webhook", capForm(s.setWebhook))
+	webhookPage("POST /connections/webhook/delete", capForm(s.removeWebhook))
 	cardPage("POST /connections", capForm(s.link))
 	cardPage("POST /connections/delete", capForm(s.unlink))
 	cardPage("GET /profile", s.profile)
@@ -113,7 +132,7 @@ func New(d Deps) http.Handler {
 // secure sets the headers every page gets. The key of a new agent is on one of them, so nothing is cached.
 func (s *server) secure(next http.Handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		r = r.WithContext(context.WithValue(r.Context(), viewerKey{}, &viewer{issuer: s.issuerLabel, realMoney: s.realMoney}))
+		r = r.WithContext(context.WithValue(r.Context(), viewerKey{}, &viewer{issuer: s.issuerLabel, webhooks: !s.hosted, realMoney: s.realMoney}))
 		h := w.Header()
 		h.Set("Cache-Control", "no-store")
 		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
@@ -215,6 +234,9 @@ type viewer struct {
 	email func() string
 	// issuer is the offered card issuer's label, "" when none is offered: the templates read it to draw card features.
 	issuer string
+	// webhooks is true when the gateway is not hosted, so the Connections page has the webhook section and a wallet-only
+	// gateway links to it.
+	webhooks bool
 	// realMoney is Deps.RealMoney: the templates read it to show the banner and drop the test-money wording.
 	realMoney []string
 }
@@ -262,6 +284,12 @@ func issuerLabel(ctx context.Context) string {
 		return v.issuer
 	}
 	return ""
+}
+
+// webhooksOn is true when the pages offer the webhook form: every gateway but a hosted one.
+func webhooksOn(ctx context.Context) bool {
+	v, ok := ctx.Value(viewerKey{}).(*viewer)
+	return ok && v.webhooks
 }
 
 // cardsOn is true when an issuer is offered, so the pages show cards, connections and the checkout profile.
@@ -409,7 +437,7 @@ func (s *server) showAgents(w http.ResponseWriter, r *http.Request, token string
 	if err != nil {
 		p.Error = serverTrouble
 	}
-	p.Agents, p.Idem = agents, newKey()
+	p.Agents, p.Idem, p.Provider = agents, newKey(), s.providerCustody
 	render(w, r, agentsView(p))
 }
 
@@ -443,6 +471,12 @@ func (s *server) createAgent(w http.ResponseWriter, r *http.Request) {
 		Name: strings.TrimSpace(r.PostFormValue("name")), PerPurchase: strings.TrimSpace(r.PostFormValue("per_purchase")),
 		Daily: strings.TrimSpace(r.PostFormValue("daily")), Sellers: r.PostFormValue("sellers"), AnySeller: r.PostFormValue("any_seller") != "",
 		Confirm: r.PostFormValue("confirm"), ConfirmAbove: strings.TrimSpace(r.PostFormValue("confirm_above")),
+		Custody: r.PostFormValue("custody"), Address: strings.TrimSpace(r.PostFormValue("wallet_address")),
+	}
+	ownWallet := form.Custody == string(api.WalletCustodyOwner)
+	if ownWallet && form.Address == "" {
+		s.showAgents(w, r, token, agentsPage{Form: form, Error: "The agent was not created. To use your own wallet, enter your wallet's address."})
+		return
 	}
 	in := api.AgentCreate{Name: form.Name, Rules: api.RulesInput{PerPurchase: form.PerPurchase, Daily: form.Daily}}
 	if sellers := splitHosts(form.Sellers); len(sellers) > 0 {
@@ -451,19 +485,43 @@ func (s *server) createAgent(w http.ResponseWriter, r *http.Request) {
 	if form.AnySeller {
 		in.Rules.AnySeller = &form.AnySeller
 	}
-	in.Rules.Confirm, in.Rules.ConfirmAbove = confirmPatch(form.Confirm, form.ConfirmAbove)
+	providerWallet := form.Custody == string(api.WalletCustodyProvider)
+	if ownWallet {
+		// The API makes an owner-held agent ask about every purchase; the form's own default may be never.
+		in.Wallet = &api.WalletInput{Custody: api.WalletCustodyOwner, Address: &form.Address}
+	} else {
+		in.Rules.Confirm, in.Rules.ConfirmAbove = confirmPatch(form.Confirm, form.ConfirmAbove)
+	}
+	if providerWallet {
+		in.Wallet = &api.WalletInput{Custody: api.WalletCustodyProvider}
+	}
 	status, body := s.call(r, http.MethodPost, "/v1/agents", token, formKey(r), in)
 	var created api.AgentWithKey
 	switch {
 	case status == http.StatusCreated && json.Unmarshal(body, &created) == nil:
-		render(w, r, keyView(keyPage{Title: "Agent created", Intro: created.Name + " now has a wallet and a key. Save the key before you leave this page.", Agent: created}))
+		intro := created.Name + " now has a wallet and a key. Save the key before you leave this page."
+		switch {
+		case ownWallet:
+			intro = created.Name + " now has a key and pays from your own wallet. Save the key before you leave this page."
+		case providerWallet:
+			intro = created.Name + " now has a wallet at the custody provider and a key. Save the key before you leave this page."
+		}
+		render(w, r, keyView(keyPage{Title: "Agent created", Intro: intro, Agent: created}))
 	case status == http.StatusUnauthorized:
 		s.clearSession(w, r)
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
+	case reasonOf(body) == "custody_unavailable":
+		s.showAgents(w, r, token, agentsPage{Form: form, Error: "The agent was not created. The custody provider did not answer. Try again."})
 	case status >= 500:
 		s.showAgents(w, r, token, agentsPage{Form: form, Error: "The agent was not created. " + serverTrouble})
+	case reasonOf(body) == "wallet_address_taken":
+		s.showAgents(w, r, token, agentsPage{Form: form, Error: "The agent was not created. Another agent already uses that wallet address."})
 	default:
-		s.showAgents(w, r, token, agentsPage{Form: form, Error: "The agent was not created. Check that the name is 1 to 100 characters, the amounts look like 1.50, each seller is a host name such as seller.example and an ask-above amount is above zero."})
+		msg := "The agent was not created. Check that the name is 1 to 100 characters, the amounts look like 1.50, each seller is a host name such as seller.example and an ask-above amount is above zero."
+		if ownWallet {
+			msg += " Your wallet's address is 0x and 40 hex digits."
+		}
+		s.showAgents(w, r, token, agentsPage{Form: form, Error: msg})
 	}
 }
 
@@ -493,12 +551,18 @@ func (s *server) connections(w http.ResponseWriter, r *http.Request) {
 // is not part of p, so no path puts it back in a page.
 func (s *server) showConnections(w http.ResponseWriter, r *http.Request, token string, p connectionsPage) {
 	var agents []api.Agent
-	var agentsErr error
+	var list []api.IssuerConnection
+	var agentsErr, err, hookErr error
 	var wg sync.WaitGroup
-	wg.Go(func() { agents, agentsErr = s.list(r, token) }) // the balances can take a few seconds; the connection read should not wait behind them
-	list, err := s.readConnections(r, token)
+	if s.issuer != "" { // a wallet-only gateway's page is the webhook alone
+		wg.Go(func() { agents, agentsErr = s.list(r, token) }) // the balances can take a few seconds; the connection read should not wait behind them
+		wg.Go(func() { list, err = s.readConnections(r, token) })
+	}
+	if !s.hosted {
+		wg.Go(func() { p.Webhook, p.WebhookShown, hookErr = s.readWebhook(r, token) })
+	}
 	wg.Wait()
-	if errors.Is(err, errSession) || errors.Is(agentsErr, errSession) {
+	if errors.Is(err, errSession) || errors.Is(agentsErr, errSession) || errors.Is(hookErr, errSession) {
 		s.clearSession(w, r)
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
@@ -508,7 +572,78 @@ func (s *server) showConnections(w http.ResponseWriter, r *http.Request, token s
 	}
 	p.Connections, p.Idem, p.Hosted = list, newKey(), s.hosted
 	p.Agents, p.AgentsUnread = agents, agentsErr != nil
+	p.WebhookIdem, p.RemoveIdem, p.WebhookUnread = newKey(), newKey(), hookErr != nil
 	render(w, r, connectionsView(p))
+}
+
+// readWebhook reads the owner's webhook: nil when none is set. shown is false when the gateway has webhooks off, so the
+// page has no section for them. A 401 means the token stopped working.
+func (s *server) readWebhook(r *http.Request, token string) (hook *api.Webhook, shown bool, err error) {
+	status, body := s.call(r, http.MethodGet, "/v1/webhook", token, "", nil)
+	var h api.Webhook
+	switch {
+	case status == http.StatusUnauthorized:
+		return nil, false, errSession
+	case status == http.StatusNotFound:
+		return nil, true, nil
+	case status == http.StatusServiceUnavailable && reasonOf(body) == "webhooks_off":
+		return nil, false, nil
+	case status != http.StatusOK || json.Unmarshal(body, &h) != nil:
+		return nil, true, errors.New("web: the webhook could not be read")
+	}
+	return &h, true, nil
+}
+
+// setWebhook sets the owner's webhook. The reply that makes the secret is the only place it is shown: the page that
+// answers this form, as the key page does for an agent.
+func (s *server) setWebhook(w http.ResponseWriter, r *http.Request) {
+	token, ok := s.session(w, r)
+	if !ok {
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+	address := strings.TrimSpace(r.PostFormValue("url"))
+	status, body := s.call(r, http.MethodPut, "/v1/webhook", token, formKey(r), api.WebhookInput{Url: address})
+	var set api.WebhookWithSecret
+	switch {
+	case status == http.StatusOK && json.Unmarshal(body, &set) == nil:
+		render(w, r, webhookSecretView(set))
+	case status == http.StatusUnauthorized:
+		s.clearSession(w, r)
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+	default:
+		s.showConnections(w, r, token, connectionsPage{WebhookURL: address, Error: webhookError(status, reasonOf(body))})
+	}
+}
+
+func (s *server) removeWebhook(w http.ResponseWriter, r *http.Request) {
+	token, ok := s.session(w, r)
+	if !ok {
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+	status, body := s.call(r, http.MethodDelete, "/v1/webhook", token, formKey(r), nil)
+	switch status {
+	case http.StatusNoContent:
+		s.showConnections(w, r, token, connectionsPage{Notice: "Webhook removed."})
+	case http.StatusUnauthorized:
+		s.clearSession(w, r)
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+	default:
+		s.showConnections(w, r, token, connectionsPage{Error: webhookError(status, reasonOf(body))})
+	}
+}
+
+func webhookError(status int, reason string) string {
+	switch {
+	case reason == "idempotency_conflict":
+		return "This form was already submitted. Reload the page and try again."
+	case reason == "webhooks_off":
+		return "Webhooks are not available on this gateway."
+	case status >= 500:
+		return serverTrouble
+	}
+	return "That address was not accepted. Enter a full address that starts with https:// and has a host name, with no user name or password."
 }
 
 func (s *server) link(w http.ResponseWriter, r *http.Request) {

@@ -279,13 +279,9 @@ func (c *Chain) authorization(from string, req x402.Requirements, purchaseID uui
 		return unsupported("amount")
 	}
 	now := c.clock.Now().Unix()
-	return Authorization{
-		From:        common.HexToAddress(from),
-		To:          common.HexToAddress(req.PayTo),
-		Value:       amount,
-		ValidBefore: uint64(now) + uint64(min(req.MaxTimeoutSeconds, maxSignedWindow)), //nolint:gosec // now is positive
-		Nonce:       Nonce(purchaseID),
-	}, nil
+	a := NewAuthorization(common.HexToAddress(from), common.HexToAddress(req.PayTo), amount, purchaseID)
+	a.ValidBefore = uint64(now) + uint64(min(req.MaxTimeoutSeconds, maxSignedWindow)) //nolint:gosec // now is positive
+	return a, nil
 }
 
 // PackTransferWithAuthorization builds the calldata for the token's transferWithAuthorization from a 65-byte

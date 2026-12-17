@@ -2,6 +2,7 @@ package scenario
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/google/uuid"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -76,6 +78,10 @@ type run struct {
 	purchases map[purchaseKey]uuid.UUID
 	// webhookSecret is the secret of the webhook the last owner webhook step set.
 	webhookSecret string
+	// ownerKeys is the throwaway key of each owner-held agent, which never leaves this process; wallets is the wallet
+	// address the gateway gave each agent.
+	ownerKeys map[string]*ecdsa.PrivateKey
+	wallets   map[string]string
 }
 
 // errSmokeOnly marks a check only the real issuer can answer, which is not run against the fake (ADR 0007).
@@ -116,7 +122,8 @@ func (r Runner) Run(ctx context.Context, sc *Scenario) (err error) {
 	}
 	x := &run{Runner: r, sc: sc, owner: ownerclient.New(r.Gateway), agents: map[string]uuid.UUID{},
 		sessions: map[string]*sdk.ClientSession{}, paused: map[string]bool{}, shop: map[string]string{},
-		allocated: map[string]int64{}, traces: map[string]string{}, orders: map[string]string{}, purchases: map[purchaseKey]uuid.UUID{}}
+		allocated: map[string]int64{}, traces: map[string]string{}, orders: map[string]string{}, purchases: map[purchaseKey]uuid.UUID{},
+		ownerKeys: map[string]*ecdsa.PrivateKey{}, wallets: map[string]string{}}
 	err = x.provision(ctx)
 	defer func() {
 		for _, s := range x.sessions {
@@ -161,6 +168,12 @@ func (s Step) describe() string {
 		return "owner confirms " + s.Owner.Confirm
 	case s.Owner != nil && s.Owner.Reject != "":
 		return "owner rejects " + s.Owner.Reject
+	case s.Owner != nil && s.Owner.SignConfirm != "":
+		return "owner signs and confirms " + s.Owner.SignConfirm
+	case s.Owner != nil && s.Owner.Withdraw != "":
+		return "owner withdraws " + s.Owner.Withdraw
+	case s.Provider != nil:
+		return "provider signatures of " + s.Agent
 	case s.Owner != nil && s.Owner.Webhook != "":
 		return "owner sets the webhook" // not its URL: it is a secret
 	case s.Delivery != nil:
@@ -213,13 +226,16 @@ func (x *run) provision(ctx context.Context) error {
 		}
 	}
 	for _, a := range x.sc.Agents {
-		id, key, err := x.createAgent(ctx, x.owner, x.sc.Name, a)
+		agent, ownerKey, err := x.createAgent(ctx, x.owner, x.sc.Name, a)
 		if err != nil {
 			return fmt.Errorf("agent %s: %w", a.ID, err)
 		}
-		x.agents[a.ID] = id
-		x.Evidence.agent(id, key)
-		s, err := mcpclient.ConnectClient(ctx, x.Gateway+"/mcp", &http.Client{Transport: bearer{key}, Timeout: callTimeout})
+		x.agents[a.ID], x.wallets[a.ID] = agent.Id, agent.WalletAddress
+		if ownerKey != nil {
+			x.ownerKeys[a.ID] = ownerKey
+		}
+		x.Evidence.agent(agent.Id, agent.Key)
+		s, err := mcpclient.ConnectClient(ctx, x.Gateway+"/mcp", &http.Client{Transport: bearer{agent.Key}, Timeout: callTimeout})
 		if err != nil {
 			return fmt.Errorf("agent %s: connect to /mcp: %w", a.ID, err)
 		}
@@ -228,8 +244,9 @@ func (x *run) provision(ctx context.Context) error {
 	return nil
 }
 
-// createAgent makes one scenario agent and returns its ID and its key, which never leaves this process.
-func (r Runner) createAgent(ctx context.Context, owner *ownerclient.Client, scenario string, a Agent) (uuid.UUID, string, error) {
+// createAgent makes one scenario agent and returns it with its key, which never leaves this process. For an owner-held
+// agent it also returns the throwaway key whose address is the agent's wallet.
+func (r Runner) createAgent(ctx context.Context, owner *ownerclient.Client, scenario string, a Agent) (api.AgentWithKey, *ecdsa.PrivateKey, error) {
 	in := api.AgentCreate{Name: scenario + " " + a.ID, Rules: api.RulesInput{PerPurchase: a.Rules.PerPurchase, Daily: a.Rules.Daily}}
 	if a.Rules.AnySeller {
 		in.Rules.AnySeller = &a.Rules.AnySeller
@@ -249,26 +266,39 @@ func (r Runner) createAgent(ctx context.Context, owner *ownerclient.Client, scen
 		at := time.Now().Add(d)
 		in.ExpiresAt = &at
 	}
+	var ownerKey *ecdsa.PrivateKey
+	switch a.Custody {
+	case string(api.WalletCustodyOwner):
+		var err error
+		if ownerKey, err = crypto.GenerateKey(); err != nil {
+			return api.AgentWithKey{}, nil, err
+		}
+		address := crypto.PubkeyToAddress(ownerKey.PublicKey).Hex()
+		in.Wallet = &api.WalletInput{Custody: api.WalletCustodyOwner, Address: &address}
+		r.Evidence.secret("owner test key", hex.EncodeToString(crypto.FromECDSA(ownerKey)))
+	case string(api.WalletCustodyProvider):
+		in.Wallet = &api.WalletInput{Custody: api.WalletCustodyProvider}
+	}
 	agent, err := owner.CreateAgent(ctx, in)
 	if err != nil {
-		return uuid.Nil, "", err
+		return api.AgentWithKey{}, nil, err
 	}
 	if a.Fund != "" {
 		micros, err := money.Parse(a.Fund)
 		if err != nil {
-			return uuid.Nil, "", fmt.Errorf("fund %q: %w", a.Fund, err)
+			return api.AgentWithKey{}, nil, fmt.Errorf("fund %q: %w", a.Fund, err)
 		}
 		if err := devchain.Mint(ctx, r.RPCURL, r.Token, agent.WalletAddress, micros); err != nil {
-			return uuid.Nil, "", err
+			return api.AgentWithKey{}, nil, err
 		}
 	}
 	if a.Frozen {
 		frozen := true
 		if _, err := owner.PatchAgent(ctx, agent.Id, api.AgentUpdate{Frozen: &frozen}); err != nil {
-			return uuid.Nil, "", err
+			return api.AgentWithKey{}, nil, err
 		}
 	}
-	return agent.Id, agent.Key, nil
+	return agent, ownerKey, nil
 }
 
 func (x *run) step(ctx context.Context, s Step) error {
@@ -294,8 +324,12 @@ func (x *run) step(ctx context.Context, s Step) error {
 			delete(x.paused, s.Fault.Unpause) // a failed unpause stays marked so the exit cleanup retries it
 		}
 		return err
-	case s.Owner != nil && (s.Owner.Confirm != "" || s.Owner.Reject != ""):
+	case s.Owner != nil && (s.Owner.Confirm != "" || s.Owner.Reject != "" || s.Owner.SignConfirm != ""):
 		return x.answerPurchase(ctx, x.agentOrFirst(s.Agent), *s.Owner)
+	case s.Owner != nil && s.Owner.Withdraw != "":
+		return x.withdraw(ctx, x.agentOrFirst(s.Agent), *s.Owner)
+	case s.Provider != nil:
+		return x.providerStep(ctx, x.agentOrFirst(s.Agent), *s.Provider)
 	case s.Owner != nil:
 		return x.ownerStep(ctx, *s.Owner)
 	case s.Issuer != nil:

@@ -1,8 +1,10 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 
@@ -14,11 +16,36 @@ import (
 )
 
 // ConfirmPurchase is the owner's yes to a waiting purchase. It answers 202 with the purchase at once; the payment starts
-// after the commit, in the background, and the owner reads its outcome from the purchase (ADR 0090).
+// after the commit, in the background, and the owner reads its outcome from the purchase (ADR 0090). A body carries the
+// owner's signature, which a wallet payment from an owner-held wallet needs and every other purchase refuses (ADR 0100).
 func (s *server) ConfirmPurchase(w http.ResponseWriter, r *http.Request, id Id, _ ConfirmPurchaseParams) {
 	owner, _ := ownerFrom(r.Context())
 	q := s.q(r)
-	if err := purchases.ConfirmIn(r.Context(), q, s.clock.Now(), owner, id); err != nil {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeError(w, http.StatusRequestEntityTooLarge, reasonRequestTooLarge)
+		} else {
+			writeError(w, http.StatusBadRequest, reasonInvalidRequest)
+		}
+		return
+	}
+	if len(bytes.TrimSpace(body)) == 0 {
+		err = purchases.ConfirmIn(r.Context(), q, s.clock.Now(), owner, id)
+	} else {
+		var in ConfirmPurchaseJSONRequestBody
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if !decodeJSON(w, r, &in) {
+			return
+		}
+		if s.withdrawals == nil {
+			writeError(w, http.StatusServiceUnavailable, reasonChainUnavailable)
+			return
+		}
+		err = s.withdrawals.ConfirmSignedIn(r.Context(), q, s.clock.Now(), owner, id, in.ValidBefore, in.Signature)
+	}
+	if err != nil {
 		s.confirmFailed(w, r, "confirm purchase", err)
 		return
 	}
@@ -60,9 +87,32 @@ func (s *server) confirmFailed(w http.ResponseWriter, r *http.Request, what stri
 		writeError(w, http.StatusConflict, reasonPurchaseNotWaiting)
 	case errors.Is(err, purchases.ErrAgentNotActive):
 		writeError(w, http.StatusConflict, reasonAgentNotActive)
+	case errors.Is(err, purchases.ErrSignatureRequired):
+		writeError(w, http.StatusUnprocessableEntity, reasonSignatureRequired)
+	case errors.Is(err, purchases.ErrSignatureNotExpected):
+		writeError(w, http.StatusUnprocessableEntity, reasonSignatureNotExpected)
+	case errors.Is(err, purchases.ErrSignatureInvalid):
+		writeError(w, http.StatusUnprocessableEntity, reasonSignatureInvalid)
+	case errors.Is(err, purchases.ErrChainUnavailable):
+		writeError(w, http.StatusServiceUnavailable, reasonChainUnavailable)
 	default:
 		writeInternal(w, r, what, err)
 	}
+}
+
+// GetPurchasePayment is the payment an owner-held wallet signs for a waiting purchase, as EIP-712 typed data (ADR 0100).
+func (s *server) GetPurchasePayment(w http.ResponseWriter, r *http.Request, id Id) {
+	if s.withdrawals == nil {
+		writeError(w, http.StatusServiceUnavailable, reasonChainUnavailable)
+		return
+	}
+	owner, _ := ownerFrom(r.Context())
+	td, err := s.withdrawals.PaymentToSign(r.Context(), s.q(r), s.clock.Now(), owner, id)
+	if err != nil {
+		s.confirmFailed(w, r, "purchase payment", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, td)
 }
 
 // confirmOf is the confirm setting as the API shows it: nil never asks, 0 always asks, N asks above N.

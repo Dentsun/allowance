@@ -94,6 +94,8 @@ type agentOpts struct {
 	expires    *time.Time
 	// confirmAbove is the owner's confirm setting in micros: nil never asks, 0 always asks, N asks above N.
 	confirmAbove *int64
+	// ownerHeld stores the agent owner-held: no key reference (ADR 0099).
+	ownerHeld bool
 }
 
 // agent stores an agent with generous rules and shop.example allowed, unless o says otherwise.
@@ -106,7 +108,12 @@ func (r *rig) agent(t fataler, o agentOpts) uuid.UUID {
 		o.sellers = []string{"shop.example"}
 	}
 	u := uuid.New()
-	a, err := r.q.CreateAgent(ctx, db.CreateAgentParams{OwnerID: r.owner, Name: "a", KeyHash: u[:], KeyPrefix: "alw_test", WalletAddress: "0x" + u.String(), WalletKeyRef: u.String(), ExpiresAt: o.expires})
+	id := u.String()
+	ref, custody := &id, "gateway"
+	if o.ownerHeld {
+		ref, custody = nil, "owner"
+	}
+	a, err := r.q.CreateAgent(ctx, db.CreateAgentParams{OwnerID: r.owner, Name: "a", KeyHash: u[:], KeyPrefix: "alw_test", WalletAddress: "0x" + u.String(), WalletKeyRef: ref, WalletCustody: custody, ExpiresAt: o.expires})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1003,5 +1010,67 @@ func TestMarkPaying_P7_RefusesUnconfirmed(t *testing.T) {
 	free := r.approved(t, req(r.agent(t, agentOpts{}), "wallet", unit)).Purchase.ID
 	if n := markPaying(t, r, free); n != 1 {
 		t.Fatalf("a purchase that needs no confirmation did not go to paying (%d rows)", n)
+	}
+}
+
+// P8: the same statement refuses a purchase whose agent is frozen, closed or at or past its expiry by the gateway's
+// clock, and passes it once the agent is active again or its expiry is still ahead.
+func TestMarkPaying_P8_RefusesAnInactiveAgent(t *testing.T) {
+	r := newRig(t, dbtest.New(t))
+	ctx := context.Background()
+	const (
+		setStatus = "update agents set status = $2 where id = $1"
+		setExpiry = "update agents set expires_at = $2 where id = $1"
+	)
+	for _, tc := range []struct {
+		name     string
+		stop     string
+		stopArg  any
+		start    string // empty: the agent stays stopped
+		startArg any
+	}{
+		{"frozen", setStatus, "frozen", setStatus, "active"},
+		{"closed", setStatus, "closed", "", nil},
+		{"expires now", setExpiry, t0, setExpiry, t0.Add(time.Second)},
+		{"expired", setExpiry, t0.Add(-time.Hour), "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := r.agent(t, agentOpts{})
+			id := r.approved(t, req(a, "wallet", unit)).Purchase.ID
+			if _, err := r.pool.Exec(ctx, tc.stop, a, tc.stopArg); err != nil {
+				t.Fatal(err)
+			}
+			if n := markPaying(t, r, id); n != 0 {
+				t.Fatalf("a purchase of a %s agent went to paying (%d rows)", tc.name, n)
+			}
+			if p, err := r.q.GetPurchase(ctx, id); err != nil || p.Status != "reserved" {
+				t.Fatalf("the refused purchase: %+v, %v", p, err)
+			}
+			if tc.start == "" {
+				return
+			}
+			if _, err := r.pool.Exec(ctx, tc.start, a, tc.startArg); err != nil {
+				t.Fatal(err)
+			}
+			if n := markPaying(t, r, id); n != 1 {
+				t.Fatalf("a purchase of an agent active again did not go to paying (%d rows)", n)
+			}
+		})
+	}
+}
+
+// ADR 0099: an owner-held wallet pays only with the owner's signature, so every purchase from it waits for a
+// confirmation, whatever the stored rules say.
+func TestReserve_OwnerHeld_AlwaysNeedsConfirmation(t *testing.T) {
+	r := newRig(t, dbtest.New(t))
+	for _, source := range []string{"wallet", "card"} {
+		a := r.agent(t, agentOpts{ownerHeld: true})
+		out := r.approved(t, req(a, source, unit))
+		if !out.Confirm || !out.Purchase.NeedsConfirmation {
+			t.Errorf("%s: Confirm %v, NeedsConfirmation %v; want both, the rules say never", source, out.Confirm, out.Purchase.NeedsConfirmation)
+		}
+	}
+	if out := r.approved(t, req(r.agent(t, agentOpts{}), "wallet", unit)); out.Confirm {
+		t.Error("a gateway-held agent whose rules say never was asked to confirm")
 	}
 }

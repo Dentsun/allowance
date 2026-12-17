@@ -749,6 +749,108 @@ func TestPayCheckout_Concurrent(t *testing.T) {
 	}
 }
 
+// ADR 0095: a duplicate that looked for the session's purchase before the first call reserved, and reads the session
+// after the first call paid, sees it completed. It answers the stored result, not a refusal of its own.
+func TestPayCheckout_LateDuplicate_ReturnsTheStoredResult(t *testing.T) {
+	c := newCheckoutRig(t)
+	a := c.cardAgent(agentOpts{})
+	session := c.shop.newSession(sessionCents)
+
+	parked, release := make(chan struct{}), make(chan struct{})
+	var first atomic.Bool
+	var releaseOnce sync.Once
+	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) }) // runs before the shop closes, so a failure cannot hang
+	c.shop.set(func(s *testShop) {
+		s.onRead = func(*http.Request) {
+			if first.CompareAndSwap(false, true) {
+				close(parked)
+				<-release
+			}
+		}
+	})
+
+	type answer struct {
+		res purchases.Result
+		err error
+	}
+	late := make(chan answer, 1)
+	go func() {
+		res, err := c.co.Checkout(context.Background(), a, purchases.CheckoutInput{ShopURL: c.shop.url(""), SessionID: session})
+		late <- answer{res, err}
+	}()
+	select {
+	case <-parked: // the late call found no purchase and now waits on its session read
+	case <-time.After(5 * time.Second):
+		t.Fatal("the late call never read the session")
+	}
+
+	winner := c.checkout(a, session)
+	if winner.Status != "approved" {
+		t.Fatalf("winner = %+v", winner)
+	}
+	releaseOnce.Do(func() { close(release) })
+
+	var got answer
+	select {
+	case got = <-late:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the late call did not answer")
+	}
+	if got.err != nil {
+		t.Fatalf("late call: %v", got.err)
+	}
+	if !reflect.DeepEqual(got.res, winner) {
+		t.Fatalf("late call = %+v, want the stored result %+v", got.res, winner)
+	}
+	if n := c.purchaseCount(a); n != 1 {
+		t.Errorf("%d purchases, want 1", n)
+	}
+	wantCounts(t, c.shop, 1, 1, 1)
+	if n := c.shop.updates(); n != 1 {
+		t.Errorf("%d profile updates, want 1", n)
+	}
+}
+
+// ADR 0095: a session someone else paid, with no purchase of this agent under the attempt, keeps the call's own refusal.
+func TestPayCheckout_RefusedWithNoPurchase_StillRefuses(t *testing.T) {
+	t.Run("no attempt before", func(t *testing.T) {
+		c := newCheckoutRig(t)
+		a := c.cardAgent(agentOpts{})
+		session := c.shop.newSession(sessionCents)
+		c.shop.completeByOther(session)
+
+		res := c.checkout(a, session)
+		wantDeclined(t, res, reasons.SellerError, true)
+		if res.PurchaseID != uuid.Nil {
+			t.Errorf("purchase ID %s, want none", res.PurchaseID)
+		}
+		if n := c.purchaseCount(a); n != 0 {
+			t.Errorf("%d purchases, want 0", n)
+		}
+		wantCounts(t, c.shop, 0, 0, 1)
+		if n := c.shop.updates(); n != 0 {
+			t.Errorf("%d profile updates, want 0", n)
+		}
+	})
+	t.Run("an earlier attempt ended retryable", func(t *testing.T) {
+		c := newCheckoutRig(t)
+		c.issuer.SetDefaultOutcome(fake.OutcomeTimeout)
+		a := c.cardAgent(agentOpts{})
+		session := c.shop.newSession(sessionCents)
+		wantDeclined(t, c.checkout(a, session), reasons.ProcessorUnavailable, true)
+		c.shop.completeByOther(session)
+
+		res := c.checkout(a, session) // attempt 2 has no purchase, so the old decline is not its answer
+		wantDeclined(t, res, reasons.SellerError, true)
+		if res.PurchaseID != uuid.Nil {
+			t.Errorf("purchase ID %s, want none", res.PurchaseID)
+		}
+		if n := c.purchaseCount(a); n != 1 {
+			t.Errorf("%d purchases, want 1", n)
+		}
+	})
+}
+
 // Every outside effect is written down before the next one, so a crash at either point settles once and the session
 // can be paid by a later attempt.
 func TestPayCheckout_CrashAfterTokenBeforeComplete_SettlesOnce(t *testing.T) {

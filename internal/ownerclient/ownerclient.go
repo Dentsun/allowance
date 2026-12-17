@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -143,6 +144,12 @@ func (c *Client) DeleteWebhook(ctx context.Context) error {
 	return c.do(ctx, http.MethodDelete, "/v1/webhook", nil, nil)
 }
 
+// ListEvents reads a page of the owner's purchase events numbered above after. Send the page's NextAfter as the next after.
+func (c *Client) ListEvents(ctx context.Context, after int64) (api.EventPage, error) {
+	var out api.EventPage
+	return out, c.do(ctx, http.MethodGet, "/v1/events?after="+strconv.FormatInt(after, 10), nil, &out)
+}
+
 // CreateAgent creates an agent. The reply holds the agent key, which the gateway shows only once.
 func (c *Client) CreateAgent(ctx context.Context, in api.AgentCreate) (api.AgentWithKey, error) {
 	var out api.AgentWithKey
@@ -154,6 +161,19 @@ func (c *Client) CreateAgent(ctx context.Context, in api.AgentCreate) (api.Agent
 func (c *Client) ConfirmPurchase(ctx context.Context, id uuid.UUID) (api.Purchase, error) {
 	var out api.Purchase
 	return out, c.do(ctx, http.MethodPost, "/v1/purchases/"+id.String()+"/confirm", nil, &out)
+}
+
+// ConfirmSignedPurchase says yes to a wallet payment from an owner-held wallet, with the owner's signature of the
+// payment PurchasePayment returned.
+func (c *Client) ConfirmSignedPurchase(ctx context.Context, id uuid.UUID, sig api.OwnerSignature) (api.Purchase, error) {
+	var out api.Purchase
+	return out, c.do(ctx, http.MethodPost, "/v1/purchases/"+id.String()+"/confirm", sig, &out)
+}
+
+// PurchasePayment reads the payment an owner-held wallet signs for a waiting purchase, as EIP-712 typed data.
+func (c *Client) PurchasePayment(ctx context.Context, id uuid.UUID) (json.RawMessage, error) {
+	var out json.RawMessage
+	return out, c.do(ctx, http.MethodGet, "/v1/purchases/"+id.String()+"/payment", nil, &out)
 }
 
 // RejectPurchase says no to a purchase that waits for the owner: it is declined and nothing is paid.

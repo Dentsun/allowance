@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -48,6 +49,8 @@ type agentAPI struct {
 	stream http.Header       // headers of the last stream call
 	query  string            // query of the last stream call
 
+	purchaseQueries []string // the query of every purchases read
+
 	balances, tasks, purchases, activity string
 	balancesStatus                       int
 	taskBusy                             bool
@@ -62,12 +65,31 @@ type agentAPI struct {
 	agent                                string // the agent read, "" for agentJSON
 	purchaseAgent                        string // the agent the purchase read belongs to, "" for the page's agent
 	confirmRefusal                       string // the reason confirm and reject answer 409 with, "" for success
+	paymentRefusal                       string // the reason the payment read answers 409 with, "" for success
 }
 
 const (
 	noProfileJSON       = `{"name":"","email":"","phone":"","line_one":"","line_two":"","city":"","region":"","postal_code":"","country":"","complete":false,"missing":["name","email","line_one","city","region","postal_code","country"]}`
 	completeProfileJSON = `{"name":"Ada","email":"ada@example.com","phone":"","line_one":"1 Test Street","line_two":"","city":"Spring<b>field</b>","region":"OR","postal_code":"97477","country":"US","complete":true,"missing":[]}`
 )
+
+// withStatus keeps the purchases of a JSON list that have status, as the API's status filter does; "" keeps all.
+func withStatus(list, status string) string {
+	if status == "" {
+		return list
+	}
+	var all []json.RawMessage
+	kept := []json.RawMessage{}
+	_ = json.Unmarshal([]byte(list), &all)
+	for _, p := range all {
+		var s struct{ Status string }
+		if json.Unmarshal(p, &s) == nil && s.Status == status {
+			kept = append(kept, p)
+		}
+	}
+	out, _ := json.Marshal(kept)
+	return string(out)
+}
 
 func (f *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	fail := func(status int, reason string) {
@@ -152,6 +174,12 @@ func (f *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{}`))
 	case "GET /v1/purchases/" + waitingID:
 		_, _ = w.Write([]byte(strings.Replace(waitingJSON(time.Now().Add(10*time.Minute)), agentID, cmp.Or(f.purchaseAgent, agentID), 1)))
+	case "GET /v1/purchases/" + waitingID + "/payment":
+		if f.paymentRefusal != "" {
+			fail(http.StatusConflict, f.paymentRefusal)
+			return
+		}
+		_, _ = w.Write([]byte(paymentJSON))
 	case "POST /v1/purchases/" + waitingID + "/confirm", "POST /v1/purchases/" + waitingID + "/reject":
 		if f.confirmRefusal != "" {
 			fail(http.StatusConflict, f.confirmRefusal)
@@ -164,7 +192,10 @@ func (f *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "GET /activity":
 		_, _ = w.Write([]byte(f.activity))
 	case "GET /purchases":
-		_, _ = w.Write([]byte(f.purchases))
+		f.mu.Lock()
+		f.purchaseQueries = append(f.purchaseQueries, r.URL.RawQuery)
+		f.mu.Unlock()
+		_, _ = w.Write([]byte(withStatus(f.purchases, r.URL.Query().Get("status"))))
 	case "GET /activity/stream":
 		f.mu.Lock()
 		f.stream, f.query = r.Header.Clone(), r.URL.RawQuery
@@ -1187,10 +1218,11 @@ func TestAgentPage_B25_RefusalsReadAsSentences(t *testing.T) {
 	for _, tc := range []struct{ reason, want string }{
 		{"purchase_not_waiting", "no longer waiting"},
 		{"agent_not_active", "frozen, closed or expired"},
+		{"signature_required", "your own wallet"},
 		{"idempotency_conflict", "already submitted"},
 	} {
 		for _, verb := range []string{"confirm", "reject"} {
-			if verb == "reject" && tc.reason == "agent_not_active" {
+			if verb == "reject" && (tc.reason == "agent_not_active" || tc.reason == "signature_required") {
 				continue // the API never answers a reject with it
 			}
 			g := newAgentRig(t)
@@ -1200,6 +1232,16 @@ func TestAgentPage_B25_RefusalsReadAsSentences(t *testing.T) {
 				t.Errorf("%s refused with %s: want a sentence with %q and no success line: %s", verb, tc.reason, tc.want, body)
 			}
 		}
+	}
+}
+
+// P9: a confirm of an owner-held wallet's payment without a signature names the commands that sign it.
+func TestAgentPage_OwnerHeld_ConfirmWithoutSignatureNamesTheCLI(t *testing.T) {
+	g := newAgentRig(t)
+	g.api.confirmRefusal = "signature_required"
+	body := g.do(http.MethodPost, "/agents/"+agentID+"/purchases/"+waitingID+"/confirm", url.Values{"idem": {"k"}}, g.cookie).Body.String()
+	if !strings.Contains(body, "allowancectl purchase payment") || !strings.Contains(body, "allowancectl purchase confirm") || strings.Contains(body, "Confirmed.") {
+		t.Errorf("want the sentence naming allowancectl purchase payment and confirm: %s", body)
 	}
 }
 
@@ -1316,5 +1358,43 @@ func TestAgentPage_B25_ActivityScriptShowsAReloadLineForPurchases(t *testing.T) 
 	js := g.do(http.MethodGet, "/static/activity.js", nil, nil).Body.String()
 	if !strings.Contains(js, "'purchase'") || !strings.Contains(js, "purchase-update") || strings.Contains(js, "location.reload") {
 		t.Error("activity.js should unhide #purchase-update for a purchase row and never reload by itself")
+	}
+}
+
+// The waiting panel is its own read, by status; the purchases table keeps a read of its own with no status.
+func TestAgentPage_B25_WaitingPanelReadsByStatus(t *testing.T) {
+	g := newAgentRig(t)
+	g.api.purchases = "[" + paidJSON + "," + waitingJSON(time.Now().Add(10*time.Minute)) + "]"
+	body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String()
+	slices.Sort(g.api.purchaseQueries)
+	want := []string{"limit=20", "limit=100&status=awaiting_confirmation"}
+	slices.Sort(want)
+	if !slices.Equal(g.api.purchaseQueries, want) {
+		t.Errorf("purchases reads = %q, want the table's read and the waiting read %q", g.api.purchaseQueries, want)
+	}
+	if !strings.Contains(body, "Waiting for your confirmation") || !strings.Contains(body, "paid.example") {
+		t.Errorf("want the waiting panel and the table: %s", body)
+	}
+
+	g = newAgentRig(t)
+	g.api.purchases = "not json"
+	if body := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie).Body.String(); !strings.Contains(body, "Some of this page could not be read") {
+		t.Errorf("a failed read says so: %s", body)
+	}
+}
+
+// ADR 0099: the page says who holds the wallet; an owner-held agent's page renders like any other.
+func TestAgentPage_ShowsTheCustodyKind(t *testing.T) {
+	for kind, want := range map[string]string{"gateway": "The gateway holds this wallet", "owner": "You hold this wallet"} {
+		g := newAgentRig(t)
+		g.api.agent = strings.Replace(strings.Replace(agentJSON, `"key_prefix"`, `"wallet_custody":"`+kind+`","key_prefix"`, 1), `"version":3`, `"confirm":"always","version":3`, 1)
+		rec := g.do(http.MethodGet, "/agents/"+agentID, nil, g.cookie)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), want) {
+			t.Errorf("%s: %d, want the page to say %q", kind, rec.Code, want)
+		}
+		// The rules form sends the agent's own setting back, so saving other rules keeps an owner-held agent at always.
+		if !strings.Contains(rec.Body.String(), `<option value="always" selected>`) {
+			t.Errorf("%s: the rules form does not keep confirm always selected", kind)
+		}
 	}
 }

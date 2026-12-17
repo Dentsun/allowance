@@ -28,10 +28,11 @@ type Agent struct {
 	KeyHash       []byte
 	KeyPrefix     string
 	WalletAddress string
-	WalletKeyRef  string
+	WalletKeyRef  *string
 	Status        string
 	ExpiresAt     *time.Time
 	CreatedAt     time.Time
+	WalletCustody string
 }
 
 type AgentIssuerLink struct {
@@ -69,6 +70,7 @@ type Event struct {
 	NextAttemptAt *time.Time
 	DeliveredAt   *time.Time
 	GaveUpAt      *time.Time
+	Seq           int64
 }
 
 type FaucetDay struct {

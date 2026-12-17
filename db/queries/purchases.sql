@@ -1,7 +1,8 @@
 -- Reads never select signed_payment, except GetPurchaseSignedPayment: only the checkout reconciler reads the sealed
 -- payment token back, to replay the complete call it was sent with. Nor do they select confirm_state, the sealed state
--- a waiting purchase resumes from: it is never selected by a read the API or an event serializes, and only
--- GetConfirmedPurchase reads it, for the payment that starts after a confirm.
+-- a waiting purchase resumes from: it is never selected by a read the API or an event serializes. GetConfirmedPurchase
+-- reads it for the payment that starts after a confirm, and GetWaitingConfirmState for an owner-held wallet's payment
+-- read and signed confirm; neither is serialized.
 
 -- name: GetPurchase :one
 select id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, raw, created_at, updated_at, confirm_by
@@ -33,18 +34,22 @@ order by updated_at, id;
 -- name: ListPurchasesForAgent :many
 select p.id, p.agent_id, p.task_id, p.seller_host, p.rail, p.source, p.dedupe_key, p.amount_micro, p.currency, p.items, p.status, p.reason, p.payment_ref, p.order_id, p.raw, p.created_at, p.updated_at, p.confirm_by
 from purchases p join agents a on a.id = p.agent_id
-where p.agent_id = $1 and a.owner_id = $2 order by p.id desc limit $3;
+where p.agent_id = sqlc.arg(agent_id) and a.owner_id = sqlc.arg(owner_id) and (sqlc.narg(status)::text is null or p.status = sqlc.narg(status))
+order by p.id desc limit sqlc.arg(row_limit);
 
 -- name: GetPurchaseForOwner :one
 select p.id, p.agent_id, p.task_id, p.seller_host, p.rail, p.source, p.dedupe_key, p.amount_micro, p.currency, p.items, p.status, p.reason, p.payment_ref, p.order_id, p.raw, p.created_at, p.updated_at, p.confirm_by
 from purchases p join agents a on a.id = p.agent_id
 where p.id = $1 and a.owner_id = $2;
 
--- 0 rows means another settler moved the purchase first, or the purchase needs a confirmation it has not had (P7): this
--- statement is where the database refuses an unconfirmed payment, before the x402 paid request and the card complete call.
+-- 0 rows means another settler moved the purchase first, the purchase needs a confirmation it has not had (P7), or its
+-- agent is frozen, closed or at or past its expiry by the gateway's clock, updated_at (P8): this statement is where the
+-- database refuses those payments, before the x402 paid request and the card complete call.
 -- name: MarkPurchasePaying :execrows
 update purchases set status = 'paying', signed_payment = sqlc.arg(signed_payment), raw = raw || sqlc.arg(raw)::jsonb, updated_at = sqlc.arg(updated_at)
-where id = sqlc.arg(id) and status = 'reserved' and (not needs_confirmation or confirmed_at is not null);
+where purchases.id = sqlc.arg(id) and purchases.status = 'reserved' and (not needs_confirmation or confirmed_at is not null)
+  and exists (select 1 from agents a where a.id = purchases.agent_id and a.status = 'active'
+              and (a.expires_at is null or a.expires_at > sqlc.arg(updated_at)));
 
 -- No row means another settler moved the purchase first. The row it returns is the one the event reports.
 -- name: FinishPurchase :one
@@ -78,15 +83,22 @@ update purchases set status = 'awaiting_confirmation', confirm_by = sqlc.arg(con
 where id = sqlc.arg(id) and status = 'reserved' and needs_confirmation and confirmed_at is null returning *;
 
 -- The owner's yes. The new updated_at keeps the reconciler from expiring the purchase mid-payment. No row means the
--- purchase is not waiting or its wait is over.
+-- purchase is not waiting or its wait is over. A signed confirm passes the re-sealed state with the owner's signature in
+-- the same statement, so a losing confirm cannot overwrite the winner's; every other caller passes null and keeps the
+-- stored state.
 -- name: ConfirmPurchase :one
-update purchases set status = 'reserved', confirmed_at = sqlc.arg(now)::timestamptz, updated_at = sqlc.arg(now)::timestamptz
+update purchases set status = 'reserved', confirmed_at = sqlc.arg(now)::timestamptz, updated_at = sqlc.arg(now)::timestamptz,
+  confirm_state = coalesce(sqlc.narg(confirm_state)::bytea, confirm_state)
 where id = sqlc.arg(id) and status = 'awaiting_confirmation' and confirm_by > sqlc.arg(now)::timestamptz returning *;
 
 -- A purchase that was confirmed and is not yet paid, with the sealed state its payment resumes from.
 -- name: GetConfirmedPurchase :one
 select id, agent_id, amount_micro, confirm_state from purchases
 where id = $1 and status = 'reserved' and confirmed_at is not null and confirm_state is not null;
+
+-- The sealed state of a purchase that is waiting. No row means it is not waiting any more.
+-- name: GetWaitingConfirmState :one
+select confirm_state from purchases where id = $1 and status = 'awaiting_confirmation';
 
 -- Waiting purchases whose wait is over, and those of a closed agent: a purchase parked after the close committed is not
 -- in the close's list, so this is where it ends.

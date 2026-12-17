@@ -281,7 +281,7 @@ func (q *Queries) ListTodayForOwner(ctx context.Context, arg ListTodayForOwnerPa
 }
 
 const lockAgent = `-- name: LockAgent :one
-select id, owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, status, expires_at, created_at from agents where id = $1 for no key update
+select id, owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, status, expires_at, created_at, wallet_custody from agents where id = $1 for no key update
 `
 
 // No key update: the agent lock excludes every other agent lock, but not the key check of a row that references the agent
@@ -300,6 +300,7 @@ func (q *Queries) LockAgent(ctx context.Context, id uuid.UUID) (Agent, error) {
 		&i.Status,
 		&i.ExpiresAt,
 		&i.CreatedAt,
+		&i.WalletCustody,
 	)
 	return i, err
 }

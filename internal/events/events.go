@@ -38,11 +38,17 @@ var typeOfStatus = map[string]string{
 // Record writes the event for the purchase's current status and its activity row. Call it last in the transaction that
 // changed the purchase, on that transaction's queries. now is the gateway's clock.
 func Record(ctx context.Context, q *db.Queries, now time.Time, p db.Purchase) error {
+	return RecordWithPayment(ctx, q, now, p, nil)
+}
+
+// RecordWithPayment is Record with the payment the owner signs in the purchase it reports. Only the event of an
+// owner-held wallet's purchase that parks carries one (ADR 0100); pay is nil for every other.
+func RecordWithPayment(ctx context.Context, q *db.Queries, now time.Time, p db.Purchase, pay *Payment) error {
 	typ, ok := typeOfStatus[p.Status]
 	if !ok {
 		return fmt.Errorf("events: a purchase in status %q has no event", p.Status)
 	}
-	payload, err := Payload(p)
+	payload, err := payload(p, pay)
 	if err != nil {
 		return err
 	}
@@ -61,6 +67,25 @@ type decline struct {
 	Rule    string           `json:"rule"`
 	Subject string           `json:"subject,omitempty"`
 	Values  map[string]int64 `json:"values"`
+}
+
+// Payment is everything an owner-held wallet signs for a purchase except the expiry, which the signer sets, at most
+// ValidBeforeMaxSeconds ahead. Value is in token base units (micros), Nonce is 0x and 32 bytes of hex.
+type Payment struct {
+	From                  string        `json:"from"`
+	To                    string        `json:"to"`
+	Value                 string        `json:"value"`
+	Nonce                 string        `json:"nonce"`
+	Token                 string        `json:"token"`
+	ChainID               int64         `json:"chain_id"`
+	Domain                PaymentDomain `json:"domain"`
+	ValidBeforeMaxSeconds int           `json:"valid_before_max_seconds"`
+}
+
+// PaymentDomain is the token's EIP-712 name and version.
+type PaymentDomain struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
 }
 
 // purchase is the part of a purchase an event carries. It reads nothing from the purchase's raw detail but the
@@ -82,10 +107,13 @@ type purchase struct {
 	ConfirmBy  *time.Time `json:"confirm_by,omitempty"`
 	CreatedAt  time.Time  `json:"created_at"`
 	UpdatedAt  time.Time  `json:"updated_at"`
+	Payment    *Payment   `json:"payment,omitempty"`
 }
 
 // Payload is the JSON of the purchase as an event reports it.
-func Payload(p db.Purchase) (json.RawMessage, error) {
+func Payload(p db.Purchase) (json.RawMessage, error) { return payload(p, nil) }
+
+func payload(p db.Purchase, pay *Payment) (json.RawMessage, error) {
 	var raw struct {
 		Decline *decline `json:"decline"`
 	}
@@ -101,5 +129,6 @@ func Payload(p db.Purchase) (json.RawMessage, error) {
 		ID: p.ID, AgentID: p.AgentID, TaskID: p.TaskID, SellerHost: p.SellerHost, Rail: p.Rail, Source: p.Source,
 		Amount: money.Format(p.AmountMicro), Currency: p.Currency, Status: p.Status, Reason: p.Reason, Decline: raw.Decline,
 		PaymentRef: p.PaymentRef, OrderID: p.OrderID, ConfirmBy: confirmBy, CreatedAt: p.CreatedAt.UTC(), UpdatedAt: p.UpdatedAt.UTC(),
+		Payment: pay,
 	})
 }

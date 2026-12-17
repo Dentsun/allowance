@@ -27,8 +27,9 @@ func (q *Queries) AddAllowedSeller(ctx context.Context, arg AddAllowedSellerPara
 }
 
 const createAgent = `-- name: CreateAgent :one
-insert into agents (owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, expires_at)
-values ($1, $2, $3, $4, $5, $6, $7) returning id, owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, status, expires_at, created_at
+insert into agents (owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, wallet_custody, expires_at, id)
+values ($1, $2, $3, $4, $5, $6, $7, $8,
+  coalesce($9::uuid, uuidv7())) returning id, owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, status, expires_at, created_at, wallet_custody
 `
 
 type CreateAgentParams struct {
@@ -37,10 +38,13 @@ type CreateAgentParams struct {
 	KeyHash       []byte
 	KeyPrefix     string
 	WalletAddress string
-	WalletKeyRef  string
+	WalletKeyRef  *string
+	WalletCustody string
 	ExpiresAt     *time.Time
+	ID            *uuid.UUID
 }
 
+// id is optional: a provider-held agent's ID is made first, to name its account at the provider (ADR 0102).
 func (q *Queries) CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent, error) {
 	row := q.db.QueryRow(ctx, createAgent,
 		arg.OwnerID,
@@ -49,7 +53,9 @@ func (q *Queries) CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent
 		arg.KeyPrefix,
 		arg.WalletAddress,
 		arg.WalletKeyRef,
+		arg.WalletCustody,
 		arg.ExpiresAt,
+		arg.ID,
 	)
 	var i Agent
 	err := row.Scan(
@@ -63,6 +69,7 @@ func (q *Queries) CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent
 		&i.Status,
 		&i.ExpiresAt,
 		&i.CreatedAt,
+		&i.WalletCustody,
 	)
 	return i, err
 }
@@ -126,7 +133,7 @@ func (q *Queries) DeleteAllowedSellers(ctx context.Context, agentID uuid.UUID) e
 }
 
 const getAgent = `-- name: GetAgent :one
-select id, owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, status, expires_at, created_at from agents where id = $1
+select id, owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, status, expires_at, created_at, wallet_custody from agents where id = $1
 `
 
 func (q *Queries) GetAgent(ctx context.Context, id uuid.UUID) (Agent, error) {
@@ -143,12 +150,13 @@ func (q *Queries) GetAgent(ctx context.Context, id uuid.UUID) (Agent, error) {
 		&i.Status,
 		&i.ExpiresAt,
 		&i.CreatedAt,
+		&i.WalletCustody,
 	)
 	return i, err
 }
 
 const getAgentByKeyHash = `-- name: GetAgentByKeyHash :one
-select id, owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, status, expires_at, created_at from agents where key_hash = $1
+select id, owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, status, expires_at, created_at, wallet_custody from agents where key_hash = $1
 `
 
 func (q *Queries) GetAgentByKeyHash(ctx context.Context, keyHash []byte) (Agent, error) {
@@ -165,12 +173,13 @@ func (q *Queries) GetAgentByKeyHash(ctx context.Context, keyHash []byte) (Agent,
 		&i.Status,
 		&i.ExpiresAt,
 		&i.CreatedAt,
+		&i.WalletCustody,
 	)
 	return i, err
 }
 
 const getAgentForOwner = `-- name: GetAgentForOwner :one
-select id, owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, status, expires_at, created_at from agents where id = $1 and owner_id = $2
+select id, owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, status, expires_at, created_at, wallet_custody from agents where id = $1 and owner_id = $2
 `
 
 type GetAgentForOwnerParams struct {
@@ -192,6 +201,7 @@ func (q *Queries) GetAgentForOwner(ctx context.Context, arg GetAgentForOwnerPara
 		&i.Status,
 		&i.ExpiresAt,
 		&i.CreatedAt,
+		&i.WalletCustody,
 	)
 	return i, err
 }
@@ -216,14 +226,15 @@ func (q *Queries) GetRules(ctx context.Context, agentID uuid.UUID) (Rule, error)
 }
 
 const listAgentWallets = `-- name: ListAgentWallets :many
-select wallet_address, wallet_key_ref from agents order by id
+select wallet_address, wallet_key_ref from agents where wallet_custody = 'gateway' order by id
 `
 
 type ListAgentWalletsRow struct {
 	WalletAddress string
-	WalletKeyRef  string
+	WalletKeyRef  *string
 }
 
+// Gateway-held only: the gateway holds no key for the other kinds (ADR 0099).
 func (q *Queries) ListAgentWallets(ctx context.Context) ([]ListAgentWalletsRow, error) {
 	rows, err := q.db.Query(ctx, listAgentWallets)
 	if err != nil {
@@ -245,7 +256,7 @@ func (q *Queries) ListAgentWallets(ctx context.Context) ([]ListAgentWalletsRow, 
 }
 
 const listAgentsForOwner = `-- name: ListAgentsForOwner :many
-select id, owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, status, expires_at, created_at from agents where owner_id = $1 order by id
+select id, owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, status, expires_at, created_at, wallet_custody from agents where owner_id = $1 order by id
 `
 
 func (q *Queries) ListAgentsForOwner(ctx context.Context, ownerID uuid.UUID) ([]Agent, error) {
@@ -268,6 +279,7 @@ func (q *Queries) ListAgentsForOwner(ctx context.Context, ownerID uuid.UUID) ([]
 			&i.Status,
 			&i.ExpiresAt,
 			&i.CreatedAt,
+			&i.WalletCustody,
 		); err != nil {
 			return nil, err
 		}
@@ -366,7 +378,7 @@ func (q *Queries) ListRulesForOwner(ctx context.Context, ownerID uuid.UUID) ([]R
 }
 
 const lockAgentForOwner = `-- name: LockAgentForOwner :one
-select id, owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, status, expires_at, created_at from agents where id = $1 and owner_id = $2 for no key update
+select id, owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, status, expires_at, created_at, wallet_custody from agents where id = $1 and owner_id = $2 for no key update
 `
 
 type LockAgentForOwnerParams struct {
@@ -388,12 +400,13 @@ func (q *Queries) LockAgentForOwner(ctx context.Context, arg LockAgentForOwnerPa
 		&i.Status,
 		&i.ExpiresAt,
 		&i.CreatedAt,
+		&i.WalletCustody,
 	)
 	return i, err
 }
 
 const lockAgentForRecovery = `-- name: LockAgentForRecovery :one
-select id, owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, status, expires_at, created_at from agents where id = $1 for no key update skip locked
+select id, owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, status, expires_at, created_at, wallet_custody from agents where id = $1 for no key update skip locked
 `
 
 // No row means a request or another pass holds the agent: it is left to them.
@@ -411,12 +424,13 @@ func (q *Queries) LockAgentForRecovery(ctx context.Context, id uuid.UUID) (Agent
 		&i.Status,
 		&i.ExpiresAt,
 		&i.CreatedAt,
+		&i.WalletCustody,
 	)
 	return i, err
 }
 
 const setAgentKey = `-- name: SetAgentKey :one
-update agents set key_hash = $2, key_prefix = $3 where id = $1 returning id, owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, status, expires_at, created_at
+update agents set key_hash = $2, key_prefix = $3 where id = $1 returning id, owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, status, expires_at, created_at, wallet_custody
 `
 
 type SetAgentKeyParams struct {
@@ -439,12 +453,13 @@ func (q *Queries) SetAgentKey(ctx context.Context, arg SetAgentKeyParams) (Agent
 		&i.Status,
 		&i.ExpiresAt,
 		&i.CreatedAt,
+		&i.WalletCustody,
 	)
 	return i, err
 }
 
 const setAgentStatus = `-- name: SetAgentStatus :one
-update agents set status = $2 where id = $1 returning id, owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, status, expires_at, created_at
+update agents set status = $2 where id = $1 returning id, owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, status, expires_at, created_at, wallet_custody
 `
 
 type SetAgentStatusParams struct {
@@ -466,6 +481,7 @@ func (q *Queries) SetAgentStatus(ctx context.Context, arg SetAgentStatusParams) 
 		&i.Status,
 		&i.ExpiresAt,
 		&i.CreatedAt,
+		&i.WalletCustody,
 	)
 	return i, err
 }

@@ -5,6 +5,7 @@ package purchases_test
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -29,6 +31,8 @@ import (
 	"github.com/Dentsun/allowance/internal/dbtest"
 	"github.com/Dentsun/allowance/internal/purchases"
 	"github.com/Dentsun/allowance/internal/wallet"
+	"github.com/Dentsun/allowance/internal/wallet/cdp"
+	"github.com/Dentsun/allowance/internal/wallet/cdp/cdpfake"
 	"github.com/Dentsun/allowance/internal/x402"
 )
 
@@ -147,6 +151,11 @@ type rig struct {
 	rec      *purchases.Reconciler
 	owner    uuid.UUID
 	agentIDs []uuid.UUID
+	// ownerKeys holds the generated key of each owner-held agent's wallet, as the owner's own wallet would (ADR 0100).
+	ownerKeys map[uuid.UUID]*ecdsa.PrivateKey
+	// cdp is the fake custody provider behind custody, the client the signer routes cdp: references to (ADR 0102).
+	cdp     *cdpfake.Fake
+	custody *cdp.Client
 }
 
 func newRig(t *testing.T) *rig { return newRigOn(t, dbtest.New(t)) }
@@ -166,7 +175,13 @@ func newRigOn(t *testing.T, pool *pgxpool.Pool) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	signer := wallet.NewSoftwareSigner(walletKS, func(ctx context.Context, ref string) ([]byte, error) { return q.GetWalletKey(ctx, ref) })
+	// The custody provider is the fake, on the rig's clock, which tests move past the confirm wait.
+	cdpFake, custody := cdpfake.Serve(t, clk)
+	custody.Timeout = 500 * time.Millisecond
+	// Routed as the gateway wires it, so an owner-held wallet that reaches a signing path is refused (ADR 0099) and a
+	// provider-held one signs at the provider (ADR 0102).
+	signer := wallet.NewRoutingSigner(wallet.NewSoftwareSigner(walletKS, func(ctx context.Context, ref string) ([]byte, error) { return q.GetWalletKey(ctx, ref) }),
+		map[string]wallet.Signer{cdp.Name: custody})
 	chain := &faultChain{Chain: wallet.NewChain(anvil.Client, chaintest.ChainID, chaintest.Token, clk, signer)}
 	balance := &flakyBalance{inner: chain.Chain}
 	sealer, err := wallet.NewKeystore(testKey, "signed payments")
@@ -177,7 +192,8 @@ func newRigOn(t *testing.T, pool *pgxpool.Pool) *rig {
 	svc := purchases.NewService(pool, clk, b, chain, sealer, testKey, purchases.Settings{ChainID: chaintest.ChainID, Token: chaintest.Token, HTTPHosts: []string{"localhost"},
 		Relayer: wallet.NewUnlockedRelayer(anvil.RPC, chaintest.Token)})
 	svc.PollEvery = 20 * time.Millisecond
-	r := &rig{t: t, pool: pool, q: q, anvil: anvil, clk: clk, chain: chain, balance: balance, budget: b, sealer: sealer, svc: svc, rec: purchases.NewReconciler(svc), owner: owner.ID}
+	r := &rig{t: t, pool: pool, q: q, anvil: anvil, clk: clk, chain: chain, balance: balance, budget: b, sealer: sealer, svc: svc, rec: purchases.NewReconciler(svc), owner: owner.ID,
+		ownerKeys: map[uuid.UUID]*ecdsa.PrivateKey{}, cdp: cdpFake, custody: custody}
 	t.Cleanup(r.assertBooksBalance)
 	return r
 }
@@ -193,6 +209,12 @@ type agentOpts struct {
 	anySeller  bool
 	// confirmAbove is the owner's confirm setting in micros: nil never asks, 0 always asks, N asks above N.
 	confirmAbove *int64
+	// ownerHeld stores the wallet owner-held (ADR 0099): its address is the generated key's, and the gateway keeps no
+	// reference to it and no key row.
+	ownerHeld bool
+	// providerHeld makes the wallet an account at the fake custody provider, named by the agent ID (ADR 0102), with no
+	// key row.
+	providerHeld bool
 }
 
 // agent stores an agent with its own sealed wallet key, rules that allow the test seller and funds in its wallet.
@@ -221,8 +243,24 @@ func (r *rig) agent(o agentOpts) db.Agent {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	a, err := r.q.CreateAgent(ctx, db.CreateAgentParams{OwnerID: r.owner, Name: "a", KeyHash: []byte(ref), KeyPrefix: "alw_test", WalletAddress: key.Address, WalletKeyRef: ref, ExpiresAt: o.expires})
-	if err == nil {
+	keyRef, custody, address := &ref, "gateway", key.Address
+	var id *uuid.UUID
+	switch {
+	case o.ownerHeld:
+		keyRef, custody = nil, "owner"
+	case o.providerHeld:
+		agentID, err := uuid.NewV7()
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		providerAddress, providerRef, err := r.custody.CreateAccount(ctx, agentID)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		id, keyRef, custody, address = &agentID, &providerRef, "provider", providerAddress
+	}
+	a, err := r.q.CreateAgent(ctx, db.CreateAgentParams{OwnerID: r.owner, Name: "a", KeyHash: []byte(ref), KeyPrefix: "alw_test", WalletAddress: address, WalletKeyRef: keyRef, WalletCustody: custody, ExpiresAt: o.expires, ID: id})
+	if err == nil && custody == "gateway" {
 		err = r.q.CreateWalletKey(ctx, db.CreateWalletKeyParams{Ref: ref, AgentID: a.ID, KeyEnc: enc})
 	}
 	if err == nil {
@@ -241,6 +279,9 @@ func (r *rig) agent(o agentOpts) db.Agent {
 	}
 	if err == nil && o.status != "" {
 		_, err = r.q.SetAgentStatus(ctx, db.SetAgentStatusParams{ID: a.ID, Status: o.status})
+	}
+	if err == nil && o.ownerHeld {
+		r.ownerKeys[a.ID], err = crypto.ToECDSA(key.Private)
 	}
 	if err != nil {
 		r.t.Fatal(err)
@@ -267,6 +308,16 @@ func (r *rig) setDelivery(address string) {
 // syncClock moves the fake clock up to the chain's head time if the chain is ahead of it. Anvil never repeats a
 // block timestamp, so a burst of blocks (every mint and transfer is one) leaves its clock ahead of the host's, and
 // a payment signed for "now plus 60 seconds" would meet a block at or past its end. The clock only moves forward.
+// ownerKey is the key of an owner-held agent's wallet, which only the owner holds.
+func (r *rig) ownerKey(a db.Agent) *ecdsa.PrivateKey {
+	r.t.Helper()
+	k, ok := r.ownerKeys[a.ID]
+	if !ok {
+		r.t.Fatalf("agent %s is not owner-held", a.ID)
+	}
+	return k
+}
+
 func (r *rig) syncClock() {
 	r.t.Helper()
 	head, err := r.anvil.Client.HeaderByNumber(context.Background(), nil)

@@ -25,6 +25,13 @@ const (
 	StatusClosed = "closed"
 )
 
+// Wallet custody kinds, as stored: who holds the wallet's key (ADR 0099).
+const (
+	CustodyGateway  = "gateway"
+	CustodyOwner    = "owner"
+	CustodyProvider = "provider"
+)
+
 // Key is a newly generated agent key. Plain is shown to the owner once; only Hash and Prefix are stored.
 type Key struct {
 	Plain  string

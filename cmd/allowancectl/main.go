@@ -3,9 +3,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -31,15 +33,18 @@ const usage = `usage: allowancectl <command>
 
   signup                                     create the owner account
   agent create --name N --per-purchase 1.50 --daily 10.00 [--seller host[,host]] [--any-seller] [--expires-in 24h]
-                     [--confirm never|always|above [--confirm-above 5.00]]
+                     [--confirm never|always|above [--confirm-above 5.00]] [--custody provider | --custody owner --wallet-address 0x...]
   agent list
   agent freeze <id> | unfreeze <id>
   agent allow-seller <id> <host>
   agent withdraw <id> <to-address> <amount> [--key K]   withdraw USDC from the agent's wallet
   agent withdrawals <id>
   purchase confirm <id> | reject <id>        answer a purchase that waits for you
+  purchase payment <id>                      print the payment your own wallet signs (an owner-held wallet)
+  purchase confirm <id> --valid-before N --signature 0x...   confirm it with your wallet's signature
   webhook set <url>                          send purchase events to this URL; the signing secret is shown once
   webhook show | remove
+  events list [--after N]                    purchase events numbered above N (default 0), oldest first
   fund <wallet-address> <amount>             mint mock USDC on the local chain (demo only)
   quickstart                                 make an owner and a funded test agent, print the connect command (demo only)
 
@@ -86,7 +91,12 @@ func run(ctx context.Context, args []string, getenv func(string) string, out io.
 			return err
 		}
 		return webhookCommand(ctx, c, args[1], args[2:], out)
-	case args[0] == "purchase" && len(args) == 3:
+	case args[0] == "events" && len(args) > 1 && args[1] == "list":
+		if err := c.Login(ctx, email, password); err != nil {
+			return err
+		}
+		return listEvents(ctx, c, args[2:], out)
+	case args[0] == "purchase" && len(args) >= 3:
 		if err := c.Login(ctx, email, password); err != nil {
 			return err
 		}
@@ -100,17 +110,44 @@ func run(ctx context.Context, args []string, getenv func(string) string, out io.
 	return errors.New(usage)
 }
 
+// purchaseCommand answers a waiting purchase, or prints the payment an owner-held wallet signs for it. A confirm takes
+// --valid-before and --signature together, for an owner-held wallet's payment (ADR 0100), or neither.
 func purchaseCommand(ctx context.Context, c *ownerclient.Client, args []string, out io.Writer) error {
-	verb, arg := args[0], args[1] //nolint:gosec // run passes exactly two arguments
+	verb, arg := args[0], args[1] //nolint:gosec // run passes at least two arguments
+	fs := flag.NewFlagSet("purchase "+verb, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	validBefore := fs.Int64("valid-before", 0, "the validBefore the payment was signed with")
+	signature := fs.String("signature", "", "your wallet's signature of the payment, 0x and 130 hex digits")
+	if err := fs.Parse(args[2:]); err != nil || fs.NArg() != 0 { //nolint:gosec // run passes at least two arguments
+		return errors.New(usage)
+	}
+	flags := 0
+	fs.Visit(func(*flag.Flag) { flags++ })
+	if (verb != "confirm" && flags != 0) || flags == 1 {
+		return errors.New(usage)
+	}
 	id, err := uuid.Parse(arg)
 	if err != nil {
 		return err
 	}
 	var p api.Purchase
-	switch verb {
-	case "confirm":
+	switch {
+	case verb == "payment":
+		raw, err := c.PurchasePayment(ctx, id)
+		if err != nil {
+			return err
+		}
+		var pretty bytes.Buffer
+		if err := json.Indent(&pretty, raw, "", "  "); err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintln(out, pretty.String())
+		return nil
+	case verb == "confirm" && flags == 2:
+		p, err = c.ConfirmSignedPurchase(ctx, id, api.OwnerSignature{ValidBefore: *validBefore, Signature: *signature})
+	case verb == "confirm":
 		p, err = c.ConfirmPurchase(ctx, id)
-	case "reject":
+	case verb == "reject":
 		p, err = c.RejectPurchase(ctx, id)
 	default:
 		return errors.New(usage)
@@ -151,6 +188,34 @@ func webhookCommand(ctx context.Context, c *ownerclient.Client, verb string, arg
 	default:
 		return errors.New(usage)
 	}
+	return nil
+}
+
+// listEvents prints a page of the owner's events and the --after that reads the next page.
+func listEvents(ctx context.Context, c *ownerclient.Client, args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("events list", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	after := fs.Int64("after", 0, "read the events numbered above this")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 || *after < 0 {
+		return errors.New(usage)
+	}
+	page, err := c.ListEvents(ctx, *after)
+	if err != nil {
+		return err
+	}
+	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	_, _ = fmt.Fprintln(w, "SEQ\tTYPE\tPURCHASE\tAMOUNT\tAT")
+	for _, ev := range page.Events {
+		p, _ := ev.Data.Purchase.(map[string]any)
+		_, _ = fmt.Fprintf(w, "%d\t%s\t%v\t%v %v\t%s\n", ev.Seq, ev.Type, p["id"], p["amount"], p["currency"], ev.CreatedAt.Format(time.RFC3339))
+	}
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(out, "next: allowancectl events list --after %d\n", page.NextAfter)
 	return nil
 }
 
@@ -283,11 +348,16 @@ func create(ctx context.Context, c *ownerclient.Client, args []string, out io.Wr
 	expires := fs.Duration("expires-in", 0, "expire the agent after this long")
 	confirm := fs.String("confirm", "", "never, always or above: whether a purchase waits for you; the default is always with real money on, else never")
 	confirmAbove := fs.String("confirm-above", "", "with --confirm above, the amount over which a purchase waits, such as 5.00")
+	custody := fs.String("custody", "", "who holds the wallet's key: gateway (the default), owner or provider; it never changes")
+	address := fs.String("wallet-address", "", "with --custody owner, your own wallet's address")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *name == "" || *perPurchase == "" || *daily == "" {
 		return errors.New("--name, --per-purchase and --daily are required")
+	}
+	if *address != "" && *custody == "" {
+		return errors.New("--wallet-address goes with --custody owner")
 	}
 	in := api.AgentCreate{Name: *name, Rules: api.RulesInput{PerPurchase: *perPurchase, Daily: *daily}}
 	if *sellers != "" {
@@ -307,6 +377,12 @@ func create(ctx context.Context, c *ownerclient.Client, args []string, out io.Wr
 	if *expires > 0 {
 		at := time.Now().Add(*expires)
 		in.ExpiresAt = &at
+	}
+	if *custody != "" {
+		in.Wallet = &api.WalletInput{Custody: api.WalletCustody(*custody)}
+		if *address != "" {
+			in.Wallet.Address = address
+		}
 	}
 	a, err := c.CreateAgent(ctx, in)
 	if err != nil {

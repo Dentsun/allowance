@@ -163,6 +163,37 @@ func TestWithdraw_MovesUSDCOnce(t *testing.T) {
 	}
 }
 
+// ADR 0102: a provider-held wallet's withdrawal is signed by the custody provider. A signature from another key is
+// refused by the chain's check and nothing is sent; the row stays pending for the reconciler.
+func TestWithdraw_ProviderHeld_SignsThroughTheProvider(t *testing.T) {
+	r := newRig(t)
+	a := r.agent(agentOpts{providerHeld: true})
+	to := freshAddress(t)
+
+	w, d, err := r.withdraw(a, to, 2*unit)
+	if err != nil || d != nil {
+		t.Fatalf("withdraw: %+v, %v", d, err)
+	}
+	if got := r.withdrawal(w.ID); got.Status != "submitted" || r.cdp.Signs() != 1 {
+		t.Fatalf("status %q after %d provider signatures, want submitted after 1", got.Status, r.cdp.Signs())
+	}
+	if got := r.anvil.BalanceOf(t, to); got != 2*unit || !r.anvil.NonceUsed(t, a.WalletAddress, wallet.Nonce(w.ID)) {
+		t.Fatalf("destination holds %d, want %d with the nonce used", got, 2*unit)
+	}
+
+	r.cdp.SignWithWrongKey(true)
+	w2, d, err := r.withdraw(a, to, unit)
+	if err == nil || d != nil || errors.Is(err, wallet.ErrProviderUnavailable) {
+		t.Fatalf("a wrong-key withdrawal: %+v, %v; want the chain's refusal", d, err)
+	}
+	if got := r.withdrawal(w2.ID); got.Status != "pending" || got.TxHash != "" {
+		t.Fatalf("a wrong-key withdrawal is %q with tx %q, want pending and unsent", got.Status, got.TxHash)
+	}
+	if got := r.anvil.BalanceOf(t, to); got != 2*unit || r.anvil.NonceUsed(t, a.WalletAddress, wallet.Nonce(w2.ID)) {
+		t.Fatalf("the wrong-key withdrawal moved money: destination holds %d", got)
+	}
+}
+
 func TestWithdraw_RacingPayX402_NeverBelowReservations(t *testing.T) {
 	r := newRig(t)
 	s := newSeller(t, r.anvil)
