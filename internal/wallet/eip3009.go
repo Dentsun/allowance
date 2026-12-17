@@ -1,6 +1,7 @@
 package wallet
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"math/big"
@@ -61,6 +62,83 @@ func (d Domain) Digest(a Authorization) [32]byte {
 		a.Nonce[:],
 	)
 	return crypto.Keccak256Hash([]byte{0x19, 0x01}, separator, structHash)
+}
+
+// NewAuthorization is the fixed parts of a payment: the wallet, the payee, the amount and the purchase's nonce, with
+// both valid times 0. The caller sets ValidBefore.
+func NewAuthorization(from, to common.Address, value int64, purchaseID uuid.UUID) Authorization {
+	return Authorization{From: from, To: to, Value: value, Nonce: Nonce(purchaseID)}
+}
+
+// TypedData is EIP-712 typed data, the JSON a wallet's eth_signTypedData_v4 takes.
+type TypedData struct {
+	Types       map[string][]TypedField `json:"types"`
+	PrimaryType string                  `json:"primaryType"`
+	Domain      TypedDomain             `json:"domain"`
+	Message     TypedMessage            `json:"message"`
+}
+
+// TypedField is one field of an EIP-712 type.
+type TypedField struct {
+	Name string `json:"name"`
+	Type string `json:"type"`
+}
+
+// TypedDomain is the domain of TypedData.
+type TypedDomain struct {
+	Name              string `json:"name"`
+	Version           string `json:"version"`
+	ChainID           int64  `json:"chainId"`
+	VerifyingContract string `json:"verifyingContract"`
+}
+
+// TypedMessage is a TransferWithAuthorization message, with numbers as decimal strings.
+type TypedMessage struct {
+	From        string `json:"from"`
+	To          string `json:"to"`
+	Value       string `json:"value"`
+	ValidAfter  string `json:"validAfter"`
+	ValidBefore string `json:"validBefore"`
+	Nonce       string `json:"nonce"`
+}
+
+// TypedData is a as the typed data a wallet signs. Its fields keep the order of domainTypeHash and transferTypeHash:
+// another order hashes to another digest.
+func (d Domain) TypedData(a Authorization) TypedData {
+	w := a.Wire()
+	return TypedData{
+		Types: map[string][]TypedField{
+			"EIP712Domain": {{"name", "string"}, {"version", "string"}, {"chainId", "uint256"}, {"verifyingContract", "address"}},
+			"TransferWithAuthorization": {{"from", "address"}, {"to", "address"}, {"value", "uint256"},
+				{"validAfter", "uint256"}, {"validBefore", "uint256"}, {"nonce", "bytes32"}},
+		},
+		PrimaryType: "TransferWithAuthorization",
+		Domain:      TypedDomain{Name: d.Name, Version: d.Version, ChainID: d.ChainID, VerifyingContract: d.Contract.Hex()},
+		Message:     TypedMessage(w),
+	}
+}
+
+// Verify reports whether sig is a's signature by a.From in this domain, in the form the token takes: 65 bytes, v 0, 1,
+// 27 or 28, and s in the lower half of the curve order (the token reverts on a high s). It returns the signature with v
+// 27 or 28, the form the token's ecrecover needs.
+func (d Domain) Verify(a Authorization, sig []byte) ([]byte, bool) {
+	if len(sig) != 65 {
+		return nil, false
+	}
+	out := bytes.Clone(sig)
+	if out[64] >= 27 {
+		out[64] -= 27
+	}
+	if !crypto.ValidateSignatureValues(out[64], new(big.Int).SetBytes(out[:32]), new(big.Int).SetBytes(out[32:64]), true) {
+		return nil, false
+	}
+	digest := d.Digest(a)
+	pub, err := crypto.SigToPub(digest[:], out)
+	if err != nil || crypto.PubkeyToAddress(*pub) != a.From {
+		return nil, false
+	}
+	out[64] += 27
+	return out, true
 }
 
 // Wire returns the x402 form of the message.
