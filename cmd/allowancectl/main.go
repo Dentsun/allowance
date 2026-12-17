@@ -118,7 +118,7 @@ func purchaseCommand(ctx context.Context, c *ownerclient.Client, args []string, 
 	fs.SetOutput(io.Discard)
 	validBefore := fs.Int64("valid-before", 0, "the validBefore the payment was signed with")
 	signature := fs.String("signature", "", "your wallet's signature of the payment, 0x and 130 hex digits")
-	if err := fs.Parse(args[2:]); err != nil || fs.NArg() != 0 {
+	if err := fs.Parse(args[2:]); err != nil || fs.NArg() != 0 { //nolint:gosec // run passes at least two arguments
 		return errors.New(usage)
 	}
 	flags := 0
