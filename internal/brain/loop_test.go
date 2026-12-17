@@ -30,38 +30,61 @@ type report struct {
 	Key       string
 }
 
+// waitingID is the purchase the rig's pay_x402 names when it answers awaiting_confirmation.
+const waitingID = "0197d0a8-0000-7000-8000-0000000000aa"
+
+type payIn struct {
+	URL       string `json:"url"`
+	RequestID string `json:"request_id,omitempty"`
+}
+
 // gatewayRig is the gateway's runner routes and MCP endpoint without Postgres: enough for the real MCP client
-// path and the contract of ADR 0049. Its pay_x402 is a counter, finish_task records its summary.
+// path and the contract of ADR 0049. Its pay_x402 is a counter that answers the statuses in pays, then approved;
+// finish_task records its summary. GET /runner/purchases/{id} answers readStatus and readConfirmBy, or readCode.
 type gatewayRig struct {
 	srv *httptest.Server
 
-	mu        sync.Mutex
-	maxCost   string
-	endAtCost int64 // the report that brings the total to this cost answers limit_reached; 0 never
-	reports   []report
-	paid      []string
-	summary   string
-	claimCode int
-	claims    int
-	total    int64
-	ended     bool // later reports answer 409
+	mu         sync.Mutex
+	maxCost    string
+	maxSeconds int
+	endAtCost  int64 // the report that brings the total to this cost answers limit_reached; 0 never
+	reports    []report
+	paid       []string
+	payIns     []payIn
+	pays       []string // the status of each pay_x402 call in turn, each with waitingID; approved once used up
+	summary    string
+	claimCode  int
+	claims     int
+	total      int64
+	ended      bool // later reports answer 409
+
+	readStatus    string
+	readConfirmBy time.Time
+	readCode      int         // 0 answers 200
+	onRead        func(n int) // runs under mu before the nth read answers, from 1
+	reads         int
 }
 
 func newGatewayRig(t *testing.T) *gatewayRig {
 	t.Helper()
-	g := &gatewayRig{maxCost: "0.50", claimCode: http.StatusOK}
+	g := &gatewayRig{maxCost: "0.50", maxSeconds: 60, claimCode: http.StatusOK, readStatus: "awaiting_confirmation", readConfirmBy: time.Now().Add(15 * time.Minute)}
 	mcpSrv := sdk.NewServer(&sdk.Implementation{Name: "allowance", Version: "v1"}, nil)
-	type payIn struct {
-		URL string `json:"url"`
-	}
 	type out struct {
-		Status string `json:"status"`
+		Status     string `json:"status"`
+		PurchaseID string `json:"purchase_id,omitempty"`
+		Reason     string `json:"reason,omitempty"`
 	}
 	sdk.AddTool(mcpSrv, &sdk.Tool{Name: "pay_x402", Description: "pay"}, func(_ context.Context, _ *sdk.CallToolRequest, in payIn) (*sdk.CallToolResult, out, error) {
 		g.mu.Lock()
+		defer g.mu.Unlock()
 		g.paid = append(g.paid, in.URL)
-		g.mu.Unlock()
-		return nil, out{Status: "approved"}, nil
+		g.payIns = append(g.payIns, in)
+		if len(g.pays) == 0 {
+			return nil, out{Status: "approved"}, nil
+		}
+		status, reason, _ := strings.Cut(g.pays[0], ":")
+		g.pays = g.pays[1:]
+		return nil, out{Status: status, PurchaseID: waitingID, Reason: reason}, nil
 	})
 	type finishIn struct {
 		Summary string `json:"summary"`
@@ -110,6 +133,23 @@ func newGatewayRig(t *testing.T) *gatewayRig {
 		}
 		_ = json.NewEncoder(w).Encode(g.task(status))
 	})))
+	mux.Handle("GET /runner/purchases/{id}", g.bearer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.reads++
+		if g.onRead != nil {
+			g.onRead(g.reads)
+		}
+		if r.PathValue("id") != waitingID {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if g.readCode != 0 {
+			w.WriteHeader(g.readCode)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": waitingID, "status": g.readStatus, "confirm_by": g.readConfirmBy.UTC()})
+	})))
 	g.srv = httptest.NewServer(mux)
 	t.Cleanup(g.srv.Close)
 	return g
@@ -119,7 +159,7 @@ func (g *gatewayRig) task(status string) map[string]any {
 	return map[string]any{
 		"id": "0197d0a8-0000-7000-8000-000000000001", "agent_id": "0197d0a8-0000-7000-8000-000000000002",
 		"prompt": "Buy the stamp NFT.", "brain": "llm", "status": status, "steps": 0, "max_steps": 30,
-		"max_seconds": 60, "cost": "0.00", "max_cost": g.maxCost, "summary": "", "created_at": time.Now(),
+		"max_seconds": g.maxSeconds, "cost": "0.00", "max_cost": g.maxCost, "summary": "", "created_at": time.Now(),
 		"started_at": nil, "ended_at": nil,
 	}
 }
@@ -395,5 +435,161 @@ func TestPrice_CostRoundsUpInIntegerMicros(t *testing.T) {
 	}
 	if _, err := brain.PriceOf("claude-unpriced-9"); !errors.Is(err, brain.ErrUnpriced) {
 		t.Errorf("an unpriced model: err = %v", err)
+	}
+}
+
+// waitTurns is a task that pays once and then finishes.
+func waitTurns() *fake.Model {
+	return fake.New(
+		fake.Turn{Calls: []brain.ToolCall{fake.Call("c1", "allowance__pay_x402", map[string]any{"url": "http://seller/nft/1", "request_id": "r-1"})}, Usage: brain.Usage{InputTokens: 1000, OutputTokens: 100}},
+		fake.Turn{Calls: []brain.ToolCall{fake.Call("c2", "allowance__finish_task", map[string]any{"summary": "done"})}, Usage: brain.Usage{InputTokens: 1500, OutputTokens: 50}},
+	)
+}
+
+// waitConfig polls every 5 milliseconds with a one-second margin, so a 30-second test context leaves time to wait.
+func (g *gatewayRig) waitConfig(m brain.Model) brain.Config {
+	c := g.config(m, &bytes.Buffer{})
+	c.ConfirmPoll, c.ConfirmMargin = 5*time.Millisecond, time.Second
+	return c
+}
+
+// resultAfterPay is what the model's second turn saw as the pay call's result.
+func resultAfterPay(t *testing.T, m *fake.Model) brain.ToolResult {
+	t.Helper()
+	if len(m.Histories) < 2 || len(m.Histories[1]) != 4 || len(m.Histories[1][3].Results) != 1 {
+		t.Fatalf("histories = %+v, want the pay call's one result before the second turn", m.Histories)
+	}
+	return m.Histories[1][3].Results[0]
+}
+
+const notAnswered = "has not answered"
+
+func TestRun_WaitsForAConfirmation_NoModelTurnWhileWaiting(t *testing.T) {
+	g := newGatewayRig(t)
+	g.pays = []string{"awaiting_confirmation", "approved"}
+	g.onRead = func(n int) {
+		if n == 4 {
+			g.readStatus = "reserved" // the owner confirmed
+		}
+	}
+	m := waitTurns()
+	if err := brain.Run(ctx(t), g.waitConfig(m)); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Histories) != 2 || len(g.reports) != 2 {
+		t.Errorf("%d model turns and %d cost reports, want 2 and 2: the wait must take neither", len(m.Histories), len(g.reports))
+	}
+	if g.reads != 4 {
+		t.Errorf("%d reads, want 4: the runner stops reading when the status changes", g.reads)
+	}
+	if r := resultAfterPay(t, m); r.CallID != "c1" || !strings.Contains(r.Text, `"status":"approved"`) || strings.Contains(r.Text, "awaiting_confirmation") || strings.Contains(r.Text, notAnswered) {
+		t.Errorf("the model saw %+v, want the approved result of the repeated call", r)
+	}
+}
+
+func TestRun_WaitsForAConfirmation_RepeatsTheCallOnce(t *testing.T) {
+	g := newGatewayRig(t)
+	g.pays = []string{"awaiting_confirmation", "awaiting_confirmation", "awaiting_confirmation"}
+	g.readStatus = "reserved"
+	m := waitTurns()
+	if err := brain.Run(ctx(t), g.waitConfig(m)); err != nil {
+		t.Fatal(err)
+	}
+	if len(g.payIns) != 2 || g.payIns[0] != g.payIns[1] || g.payIns[1] != (payIn{URL: "http://seller/nft/1", RequestID: "r-1"}) {
+		t.Errorf("pay calls = %+v, want the model's call and one identical repeat", g.payIns)
+	}
+	if r := resultAfterPay(t, m); r.CallID != "c1" || !strings.Contains(r.Text, "awaiting_confirmation") || !strings.Contains(r.Text, notAnswered) {
+		t.Errorf("the model saw %+v, want the still-waiting repeat with the line that the owner has not answered", r)
+	}
+}
+
+func TestRun_WaitsForAConfirmation_StopsThirtySecondsBeforeTheDeadline_ModelFinishesHonestly(t *testing.T) {
+	g := newGatewayRig(t)
+	g.maxSeconds = 31 // the default 30-second margin leaves one second to wait
+	g.pays = []string{"awaiting_confirmation", "awaiting_confirmation"}
+	m := fake.New(
+		fake.Turn{Calls: []brain.ToolCall{fake.Call("c1", "allowance__pay_x402", map[string]any{"url": "http://seller/nft/1", "request_id": "r-1"})}},
+		fake.Turn{Calls: []brain.ToolCall{fake.Call("c2", "allowance__finish_task", map[string]any{"summary": "the purchase is waiting for my owner"})}},
+	)
+	c, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	cfg := g.config(m, &bytes.Buffer{})
+	cfg.ConfirmPoll = 20 * time.Millisecond
+	start := time.Now()
+	if err := brain.Run(c, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(start); took < 800*time.Millisecond || took > 5*time.Second {
+		t.Errorf("the run took %s, want it to wait until 30 seconds before the 31-second deadline", took)
+	}
+	if len(g.paid) != 2 || len(m.Histories) != 2 || g.reads < 10 {
+		t.Errorf("%d pay calls, %d model turns, %d reads; want 2, 2 and a read every 20 ms for a second", len(g.paid), len(m.Histories), g.reads)
+	}
+	if r := resultAfterPay(t, m); !strings.Contains(r.Text, notAnswered) {
+		t.Errorf("the model saw %+v, want the line that the owner has not answered", r)
+	}
+	if !strings.Contains(m.Histories[0][0].Text, "still waiting for your owner") || g.summary != "the purchase is waiting for my owner" {
+		t.Errorf("system prompt = %q, summary = %q: the prompt must tell the model to finish and say so", m.Histories[0][0].Text, g.summary)
+	}
+}
+
+func TestRun_WaitsForAConfirmation_ConfirmDeadlinePassed(t *testing.T) {
+	g := newGatewayRig(t)
+	g.pays = []string{"awaiting_confirmation", "declined:confirmation_expired"}
+	g.readConfirmBy = time.Now().Add(300 * time.Millisecond)
+	m := waitTurns()
+	start := time.Now()
+	if err := brain.Run(ctx(t), g.waitConfig(m)); err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("the run took %s, want it to stop waiting once confirm_by passed", took)
+	}
+	if r := resultAfterPay(t, m); len(g.paid) != 2 || !strings.Contains(r.Text, "confirmation_expired") || strings.Contains(r.Text, notAnswered) {
+		t.Errorf("%d pay calls, the model saw %+v; want the repeat's expiry", len(g.paid), r)
+	}
+}
+
+func TestRun_WaitsForAConfirmation_RejectedWhileWaiting_ModelSeesTheDecline(t *testing.T) {
+	g := newGatewayRig(t)
+	g.pays = []string{"awaiting_confirmation", "declined:confirmation_rejected"}
+	g.onRead = func(n int) {
+		if n == 2 {
+			g.readStatus = "declined"
+		}
+	}
+	m := waitTurns()
+	if err := brain.Run(ctx(t), g.waitConfig(m)); err != nil {
+		t.Fatal(err)
+	}
+	if r := resultAfterPay(t, m); len(g.paid) != 2 || g.reads != 2 || !strings.Contains(r.Text, "confirmation_rejected") || strings.Contains(r.Text, notAnswered) {
+		t.Errorf("%d pay calls, %d reads, the model saw %+v; want the repeat's decline", len(g.paid), g.reads, r)
+	}
+}
+
+func TestRun_WaitsForAConfirmation_NoWaitWithLittleTimeLeft(t *testing.T) {
+	g := newGatewayRig(t)
+	g.maxSeconds = 20 // under the default 30-second margin
+	g.pays = []string{"awaiting_confirmation"}
+	m := waitTurns()
+	cfg := g.config(m, &bytes.Buffer{})
+	if err := brain.Run(ctx(t), cfg); err != nil {
+		t.Fatal(err)
+	}
+	if r := resultAfterPay(t, m); g.reads != 0 || len(g.paid) != 1 || !strings.Contains(r.Text, "awaiting_confirmation") || !strings.Contains(r.Text, notAnswered) {
+		t.Errorf("%d reads, %d pay calls, the model saw %+v; want no wait, no repeat and the line that the owner has not answered", g.reads, len(g.paid), r)
+	}
+}
+
+func TestRun_WaitsForAConfirmation_GatewayReadFails_FallsBackToTheWaitingResult(t *testing.T) {
+	g := newGatewayRig(t)
+	g.pays = []string{"awaiting_confirmation"}
+	g.readCode = http.StatusInternalServerError
+	m := waitTurns()
+	if err := brain.Run(ctx(t), g.waitConfig(m)); err != nil {
+		t.Fatal(err)
+	}
+	if r := resultAfterPay(t, m); g.reads != 1 || len(g.paid) != 1 || !strings.Contains(r.Text, "awaiting_confirmation") || strings.Contains(r.Text, notAnswered) {
+		t.Errorf("%d reads, %d pay calls, the model saw %+v; want the first waiting result as it was", g.reads, len(g.paid), r)
 	}
 }

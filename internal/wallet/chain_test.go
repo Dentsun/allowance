@@ -20,6 +20,8 @@ import (
 	"github.com/Dentsun/allowance/internal/budget"
 	"github.com/Dentsun/allowance/internal/clock"
 	"github.com/Dentsun/allowance/internal/wallet"
+	"github.com/Dentsun/allowance/internal/wallet/cdp"
+	"github.com/Dentsun/allowance/internal/wallet/cdp/cdpfake"
 	"github.com/Dentsun/allowance/internal/x402"
 )
 
@@ -451,5 +453,64 @@ func TestAuthorizationUsed_ErrorsAreNotCachedAndCarryNoURL(t *testing.T) {
 	}
 	if _, err := c.AuthorizationUsed(context.Background(), "not an address", wallet.Nonce(purchase(4))); err == nil {
 		t.Fatal("a malformed address was accepted")
+	}
+}
+
+// cdpChain is a chain whose signer routes cdp: references to a CDP client in front of the fake, as the gateway wires it
+// (ADR 0102). The gateway signer is never reached.
+func cdpChain(t *testing.T) (*wallet.Chain, *cdpfake.Fake, *cdp.Client) {
+	t.Helper()
+	clk := clock.NewFake(time.Unix(1_800_000_000, 0))
+	f, client := cdpfake.Serve(t, clk)
+	signer := wallet.NewRoutingSigner(fixedSigner{}, map[string]wallet.Signer{cdp.Name: client})
+	return wallet.NewChain(newFakeBackend(), chainID, common.HexToAddress(mockUSDC), clk, signer), f, client
+}
+
+func cdpAuthorization(from string) wallet.Authorization {
+	return wallet.Authorization{From: common.HexToAddress(from), To: common.HexToAddress(payee), Value: 1_000_000, ValidBefore: 1_800_000_060, Nonce: wallet.Nonce(purchase(9))}
+}
+
+func TestCDP_SignHash_VerifiesAgainstTheAddress(t *testing.T) {
+	c, f, client := cdpChain(t)
+	ctx := context.Background()
+	address, ref, err := client.CreateAccount(ctx, uuid.New())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := cdpAuthorization(address)
+	sig, err := c.SignAuthorization(ctx, ref, a)
+	if err != nil || len(sig) != 65 || (sig[64] != 27 && sig[64] != 28) {
+		t.Fatalf("signature %x, %v: want 65 bytes with v 27 or 28", sig, err)
+	}
+	dom, err := c.Domain(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := dom.Digest(a)
+	raw := append([]byte{}, sig...)
+	raw[64] -= 27
+	pub, err := crypto.SigToPub(digest[:], raw)
+	if err != nil || crypto.PubkeyToAddress(*pub).Hex() != address {
+		t.Fatalf("the signature does not recover the account's address: %v", err)
+	}
+	if n := f.Signs(); n != 1 {
+		t.Errorf("%d signatures at the provider, want 1", n)
+	}
+}
+
+func TestCDP_SignHash_WrongKeySignatureRefused(t *testing.T) {
+	c, f, client := cdpChain(t)
+	ctx := context.Background()
+	address, ref, err := client.CreateAccount(ctx, uuid.New())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.SignWithWrongKey(true)
+	sig, err := c.SignAuthorization(ctx, ref, cdpAuthorization(address))
+	if err == nil || sig != nil || !strings.Contains(err.Error(), "not the wallet's key") {
+		t.Fatalf("%x, %v: want the chain's check to refuse a signature from another key", sig, err)
+	}
+	if errors.Is(err, wallet.ErrProviderUnavailable) {
+		t.Error("a wrong signature reads as a provider outage, which would decline it as retryable")
 	}
 }

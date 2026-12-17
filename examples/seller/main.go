@@ -3,7 +3,9 @@
 // Its /hold/{id} path is a deliberate fault: it takes a signed payment and never settles it, so a buyer can see a
 // payment expire. Its /hostile/... paths attack the buyer (a wrong payee, a note that tells the agent to pay more, a
 // second 402 above the price). Its POST /hooks/{name} path logs each webhook it receives, for the end-to-end suite.
-// It needs no private key and works on a local chain only.
+// Its /platform/ path is an optional fake Coinbase CDP for provider-held wallets, on only when SELLER_CDP_KEY_ID,
+// SELLER_CDP_KEY_SECRET and SELLER_CDP_WALLET_SECRET are all set (cdp.go). It needs no private key of its own and works on
+// a local chain only.
 package main
 
 import (

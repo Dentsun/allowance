@@ -235,11 +235,55 @@ paths:
           $ref: '#/components/responses/IdempotencyConflict'
         '503':
           $ref: '#/components/responses/WebhooksOff'
+  /v1/events:
+    get:
+      operationId: listEvents
+      summary: Read the signed-in owner's past purchase events
+      description: >
+        The owner's events numbered above after, lowest number first, whether or not a webhook is set (ADR 0097). Send
+        next_after as the next after. Numbers are an order with gaps, never a count. An event can be returned twice: ignore
+        an ID already seen.
+      parameters:
+        - name: after
+          in: query
+          required: false
+          description: Return the events numbered above this. Defaults to 0, the first event.
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+            default: 0
+        - name: limit
+          in: query
+          required: false
+          description: How many events to return, 1 to 100. Defaults to 50.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+      responses:
+        '200':
+          description: A page of events.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventPage'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
   /v1/agents:
     post:
       operationId: createAgent
       summary: Create an agent
-      description: Creates the agent, its rules and a new wallet. The reply carries the agent key once; it is never shown again.
+      description: >
+        Creates the agent, its rules and its wallet. With no wallet, or custody gateway, the gateway makes a new wallet
+        and holds its key. With custody owner the owner's address becomes the agent's wallet: the gateway holds no key
+        for it, every purchase waits for the owner's confirmation and withdrawals are refused. With custody provider the
+        gateway asks its custody provider for a new account, named by the agent's ID, before anything is written; that
+        account's address becomes the wallet and the provider signs its payments and withdrawals. The custody kind never
+        changes. The reply carries the agent key once; it is never shown again.
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -260,9 +304,20 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '409':
-          $ref: '#/components/responses/IdempotencyConflict'
+          description: >
+            Another agent already uses this wallet address (reason wallet_address_taken), this gateway does not offer
+            the custody kind (reason custody_not_offered: custody provider with no custody provider configured), or the
+            Idempotency-Key was used for a different request (reason idempotency_conflict).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '413':
           $ref: '#/components/responses/RequestTooLarge'
+        '422':
+          $ref: '#/components/responses/ConfirmMustBeAlways'
+        '502':
+          $ref: '#/components/responses/CustodyUnavailable'
     get:
       operationId: listAgents
       summary: List the owner's agents
@@ -359,6 +414,8 @@ paths:
                 $ref: '#/components/schemas/Error'
         '413':
           $ref: '#/components/responses/RequestTooLarge'
+        '422':
+          $ref: '#/components/responses/ConfirmMustBeAlways'
     delete:
       operationId: closeAgent
       summary: Close one agent
@@ -589,9 +646,17 @@ paths:
     get:
       operationId: listAgentPurchases
       summary: List one agent's purchases
-      description: Newest first by ID. Every purchase of the agent, whatever its status.
+      description: >
+        Newest first by ID. Every purchase of the agent, whatever its status, or only those with the status asked for;
+        the limit applies after the filter, so the page of waiting purchases never loses one to newer declines.
       parameters:
         - $ref: '#/components/parameters/Id'
+        - name: status
+          in: query
+          required: false
+          description: Only purchases with this status. A value that is not a status is a 400.
+          schema:
+            $ref: '#/components/schemas/PurchaseStatus'
         - name: limit
           in: query
           required: false
@@ -627,7 +692,8 @@ paths:
         withdrawals. The withdrawal is recorded pending, then the agent's wallet signs the transfer and a relayer sends
         it and pays the gas. It does not count against the daily limit, and a frozen or closed agent may withdraw. The
         reply is always pending, a repeat included; read the current status with the list. A withdrawal never sent
-        fails once its 5-minute signing window has passed, and its amount is free again.
+        fails once its 5-minute signing window has passed, and its amount is free again. An owner-held wallet is
+        refused (reason wallet_not_gateway_held): the gateway cannot sign for it, and the owner moves its money.
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -650,7 +716,13 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          $ref: '#/components/responses/IdempotencyConflict'
+          description: >
+            The agent's wallet is owner-held (reason wallet_not_gateway_held), or the Idempotency-Key was used for a
+            different request (reason idempotency_conflict). Nothing is saved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '413':
           $ref: '#/components/responses/RequestTooLarge'
         '422':
@@ -894,10 +966,19 @@ paths:
         longer asks for payment, declines the purchase (reason seller_terms_changed). Read the purchase, or wait for its
         event, to see the outcome. A frozen, closed or expired agent cannot be confirmed for (reason agent_not_active) and
         its purchase keeps waiting. A purchase that is not waiting, or whose wait has run out, is refused (reason
-        purchase_not_waiting), as is the loser of a race with a reject or with the expiry.
+        purchase_not_waiting), as is the loser of a race with a reject or with the expiry. A wallet payment from an
+        owner-held wallet is confirmed only with the owner's signature (ADR 0100): read it with getPurchasePayment, sign
+        it with the owner's wallet and send valid_before and signature as the body. Every other purchase is confirmed
+        with no body. The signature is checked before the purchase stops waiting and is never shown by any read.
       parameters:
         - $ref: '#/components/parameters/Id'
         - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OwnerSignature'
       responses:
         '202':
           description: The purchase, confirmed; its payment starts in the background.
@@ -905,12 +986,44 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Purchase'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/ConflictPurchaseWaiting'
+        '422':
+          $ref: '#/components/responses/SignatureRefused'
+        '503':
+          $ref: '#/components/responses/ChainUnavailable'
+  /v1/purchases/{id}/payment:
+    get:
+      operationId: getPurchasePayment
+      summary: Read the payment an owner-held wallet signs
+      description: >
+        For a wallet payment from an owner-held wallet that is waiting for a confirmation: the payment as EIP-712 typed
+        data, ready for the owner's wallet (eth_signTypedData_v4). Its validBefore is 300 seconds from now; the confirm
+        takes a valid_before 30 to 300 seconds ahead, so sign within 270 seconds or read it again. The payee, the amount
+        and the one-time number are the ones the gateway checks at the confirm.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: The typed data to sign.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentTypedData'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/ConflictPurchaseWaiting'
+        '503':
+          $ref: '#/components/responses/ChainUnavailable'
   /v1/purchases/{id}/reject:
     post:
       operationId: rejectPurchase
@@ -1134,6 +1247,71 @@ components:
         created_at:
           type: string
           format: date-time
+    Event:
+      type: object
+      required: [seq, id, type, created_at, data]
+      properties:
+        seq:
+          type: integer
+          format: int64
+          description: The event's number, an order with gaps.
+        id:
+          type: string
+          format: uuid
+        type:
+          type: string
+          description: purchase.awaiting_confirmation, purchase.approved, purchase.declined, purchase.expired, purchase.paid_no_delivery or purchase.refunded.
+        created_at:
+          type: string
+          format: date-time
+        data:
+          type: object
+          required: [purchase]
+          properties:
+            purchase:
+              description: The purchase as the webhook body carries it.
+    OwnerSignature:
+      type: object
+      description: The owner's signature of the payment that getPurchasePayment returns, and the expiry it was signed with.
+      required: [valid_before, signature]
+      additionalProperties: false
+      properties:
+        valid_before:
+          type: integer
+          format: int64
+          description: The signed validBefore, in seconds since 1970; 30 to 300 seconds ahead of the gateway's clock.
+        signature:
+          type: string
+          pattern: '^0x[0-9a-fA-F]{130}$'
+          description: The 65-byte signature, v 0, 1, 27 or 28.
+    PaymentTypedData:
+      type: object
+      description: EIP-712 typed data of an EIP-3009 transferWithAuthorization, for eth_signTypedData_v4.
+      required: [types, primaryType, domain, message]
+      properties:
+        types:
+          type: object
+          additionalProperties: true
+        primaryType:
+          type: string
+        domain:
+          type: object
+          additionalProperties: true
+        message:
+          type: object
+          additionalProperties: true
+    EventPage:
+      type: object
+      required: [events, next_after]
+      properties:
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/Event'
+        next_after:
+          type: integer
+          format: int64
+          description: The after to send next. It never passes an event younger than ten seconds, which a number written just before it may still be waiting behind.
     WebhookWithSecret:
       type: object
       required: [url, secret, created_at]
@@ -1343,6 +1521,29 @@ components:
           type: string
           format: date-time
           description: Optional, and in the future.
+        wallet:
+          $ref: '#/components/schemas/WalletInput'
+    WalletCustody:
+      type: string
+      enum: [gateway, owner, provider]
+      description: >
+        Who holds the wallet's key, fixed when the agent is created. gateway: the gateway holds it and signs. owner: the
+        owner holds it; every purchase waits for a confirmation and withdrawals are refused. provider: the gateway's
+        custody provider holds it and signs when the gateway asks.
+    WalletInput:
+      type: object
+      required: [custody]
+      description: Optional. Without it the agent is gateway-held.
+      properties:
+        custody:
+          $ref: '#/components/schemas/WalletCustody'
+        address:
+          type: string
+          description: >
+            Required with custody owner and refused with any other kind: the owner's wallet, 0x plus 40 hex digits,
+            all lower case, all upper case or with a valid EIP-55 checksum, and not used by any other agent. With custody
+            owner, rules.confirm must be always, or left out (it then defaults to always). Custody provider needs no
+            address: it asks the configured custody provider for a new account.
     AgentUpdate:
       type: object
       description: At least one field.
@@ -1353,7 +1554,7 @@ components:
           type: boolean
     Agent:
       type: object
-      required: [id, name, status, wallet_address, key_prefix, rules, created_at]
+      required: [id, name, status, wallet_address, wallet_custody, key_prefix, rules, created_at]
       properties:
         id:
           type: string
@@ -1366,6 +1567,8 @@ components:
         wallet_address:
           type: string
           description: The agent's own wallet, 0x plus 40 hex digits, EIP-55 checksummed.
+        wallet_custody:
+          $ref: '#/components/schemas/WalletCustody'
         key_prefix:
           type: string
           description: The first 8 characters of the current key, to tell keys apart.
@@ -1548,6 +1751,9 @@ components:
         onboarded_at:
           type: string
           format: date-time
+    PurchaseStatus:
+      type: string
+      enum: [reserved, awaiting_confirmation, paying, approved, declined, expired, paid_no_delivery, refunded]
     Purchase:
       type: object
       required: [id, agent_id, seller_host, rail, source, amount, currency, status, reason, rule, subject, values, payment_ref, detail, created_at, updated_at]
@@ -1572,8 +1778,7 @@ components:
         currency:
           type: string
         status:
-          type: string
-          enum: [reserved, awaiting_confirmation, paying, approved, declined, expired, paid_no_delivery, refunded]
+          $ref: '#/components/schemas/PurchaseStatus'
         reason:
           type: string
           description: One of the fifteen reasons an agent is given, or empty when the purchase was not declined or failed.
@@ -1762,7 +1967,9 @@ components:
             One of invalid_request, unauthorized, invalid_credentials, not_found, method_not_allowed,
             email_taken, agent_closed, idempotency_conflict, precondition_failed, request_too_large, connection_rejected, missing_scope,
             account_not_single, connection_in_use, issuer_unavailable, no_connection, already_connected, not_connected, issuer_conflict, insufficient_funds, task_open, task_not_open, balance_unavailable,
-            insufficient_wallet_funds, withdrawals_off, webhooks_off, chain_unavailable, internal_error.
+            insufficient_wallet_funds, withdrawals_off, webhooks_off, chain_unavailable, wallet_address_taken, custody_not_offered,
+            custody_unavailable, confirm_must_be_always, wallet_not_gateway_held, signature_required, signature_not_expected, signature_invalid,
+            internal_error.
         message:
           type: string
   responses:
@@ -1815,6 +2022,27 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
+    SignatureRefused:
+      description: >
+        A wallet payment from an owner-held wallet was confirmed without a signature (reason signature_required); a
+        signature was sent for any other purchase (reason signature_not_expected); or the signature or its valid_before
+        is not valid for this payment (reason signature_invalid). The purchase keeps waiting.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ChainUnavailable:
+      description: The chain could not be read (reason chain_unavailable). The purchase keeps waiting; try again.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ConfirmMustBeAlways:
+      description: The agent's wallet is owner-held, so its confirm setting can only be always (reason confirm_must_be_always). Nothing is saved.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
     ConflictAgentOrKey:
       description: The agent is closed (reason agent_closed) or the Idempotency-Key was used for a different request (reason idempotency_conflict).
       content:
@@ -1839,6 +2067,12 @@ components:
             $ref: '#/components/schemas/Error'
     IssuerUnavailable:
       description: The issuer could not be reached or answered with an error (reason issuer_unavailable). Nothing is saved; repeat the request.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    CustodyUnavailable:
+      description: The custody provider could not be reached or answered with an error (reason custody_unavailable). No agent is written; repeat the request.
       content:
         application/json:
           schema:

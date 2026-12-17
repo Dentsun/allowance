@@ -40,7 +40,7 @@ The bar for the whole ecosystem: this is a portfolio project on testnet with no 
 | `cmd/resetdemo` | The nightly hosted reset (in the gateway image) |
 | `cmd/fakeissuer` | The fake Drizzle-shaped issuer, for the end-to-end tests |
 
-Packages: `internal/mcp` (the agent tools and the task gate), `internal/api` (REST, runner routes, idempotency, rate limits), `internal/web` (the pages, which call the API in process), `internal/budget` (rules, check-and-reserve, the balance reader), `internal/purchases` (payments, card checkout, the reconciler, withdrawals, the faucet, refunds), `internal/tasks`, `internal/links` and `internal/connections` (the issuer link and its background check), `internal/wallet` and `internal/x402` (keys, EIP-3009 signing, the relayer, the x402 client), `internal/issuer` (the issuer interface, with `drizzle`, `fake` and `issuertest`), `internal/db` (sqlc over `db/migrations`), `internal/ratelimit`, `internal/secretscan`, `internal/telemetry`, `internal/scenario` and `internal/brain` (the two runners), `internal/reasons` (the decline reasons).
+Packages: `internal/mcp` (the agent tools and the task gate), `internal/api` (REST, runner routes, idempotency, rate limits), `internal/web` (the pages, which call the API in process), `internal/budget` (rules, check-and-reserve, the balance reader), `internal/purchases` (payments, card checkout, the reconciler, withdrawals, the faucet, refunds), `internal/tasks`, `internal/links` and `internal/connections` (the issuer link and its background check), `internal/wallet` and `internal/x402` (keys, EIP-3009 signing, the relayer, the x402 client; `internal/wallet/cdp` is the Coinbase CDP custody adapter, with its fake in `cdpfake`), `internal/issuer` (the issuer interface, with `drizzle`, `fake` and `issuertest`), `internal/db` (sqlc over `db/migrations`), `internal/ratelimit`, `internal/netguard` (the connect-time address check for webhooks and agent-named sellers), `internal/secretscan`, `internal/telemetry`, `internal/scenario` and `internal/brain` (the two runners), `internal/reasons` (the decline reasons).
 
 ```mermaid
 flowchart LR
@@ -53,8 +53,9 @@ flowchart LR
     Services --> DB[("PostgreSQL<br/>internal/db")]
     Services --> Wallet["internal/wallet, internal/x402<br/>signing and balances"]
     Services --> Issuer["internal/issuer/drizzle<br/>sub-accounts, card, balance"]
-    Services --> Peers["sellers, shops and<br/>payment providers over HTTP"]
+    Services --> Peers["sellers, shops and<br/>payment providers over HTTP<br/>(agent-named hosts address-checked)"]
     Wallet --> Chain["USDC chain RPC<br/>Anvil or Base Sepolia"]
+    Wallet -- "provider-held wallets" --> CDP["Coinbase CDP<br/>accounts and signing<br/>(optional)"]
     Issuer --> DrizzleAPI["Drizzle accounts API"]
     Background["background loops<br/>reconciler, task sweep, issuer check,<br/>link sync and link recovery"] --> Services
 ```
@@ -63,7 +64,7 @@ flowchart LR
 
 **Surfaces.**
 - MCP at `/mcp`, outside `/v1`, authenticated by the agent's key. Six tools: `get_budget`, `pay_x402`, `pay_checkout`, `list_purchases`, `start_task`, `finish_task`. None takes an amount, a payee, a card or an address.
-- REST under `/v1`: owners, sessions, agents and their rules, the issuer link and its allocations and returns, balances, purchases, withdrawals, tasks, the activity log (also as server-sent events), and issuer connections. The contract is `internal/api/openapi.yaml`.
+- REST under `/v1`: owners, sessions, agents and their rules, the issuer link and its allocations and returns, balances, purchases, withdrawals, tasks, the activity log (also as server-sent events), purchase events (paged by sequence number), and issuer connections. The contract is `internal/api/openapi.yaml`.
 - Runner routes under `/runner`: claim a queued task, and report a step's cost.
 - Pages: sign-up, log-in, the agents overview, each agent's page and the connections page. They work without JavaScript; only the live log needs a small script.
 - `allowancectl`, for the owner's terminal.
@@ -89,7 +90,7 @@ flowchart LR
 
 **Hosted mode** (ADRs 0053 to 0055, 0059 to 0062 and 0064). `ALLOWANCE_HOSTED` turns on the public demo and fails closed: the gateway refuses to start with a model key set, or without an `https` public URL. The session cookie is always `Secure`. The LLM runner refuses to run. A testnet faucet pool grants each new agent 2.00 USDC, capped per day. The deployment is a Kustomize base with its own Postgres and one replica. Each night a CronJob sweeps the agents' wallets back to the faucet pool and rebuilds the schema, and another runs the demo agent.
 
-**Known limits.** Test money by default, real money only behind `ALLOWANCE_REAL_MONEY` (ADR 0087), and not audited. Wallet keys are in a software keystore. Seller URLs have no private-address guard (ADR 0018). Rate limits assume one gateway replica. Card numbers in the gateway are synthetic numbers only. CI runs the fast job on pull requests into `dev` and `main` and the Docker jobs only on `main` or by hand (ADR 0066), so the full per-task checks run locally. The nightly reset does not scale the gateway down by itself yet (ADR 0060).
+**Known limits.** Test money by default, real money only behind `ALLOWANCE_REAL_MONEY` (ADR 0087), and not audited. Wallet keys are in a software keystore, or with the owner for an owner-held wallet (ADR 0099). A seller host the agent names is refused at connect time on a non-public address outside local mode, unless the operator lists it (ADR 0098); in local mode it is not checked. Rate limits assume one gateway replica. Card numbers in the gateway are synthetic numbers only. CI runs the fast job on pull requests into `dev` and `main` and the Docker jobs only on `main` or by hand (ADR 0066), so the full per-task checks run locally. The nightly reset does not scale the gateway down by itself yet (ADR 0060).
 
 ## 3. Decision log
 
@@ -116,7 +117,7 @@ Status: **Accepted** (an ADR exists, in `docs/adr/`), **Decided** (settled, no A
 | ADR 0015 | Rules live in the gateway, and an issuer's limits are a second layer. Check-and-reserve is one transaction behind the agent row lock; declines are stored as `declined` purchases with rule and values and replay unchanged; a failed balance read writes nothing | Accepted | Unrecorded declines; funds read before the lock; a balance column; a savepoint; a failed balance read as a decline | An agent can never pass a limit however its payments interleave, and a decline can be explained later | High |
 | ADR 0016 | The x402 v2 exact-scheme client is written here (`internal/x402`, `internal/wallet`): strict parsing of seller headers, the domain read from the token, nonce from the purchase ID, `validBefore` at most 60 seconds ahead | Accepted | A third-party x402 SDK; the nonce from the 16 UUID bytes; `validAfter` in the past | The protocol part is small and a strict hand-written parser suits untrusted headers | Medium |
 | ADR 0017 | One small set of decline reasons, and what each result tells the agent to do: `pending` and `free` are result statuses, a failure with no row retries with the same request ID, and a stored terminal result is replayed | Accepted | A twelfth reason for pending; mapping by the seller's text; one table for everything | An agent can act on a reason, and no seller or node text can steer it | Low |
-| ADR 0018 | Amounts, payees and the token come only from the seller's 402 offer and the owner's record; plain `http` only for hosts in `ALLOWANCE_SELLER_HTTP_HOSTS`; no redirects; the reconciler never resends; no private-address guard (a known limit). The `local` flag and the payee source are amended by ADR 0032 | Accepted | A `local` mode flag; implicit loopback; payee check before the reserve; a reconciler that resends; following redirects | One explicit switch for `http`, and a signed payment can only go where the agent's URL said | Medium |
+| ADR 0018 | Amounts, payees and the token come only from the seller's 402 offer and the owner's record; plain `http` only for hosts in `ALLOWANCE_SELLER_HTTP_HOSTS`; no redirects; the reconciler never resends; no private-address guard (a known limit). The `local` flag and the payee source are amended by ADR 0032, and the private-address limit is closed by ADR 0098 | Accepted | A `local` mode flag; implicit loopback; payee check before the reserve; a reconciler that resends; following redirects | One explicit switch for `http`, and a signed payment can only go where the agent's URL said | Medium |
 | ADR 0019 | The official MCP Go SDK v1.9.0, stateless Streamable HTTP with JSON replies, the SDK's bearer middleware over `agents.Authenticate` on every request, `/mcp` outside `/v1`; typed tools with no amount, payee or address input | Accepted | `mark3labs/mcp-go` or a hand-written JSON-RPC handler; sessions or SSE streams; `/mcp` inside `/v1` | The official SDK tracks the protocol and checks input against the schema; stateless makes the per-call key check the only design | Low |
 | ADR 0020 | Allowance ships an API, a CLI and plain pages: `internal/web` is a thin in-process client of the REST API; the session token lives in an HttpOnly, SameSite=Strict cookie; forms carry their own `Idempotency-Key`; a strict CSP; `templ` and htmx vendored. The combined dashboard lives in Drizzle and Pour | Accepted | Pages that call the services directly; a server-side session table; a hand-made CSRF token | One place for validation, scoping and idempotency | Low |
 | ADR 0021 | REST API skeleton: OpenAPI 3.0.3 contract first; `oapi-codegen` with `models` and `chi-server`; error body `{reason, message}`; deny-by-default guard with two public routes; owner scope answers 404 alike for unknown, malformed and foreign IDs | Accepted | Move to Go 1.26 for the strict server; hand-written routing | Keeps Go 1.25.4 and the same pin as Shop3 and Drizzle | Low |
@@ -226,7 +227,7 @@ Settled in drizzle-and-pour on 2026-12-04:
 - A prompt injection finds a path no rule covers. Seller text is treated as data, and the tools take no amount, payee or address.
 - Wallet keys in the software keystore could leak. Testnet money only.
 - Card numbers held by the gateway look like bad practice. The numbers are synthetic, and they stay sealed.
-- Seller URLs have no private-address guard (ADR 0018), so a seller could point the gateway at an internal address.
+- A seller could try to point the gateway at an internal address. Outside local mode a host the agent names is checked at connect time, so it cannot reach a private, loopback or link-local address the operator did not list (ADR 0098).
 - Rate limits and the reconciler run in one process. A second gateway replica would split the limits and needs a design first (ADR 0056).
 - x402 and MCP SDKs keep changing.
 - The design spec is private (ADR 0002), so the public docs can drift from it. The git hooks are local only (ADR 0003).

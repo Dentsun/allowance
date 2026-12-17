@@ -3,12 +3,17 @@ package purchases
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"io"
+	"log/slog"
+	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/Dentsun/allowance/internal/netguard"
 	"github.com/Dentsun/allowance/internal/telemetry"
 	"github.com/Dentsun/allowance/internal/x402"
 )
@@ -20,12 +25,18 @@ const (
 	firstCallTimeout = 10 * time.Second
 )
 
+// guardedDialer is http.DefaultTransport's dialer with the connect-time address check (ADR 0098).
+var guardedDialer = &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second, Control: netguard.Control}
+
 // newSellerClient returns a client that follows no redirect (a 3xx is returned as the seller's reply) and
-// ignores proxy settings in the environment.
-func newSellerClient() *http.Client {
+// ignores proxy settings in the environment. A non-nil dial replaces the transport's dialer.
+func newSellerClient(dial func(ctx context.Context, network, addr string) (net.Conn, error)) *http.Client {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.Proxy = nil
 	t.MaxResponseHeaderBytes = maxHeaderBytes
+	if dial != nil {
+		t.DialContext = dial
+	}
 	return &http.Client{
 		Transport:     telemetry.Transport(t),
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -39,7 +50,8 @@ type sellerReply struct {
 }
 
 // call sends a request to a seller, with the request's headers and the payment header when there is one, and reads at
-// most 1 MiB of the reply. The timeout covers the whole exchange, body included.
+// most 1 MiB of the reply. The timeout covers the whole exchange, body included. A host the operator did not list goes
+// through the guarded client, unless r is the operator's own URL (ADR 0098).
 func (s *Service) call(ctx context.Context, r request, paymentHeader string, timeout time.Duration) (sellerReply, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -60,8 +72,15 @@ func (s *Service) call(ctx context.Context, r request, paymentHeader string, tim
 	if paymentHeader != "" {
 		req.Header.Set(x402.HeaderSignature, paymentHeader)
 	}
-	resp, err := s.client.Do(req)
+	client := s.guarded
+	if r.operator || slices.Contains(s.trusted, strings.ToLower(req.URL.Hostname())) {
+		client = s.client
+	}
+	resp, err := client.Do(req)
 	if err != nil {
+		if op := (*net.OpError)(nil); errors.Is(err, netguard.ErrRefused) && errors.As(err, &op) && op.Addr != nil {
+			slog.WarnContext(ctx, "purchases: refused a seller at a non-public address", "host", req.URL.Hostname(), "address", op.Addr.String())
+		}
 		return sellerReply{}, err
 	}
 	defer func() { _ = resp.Body.Close() }()

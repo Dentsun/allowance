@@ -578,7 +578,7 @@ func TestRecovery_SkipsAnAgentARequestHolds(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, "select id from agents where id = $1 for no key update", a.Id); err != nil {
+	if _, err := db.New(tx).LockAgent(ctx, a.Id); err != nil {
 		t.Fatal(err)
 	}
 	calls := e.spy.total()

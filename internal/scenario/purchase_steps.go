@@ -1,6 +1,7 @@
 package scenario
 
 import (
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -45,23 +46,24 @@ func (x *run) rememberPurchase(agent string, args map[string]any, reply any) {
 	}
 }
 
-// answerPurchase confirms or rejects the purchase the agent asked for under a request ID.
+// answerPurchase confirms (plain, or signed for an owner-held wallet) or rejects the purchase the agent asked for under
+// a request ID, and checks a refusal the step expects.
 func (x *run) answerPurchase(ctx context.Context, agent string, o OwnerAction) error {
-	request := o.Confirm
-	if request == "" {
-		request = o.Reject
-	}
+	request := cmp.Or(o.Confirm, o.Reject, o.SignConfirm)
 	id, ok := x.purchases[purchaseKey{agent, request}]
 	if !ok {
 		return fmt.Errorf("agent %s has no purchase under request ID %q: an earlier tool step of that agent must have asked for it", agent, request)
 	}
 	var err error
-	if o.Confirm != "" {
+	switch {
+	case o.SignConfirm != "":
+		err = x.signAndConfirm(ctx, agent, id, o.WrongKey)
+	case o.Confirm != "":
 		_, err = x.owner.ConfirmPurchase(ctx, id)
-	} else {
+	default:
 		_, err = x.owner.RejectPurchase(ctx, id)
 	}
-	return err
+	return refusal(err, o.Refused)
 }
 
 // setWebhook sets the owner's webhook and hands the secret and the URL to the evidence, so the secret scan checks they

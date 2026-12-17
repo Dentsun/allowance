@@ -170,32 +170,32 @@ func (s *Service) Checkout(ctx context.Context, agent db.Agent, in CheckoutInput
 	case err != nil:
 		return Result{}, err
 	case refusal != "":
-		return unrecordedCheckout(refusal), nil
+		return s.refusedBeforeReserve(ctx, agent.ID, key, unrecordedCheckout(refusal))
 	}
 	link, ok, err := s.fundingLink(ctx, agent.ID)
 	switch {
 	case err != nil:
 		return Result{}, err
 	case !ok:
-		return unrecordedCheckout(reasons.NoFundingSource), nil
+		return s.refusedBeforeReserve(ctx, agent.ID, key, unrecordedCheckout(reasons.NoFundingSource))
 	}
 	profile, err := s.checkoutProfile(ctx, agent.OwnerID)
 	if err != nil {
 		return Result{}, err
 	}
 	if missing := profile.Missing(); len(missing) > 0 {
-		return unrecordedProfile(missing), nil
+		return s.refusedBeforeReserve(ctx, agent.ID, key, unrecordedProfile(missing))
 	}
 	sess, refusal, err := s.readSession(ctx, r, desc.ApiVersion, in.SessionID, false)
 	switch {
 	case err != nil:
 		return Result{}, err
 	case refusal != "":
-		return unrecordedCheckout(refusal), nil
+		return s.refusedBeforeReserve(ctx, agent.ID, key, unrecordedCheckout(refusal))
 	}
 	providerURL, ok := s.providers[sess.provider]
-	if !ok {
-		return unrecordedCheckout(reasons.SellerError), nil // P5: the card goes only to a provider the operator named
+	if !ok { // P5: the card goes only to a provider the operator named
+		return s.refusedBeforeReserve(ctx, agent.ID, key, unrecordedCheckout(reasons.SellerError))
 	}
 	amount := sess.totalCents * microsPerCent
 
@@ -226,7 +226,7 @@ func (s *Service) Checkout(ctx context.Context, agent db.Agent, in CheckoutInput
 		return s.park(ctx, id, resumeState{Checkout: &checkoutResume{
 			Origin: r.origin, SessionID: in.SessionID, APIVersion: desc.ApiVersion, HandlerID: sess.handlerID, MerchantID: sess.merchantID,
 			Provider: sess.provider, TotalCents: sess.totalCents,
-		}}, min(s.ConfirmWait, maxCheckoutWait))
+		}}, nil, min(s.ConfirmWait, maxCheckoutWait))
 	}
 	return s.payCheckout(ctx, r, desc.ApiVersion, in.SessionID, id, amount, profile, sess, providerURL, link, nil)
 }
@@ -238,6 +238,9 @@ func (s *Service) Checkout(ctx context.Context, agent db.Agent, in CheckoutInput
 func (s *Service) payCheckout(ctx context.Context, r request, apiVersion, sessionID string, id uuid.UUID, amount int64, profile owners.Profile,
 	sess shopSession, providerURL string, link db.AgentIssuerLink, changed *budget.Decline) (Result, error) {
 	values := map[string]int64{"amount_micro": amount}
+	if res, stopped, err := s.agentStopped(ctx, id, link.AgentID, amount); stopped {
+		return res, err
+	}
 	refusal := s.sendProfile(ctx, r, apiVersion, sessionID, id, profile)
 	if ctx.Err() != nil {
 		return s.result(ctx, id) // the caller left: as at the token step, the reconciler expires the reserved purchase
@@ -260,6 +263,9 @@ func (s *Service) payCheckout(ctx context.Context, r request, apiVersion, sessio
 		return s.abandon(ctx, id, budget.Decline{Reason: reasons.SellerError, Values: values})
 	case again != sess:
 		return s.abandon(ctx, id, budget.Decline{Reason: reasons.PaymentMismatch, Values: values})
+	}
+	if res, stopped, err := s.agentStopped(ctx, id, link.AgentID, amount); stopped {
+		return res, err
 	}
 	card, err := s.cards.OpenCard(link)
 	if err != nil {
@@ -288,7 +294,7 @@ func (s *Service) payCheckout(ctx context.Context, r request, apiVersion, sessio
 		return s.abandonOnFault(ctx, id, err)
 	}
 	if !paying {
-		return s.await(ctx, id) // the reconciler took the purchase: nothing is sent
+		return s.await(ctx, id) // the reconciler took the purchase, or its agent was stopped: nothing is sent
 	}
 
 	// One retry with the same key and token: an unclear first answer may have charged the card, so the attempt is never
@@ -320,6 +326,21 @@ func (s *Service) nextAttempt(ctx context.Context, agentID uuid.UUID, descKey, s
 		}
 		return key, p.ID, nil
 	}
+}
+
+// refusedBeforeReserve answers a call refused before it reserved. A duplicate can get here after the call that
+// reserved under the same attempt key has paid, and the shop then reads the session as completed; that purchase is
+// awaited and its result returned, the answer Reserve would have replayed. Only with no purchase under the key does
+// the call keep its own refusal (ADR 0095).
+func (s *Service) refusedBeforeReserve(ctx context.Context, agentID uuid.UUID, key string, refusal Result) (Result, error) {
+	p, err := db.New(s.pool).GetPurchaseByRequest(ctx, db.GetPurchaseByRequestParams{AgentID: agentID, DedupeKey: key})
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return refusal, nil
+	case err != nil:
+		return Result{}, err
+	}
+	return s.await(ctx, p.ID)
 }
 
 // fundingLink returns the agent's issuer link when it holds a card through a connection that works and an issuer the
@@ -500,7 +521,7 @@ func (s *Service) paymentToken(ctx context.Context, providerURL string, id uuid.
 		return "", reasons.Unknown
 	}
 	reply, err := s.call(ctx, request{
-		method: http.MethodPost, url: providerURL + "/v1/acquirer/payment_tokens", body: string(body), header: acpHeader("", id.String()),
+		method: http.MethodPost, url: providerURL + "/v1/acquirer/payment_tokens", body: string(body), header: acpHeader("", id.String()), operator: true,
 	}, "", firstCallTimeout)
 	switch {
 	case err != nil:

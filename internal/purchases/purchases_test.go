@@ -22,8 +22,9 @@ import (
 	"github.com/Dentsun/allowance/internal/reasons"
 )
 
+// newTestService is a local gateway, so its calls reach the test servers on 127.0.0.1 (ADR 0098).
 func newTestService(httpHosts ...string) *Service {
-	return NewService(nil, clock.System{}, nil, nil, nil, nil, Settings{ChainID: 31337, Token: common.HexToAddress("0x5FbDB2315678afecb367f032d93F642f64180aa3"), HTTPHosts: httpHosts})
+	return NewService(nil, clock.System{}, nil, nil, nil, nil, Settings{ChainID: 31337, Token: common.HexToAddress("0x5FbDB2315678afecb367f032d93F642f64180aa3"), HTTPHosts: httpHosts, Local: true})
 }
 
 // B5: a request the gateway refuses before it sends or writes anything.
@@ -112,6 +113,9 @@ func TestPayment_NoRedirectFollowed(t *testing.T) {
 	}
 	if loc := got.header.Get("Location"); loc != elsewhere.URL {
 		t.Fatalf("Location = %q", loc)
+	}
+	if guarded := NewService(nil, clock.System{}, nil, nil, nil, nil, Settings{}).guarded; guarded.CheckRedirect(nil, nil) != http.ErrUseLastResponse {
+		t.Fatal("the guarded seller client must not follow a redirect either")
 	}
 }
 

@@ -50,6 +50,8 @@ type server struct {
 	loginEmailLimit *ratelimit.Limiter
 	resumePayment   func(uuid.UUID) bool
 	realMoney       bool
+	// custody makes provider-held agents' accounts; nil means provider custody is not offered.
+	custody ProviderCustody
 }
 
 func (s *server) q(r *http.Request) *db.Queries {
@@ -91,6 +93,12 @@ func ownerBody(o db.Owner) Owner {
 func isUniqueViolation(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == uniqueViolation
+}
+
+// isConstraint reports whether err is a unique violation of the named constraint.
+func isConstraint(err error, name string) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == uniqueViolation && pgErr.ConstraintName == name
 }
 
 // CreateOwner signs an owner up.

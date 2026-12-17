@@ -173,8 +173,9 @@ func (s *Service) Reserve(ctx context.Context, req Request) (Outcome, error) {
 		}
 	}
 
-	// Read under the agent lock with the other rules, so a purchase never gains or loses the flag later.
-	confirm := d == nil && rules.ConfirmAboveMicro != nil && req.AmountMicro > *rules.ConfirmAboveMicro
+	// Read under the agent lock with the other rules, so a purchase never gains or loses the flag later. An owner-held
+	// wallet always asks, whatever the rules say: only the owner can sign for it (ADR 0099).
+	confirm := d == nil && (agent.WalletCustody == agents.CustodyOwner || rules.ConfirmAboveMicro != nil && req.AmountMicro > *rules.ConfirmAboveMicro)
 	out, err := record(ctx, q, req, now, day, d, confirm)
 	if err != nil {
 		return Outcome{}, err
@@ -204,14 +205,24 @@ func normalize(req Request) (Request, error) {
 	return req, nil
 }
 
-func (s *Service) checkRules(ctx context.Context, q *db.Queries, agent db.Agent, rules db.Rule, req Request, now time.Time) (*Decline, error) {
-	values := map[string]int64{"amount_micro": req.AmountMicro}
+// AgentStopped returns the decline for a purchase of amount by an agent that is not active at now, or nil when it is.
+// A closed agent is declined as frozen: Reserve refuses it before any rule, so it has no decline of its own (P8).
+func AgentStopped(agent db.Agent, now time.Time, amount int64) *Decline {
+	values := map[string]int64{"amount_micro": amount}
 	switch {
-	case agent.Status == "frozen":
-		return &Decline{Reason: reasons.AgentFrozen, Rule: RuleFrozen, Values: values}, nil
+	case agent.Status != "active":
+		return &Decline{Reason: reasons.AgentFrozen, Rule: RuleFrozen, Values: values}
 	case agent.ExpiresAt != nil && !now.Before(*agent.ExpiresAt):
-		return &Decline{Reason: reasons.AgentExpired, Rule: RuleExpired, Subject: agent.ExpiresAt.UTC().Format(time.RFC3339), Values: values}, nil
+		return &Decline{Reason: reasons.AgentExpired, Rule: RuleExpired, Subject: agent.ExpiresAt.UTC().Format(time.RFC3339), Values: values}
 	}
+	return nil
+}
+
+func (s *Service) checkRules(ctx context.Context, q *db.Queries, agent db.Agent, rules db.Rule, req Request, now time.Time) (*Decline, error) {
+	if d := AgentStopped(agent, now, req.AmountMicro); d != nil {
+		return d, nil
+	}
+	values := map[string]int64{"amount_micro": req.AmountMicro}
 	if !rules.AnySeller {
 		ok, err := q.SellerAllowed(ctx, db.SellerAllowedParams{AgentID: req.AgentID, Host: req.SellerHost})
 		if err != nil {

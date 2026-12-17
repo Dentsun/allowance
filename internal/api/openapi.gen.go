@@ -305,6 +305,27 @@ func (e TaskCreateBrain) Valid() bool {
 	}
 }
 
+// Defines values for WalletCustody.
+const (
+	WalletCustodyGateway  WalletCustody = "gateway"
+	WalletCustodyOwner    WalletCustody = "owner"
+	WalletCustodyProvider WalletCustody = "provider"
+)
+
+// Valid indicates whether the value is a known member of the WalletCustody enum.
+func (e WalletCustody) Valid() bool {
+	switch e {
+	case WalletCustodyGateway:
+		return true
+	case WalletCustodyOwner:
+		return true
+	case WalletCustodyProvider:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for WithdrawalStatus.
 const (
 	WithdrawalStatusConfirmed WithdrawalStatus = "confirmed"
@@ -382,6 +403,9 @@ type Agent struct {
 
 	// WalletAddress The agent's own wallet, 0x plus 40 hex digits, EIP-55 checksummed.
 	WalletAddress string `json:"wallet_address"`
+
+	// WalletCustody Who holds the wallet's key, fixed when the agent is created. gateway: the gateway holds it and signs. owner: the owner holds it; every purchase waits for a confirmation and withdrawals are refused. provider: the gateway's custody provider holds it and signs when the gateway asks.
+	WalletCustody WalletCustody `json:"wallet_custody"`
 }
 
 // AgentStatus defines model for Agent.Status.
@@ -405,6 +429,9 @@ type AgentCreate struct {
 	// Name 1 to 100 characters.
 	Name  string     `json:"name"`
 	Rules RulesInput `json:"rules"`
+
+	// Wallet Optional. Without it the agent is gateway-held.
+	Wallet *WalletInput `json:"wallet,omitempty"`
 }
 
 // AgentIssuer defines model for AgentIssuer.
@@ -464,6 +491,9 @@ type AgentWithKey struct {
 
 	// WalletAddress The agent's own wallet, 0x plus 40 hex digits, EIP-55 checksummed.
 	WalletAddress string `json:"wallet_address"`
+
+	// WalletCustody Who holds the wallet's key, fixed when the agent is created. gateway: the gateway holds it and signs. owner: the owner holds it; every purchase waits for a confirmation and withdrawals are refused. provider: the gateway's custody provider holds it and signs when the gateway asks.
+	WalletCustody WalletCustody `json:"wallet_custody"`
 }
 
 // AgentWithKeyStatus defines model for AgentWithKey.Status.
@@ -512,8 +542,32 @@ type Credentials struct {
 type Error struct {
 	Message string `json:"message"`
 
-	// Reason One of invalid_request, unauthorized, invalid_credentials, not_found, method_not_allowed, email_taken, agent_closed, idempotency_conflict, precondition_failed, request_too_large, connection_rejected, missing_scope, account_not_single, connection_in_use, issuer_unavailable, no_connection, already_connected, not_connected, issuer_conflict, insufficient_funds, task_open, task_not_open, balance_unavailable, insufficient_wallet_funds, withdrawals_off, webhooks_off, chain_unavailable, internal_error.
+	// Reason One of invalid_request, unauthorized, invalid_credentials, not_found, method_not_allowed, email_taken, agent_closed, idempotency_conflict, precondition_failed, request_too_large, connection_rejected, missing_scope, account_not_single, connection_in_use, issuer_unavailable, no_connection, already_connected, not_connected, issuer_conflict, insufficient_funds, task_open, task_not_open, balance_unavailable, insufficient_wallet_funds, withdrawals_off, webhooks_off, chain_unavailable, wallet_address_taken, custody_not_offered, custody_unavailable, confirm_must_be_always, wallet_not_gateway_held, signature_required, signature_not_expected, signature_invalid, internal_error.
 	Reason string `json:"reason"`
+}
+
+// Event defines model for Event.
+type Event struct {
+	CreatedAt time.Time `json:"created_at"`
+	Data      struct {
+		// Purchase The purchase as the webhook body carries it.
+		Purchase any `json:"purchase"`
+	} `json:"data"`
+	Id openapi_types.UUID `json:"id"`
+
+	// Seq The event's number, an order with gaps.
+	Seq int64 `json:"seq"`
+
+	// Type purchase.awaiting_confirmation, purchase.approved, purchase.declined, purchase.expired, purchase.paid_no_delivery or purchase.refunded.
+	Type string `json:"type"`
+}
+
+// EventPage defines model for EventPage.
+type EventPage struct {
+	Events []Event `json:"events"`
+
+	// NextAfter The after to send next. It never passes an event younger than ten seconds, which a number written just before it may still be waiting behind.
+	NextAfter int64 `json:"next_after"`
 }
 
 // IssuerAmount defines model for IssuerAmount.
@@ -564,10 +618,27 @@ type Owner struct {
 	Id              openapi_types.UUID `json:"id"`
 }
 
+// OwnerSignature The owner's signature of the payment that getPurchasePayment returns, and the expiry it was signed with.
+type OwnerSignature struct {
+	// Signature The 65-byte signature, v 0, 1, 27 or 28.
+	Signature string `json:"signature"`
+
+	// ValidBefore The signed validBefore, in seconds since 1970; 30 to 300 seconds ahead of the gateway's clock.
+	ValidBefore int64 `json:"valid_before"`
+}
+
 // OwnerUpdate defines model for OwnerUpdate.
 type OwnerUpdate struct {
 	// DeliveryAddress Empty, or 0x plus 40 hex digits. All lowercase or all uppercase is accepted and stored checksummed (EIP-55); mixed case must already match the checksum, or the request is a 400.
 	DeliveryAddress string `json:"delivery_address"`
+}
+
+// PaymentTypedData EIP-712 typed data of an EIP-3009 transferWithAuthorization, for eth_signTypedData_v4.
+type PaymentTypedData struct {
+	Domain      map[string]any `json:"domain"`
+	Message     map[string]any `json:"message"`
+	PrimaryType string         `json:"primaryType"`
+	Types       map[string]any `json:"types"`
 }
 
 // Profile defines model for Profile.
@@ -679,7 +750,7 @@ type PurchaseRail string
 // PurchaseSource defines model for Purchase.Source.
 type PurchaseSource string
 
-// PurchaseStatus defines model for Purchase.Status.
+// PurchaseStatus defines model for PurchaseStatus.
 type PurchaseStatus string
 
 // Rules defines model for Rules.
@@ -826,6 +897,18 @@ type WalletBalance struct {
 	Reserved string `json:"reserved"`
 }
 
+// WalletCustody Who holds the wallet's key, fixed when the agent is created. gateway: the gateway holds it and signs. owner: the owner holds it; every purchase waits for a confirmation and withdrawals are refused. provider: the gateway's custody provider holds it and signs when the gateway asks.
+type WalletCustody string
+
+// WalletInput Optional. Without it the agent is gateway-held.
+type WalletInput struct {
+	// Address Required with custody owner and refused with any other kind: the owner's wallet, 0x plus 40 hex digits, all lower case, all upper case or with a valid EIP-55 checksum, and not used by any other agent. With custody owner, rules.confirm must be always, or left out (it then defaults to always). Custody provider needs no address: it asks the configured custody provider for a new account.
+	Address *string `json:"address,omitempty"`
+
+	// Custody Who holds the wallet's key, fixed when the agent is created. gateway: the gateway holds it and signs. owner: the owner holds it; every purchase waits for a confirmation and withdrawals are refused. provider: the gateway's custody provider holds it and signs when the gateway asks.
+	Custody WalletCustody `json:"custody"`
+}
+
 // Webhook defines model for Webhook.
 type Webhook struct {
 	CreatedAt time.Time `json:"created_at"`
@@ -890,11 +973,20 @@ type Issuer = string
 // TaskId defines model for TaskId.
 type TaskId = openapi_types.UUID
 
+// ChainUnavailable defines model for ChainUnavailable.
+type ChainUnavailable = Error
+
+// ConfirmMustBeAlways defines model for ConfirmMustBeAlways.
+type ConfirmMustBeAlways = Error
+
 // ConflictAgentOrKey defines model for ConflictAgentOrKey.
 type ConflictAgentOrKey = Error
 
 // ConflictPurchaseWaiting defines model for ConflictPurchaseWaiting.
 type ConflictPurchaseWaiting = Error
+
+// CustodyUnavailable defines model for CustodyUnavailable.
+type CustodyUnavailable = Error
 
 // IdempotencyConflict defines model for IdempotencyConflict.
 type IdempotencyConflict = Error
@@ -916,6 +1008,9 @@ type NotFound = Error
 
 // RequestTooLarge defines model for RequestTooLarge.
 type RequestTooLarge = Error
+
+// SignatureRefused defines model for SignatureRefused.
+type SignatureRefused = Error
 
 // Unauthorized defines model for Unauthorized.
 type Unauthorized = Error
@@ -1006,6 +1101,9 @@ type RotateAgentKeyParams struct {
 
 // ListAgentPurchasesParams defines parameters for ListAgentPurchases.
 type ListAgentPurchasesParams struct {
+	// Status Only purchases with this status. A value that is not a status is a 400.
+	Status *PurchaseStatus `form:"status,omitempty" json:"status,omitempty"`
+
 	// Limit How many purchases to return, 1 to 100. Defaults to 50.
 	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
 }
@@ -1032,6 +1130,15 @@ type StopTaskParams struct {
 type CreateWithdrawalParams struct {
 	// IdempotencyKey 1 to 255 visible ASCII characters (0x21 to 0x7E, no spaces). Sign-up keys share one namespace, so send a random key such as a UUID. The same key with the same request replays the first reply.
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
+// ListEventsParams defines parameters for ListEvents.
+type ListEventsParams struct {
+	// After Return the events numbered above this. Defaults to 0, the first event.
+	After *int64 `form:"after,omitempty" json:"after,omitempty"`
+
+	// Limit How many events to return, 1 to 100. Defaults to 50.
+	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
 // DeleteIssuerConnectionParams defines parameters for DeleteIssuerConnection.
@@ -1127,6 +1234,9 @@ type UpdateOwnerJSONRequestBody = OwnerUpdate
 // PutProfileJSONRequestBody defines body for PutProfile for application/json ContentType.
 type PutProfileJSONRequestBody = ProfileInput
 
+// ConfirmPurchaseJSONRequestBody defines body for ConfirmPurchase for application/json ContentType.
+type ConfirmPurchaseJSONRequestBody = OwnerSignature
+
 // CreateSessionJSONRequestBody defines body for CreateSession for application/json ContentType.
 type CreateSessionJSONRequestBody = Credentials
 
@@ -1198,6 +1308,9 @@ type ServerInterface interface {
 	// CreateWithdrawal Withdraw USDC from the agent's wallet
 	// (POST /v1/agents/{id}/wallet/withdrawals)
 	CreateWithdrawal(w http.ResponseWriter, r *http.Request, id Id, params CreateWithdrawalParams)
+	// ListEvents Read the signed-in owner's past purchase events
+	// (GET /v1/events)
+	ListEvents(w http.ResponseWriter, r *http.Request, params ListEventsParams)
 	// ListIssuerConnections List the owner's issuer connections
 	// (GET /v1/issuer-connections)
 	ListIssuerConnections(w http.ResponseWriter, r *http.Request)
@@ -1231,6 +1344,9 @@ type ServerInterface interface {
 	// ConfirmPurchase Confirm a purchase that is waiting for the owner
 	// (POST /v1/purchases/{id}/confirm)
 	ConfirmPurchase(w http.ResponseWriter, r *http.Request, id Id, params ConfirmPurchaseParams)
+	// GetPurchasePayment Read the payment an owner-held wallet signs
+	// (GET /v1/purchases/{id}/payment)
+	GetPurchasePayment(w http.ResponseWriter, r *http.Request, id Id)
 	// RejectPurchase Reject a purchase that is waiting for the owner
 	// (POST /v1/purchases/{id}/reject)
 	RejectPurchase(w http.ResponseWriter, r *http.Request, id Id, params RejectPurchaseParams)
@@ -1377,6 +1493,12 @@ func (_ Unimplemented) CreateWithdrawal(w http.ResponseWriter, r *http.Request, 
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
+// ListEvents Read the signed-in owner's past purchase events
+// (GET /v1/events)
+func (_ Unimplemented) ListEvents(w http.ResponseWriter, r *http.Request, params ListEventsParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
 // ListIssuerConnections List the owner's issuer connections
 // (GET /v1/issuer-connections)
 func (_ Unimplemented) ListIssuerConnections(w http.ResponseWriter, r *http.Request) {
@@ -1440,6 +1562,12 @@ func (_ Unimplemented) GetPurchase(w http.ResponseWriter, r *http.Request, id Id
 // ConfirmPurchase Confirm a purchase that is waiting for the owner
 // (POST /v1/purchases/{id}/confirm)
 func (_ Unimplemented) ConfirmPurchase(w http.ResponseWriter, r *http.Request, id Id, params ConfirmPurchaseParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetPurchasePayment Read the payment an owner-held wallet signs
+// (GET /v1/purchases/{id}/payment)
+func (_ Unimplemented) GetPurchasePayment(w http.ResponseWriter, r *http.Request, id Id) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -2186,6 +2314,19 @@ func (siw *ServerInterfaceWrapper) ListAgentPurchases(w http.ResponseWriter, r *
 	// Parameter object where we will unmarshal all parameters from the context
 	var params ListAgentPurchasesParams
 
+	// ------------- Optional query parameter "status" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "status", r.URL.Query(), &params.Status, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "status"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "status", Err: err})
+		}
+		return
+	}
+
 	// ------------- Optional query parameter "limit" -------------
 
 	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
@@ -2475,6 +2616,52 @@ func (siw *ServerInterfaceWrapper) CreateWithdrawal(w http.ResponseWriter, r *ht
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.CreateWithdrawal(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListEvents operation middleware
+func (siw *ServerInterfaceWrapper) ListEvents(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListEventsParams
+
+	// ------------- Optional query parameter "after" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "after", r.URL.Query(), &params.After, runtime.BindQueryParameterOptions{Type: "integer", Format: "int64"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "after"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "after", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListEvents(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -2875,6 +3062,32 @@ func (siw *ServerInterfaceWrapper) ConfirmPurchase(w http.ResponseWriter, r *htt
 	handler.ServeHTTP(w, r)
 }
 
+// GetPurchasePayment operation middleware
+func (siw *ServerInterfaceWrapper) GetPurchasePayment(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id Id
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetPurchasePayment(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // RejectPurchase operation middleware
 func (siw *ServerInterfaceWrapper) RejectPurchase(w http.ResponseWriter, r *http.Request) {
 
@@ -3216,6 +3429,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 		r.Put(options.BaseURL+"/v1/webhook", wrapper.PutWebhook)
 	})
 	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/v1/events", wrapper.ListEvents)
+	})
+	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/v1/agents", wrapper.ListAgents)
 	})
 	r.Group(func(r chi.Router) {
@@ -3283,6 +3499,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/v1/purchases/{id}/confirm", wrapper.ConfirmPurchase)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/v1/purchases/{id}/payment", wrapper.GetPurchasePayment)
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/v1/purchases/{id}/reject", wrapper.RejectPurchase)

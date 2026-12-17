@@ -73,8 +73,12 @@ type Reply struct {
 	Raw   any
 }
 
-// Usage is what a turn consumed. Input counts every input token, cached or not.
-type Usage struct{ InputTokens, OutputTokens int64 }
+// Usage is what a turn consumed. Input counts every input token, cached or not. Unknown means the provider reported
+// no token counts for the turn.
+type Usage struct {
+	InputTokens, OutputTokens int64
+	Unknown                   bool
+}
 
 // Errors a Model returns. Their text is fixed and safe to print.
 var (

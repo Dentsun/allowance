@@ -20,9 +20,12 @@ Each holds at all times and has a test. [`docs/acceptance.md`](docs/acceptance.m
 - Keys, card numbers and secrets are never logged, never returned after creation and never placed in a tool result.
 - A card is sent only to a payment provider on the gateway's own configured list.
 - A purchase that needs its owner's confirmation is never signed or paid without one: the flow parks before signing, and the statement that moves a purchase to paying refuses one with no confirmation (P7).
+- A frozen, closed or expired agent never starts a payment: the flow checks the agent before it signs, sends the owner's profile or asks for a card token, and the statement that moves a purchase to paying refuses one whose agent is not active and unexpired (P8).
+- A payment from an owner-held wallet is sent only with the owner's signature over exactly the reserved amount, the payee and the purchase's one-time number; the gateway checks it before the purchase leaves waiting and never signs for such a wallet (P9).
 
 ## Boundaries
 
 - Money is `int64` micros (1 USD is 1,000,000 micros). No floats. Amounts in JSON are decimal strings with a currency.
 - One owner's data is never readable or changeable by another owner. Every query filters on the owner.
 - Outside effects follow intent before effect: record what is about to happen, then act, with a key the other side can dedupe on.
+- Outside local mode, a URL from the agent or an owner (a seller or shop host the operator did not list, a webhook) goes through the connect-time address check in `internal/netguard`; a URL from the operator's configuration does not (ADRs 0091 and 0098).

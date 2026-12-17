@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/google/uuid"
 
 	"github.com/Dentsun/allowance/internal/api"
@@ -42,6 +44,7 @@ type fakeAPI struct {
 	agentsBad  bool             // makes GET /v1/agents fail
 	profile    api.ProfileInput // what GET /v1/profile answers and PUT /v1/profile stores
 	profileBad bool             // makes GET /v1/profile fail
+	created    []map[string]any // the body of each POST /v1/agents
 }
 
 // profileReply is the API's Profile for p.
@@ -112,6 +115,21 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		_, _ = w.Write([]byte(`[{"id":"0190a000-0000-7000-8000-000000000001","name":"<script>alert(1)</script>","status":"active","wallet_address":"0xabc","key_prefix":"alw_ABCD","rules":{"per_purchase":"1.50","daily":"10.00","any_seller":false,"allowed_sellers":["seller"],"blocked_categories":[],"version":1},"created_at":"2026-12-05T00:00:00Z"}]`))
 	case "POST /v1/agents":
+		f.mu.Lock()
+		f.created = append(f.created, in)
+		f.mu.Unlock()
+		if wallet, _ := in["wallet"].(map[string]any); wallet != nil && wallet["address"] == takenAddress {
+			fail(http.StatusConflict, "wallet_address_taken")
+			return
+		}
+		if in["name"] == providerDownName {
+			fail(http.StatusBadGateway, "custody_unavailable")
+			return
+		}
+		if wallet, _ := in["wallet"].(map[string]any); wallet != nil && wallet["custody"] != "provider" && !common.IsHexAddress(fmt.Sprint(wallet["address"])) {
+			fail(http.StatusBadRequest, "invalid_request")
+			return
+		}
 		if in["name"] == "" {
 			fail(http.StatusBadRequest, "invalid_request")
 			return
@@ -209,7 +227,10 @@ type rig struct {
 	toks *owners.Tokens
 }
 
-func newRig(t *testing.T) *rig {
+func newRig(t *testing.T) *rig { return newRigWith(t, func(*Deps) {}) }
+
+// newRigWith is newRig with opt changing the pages' Deps first.
+func newRigWith(t *testing.T, opt func(*Deps)) *rig {
 	t.Helper()
 	clk := clock.NewFake(time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC))
 	tokens, err := owners.NewTokens([]byte(strings.Repeat("k", 32)), clk)
@@ -217,7 +238,9 @@ func newRig(t *testing.T) *rig {
 		t.Fatal(err)
 	}
 	f := &fakeAPI{tokens: tokens}
-	return &rig{h: New(Deps{API: f, Tokens: tokens, Issuer: "drizzle", IssuerLabel: "Drizzle"}), api: f, clk: clk, toks: tokens}
+	d := Deps{API: f, Tokens: tokens, Issuer: "drizzle", IssuerLabel: "Drizzle"}
+	opt(&d)
+	return &rig{h: New(d), api: f, clk: clk, toks: tokens}
 }
 
 func (g *rig) do(method, path string, form url.Values, cookie *http.Cookie, hdr ...string) *httptest.ResponseRecorder {
@@ -440,11 +463,13 @@ func TestPosts_RefuseACrossSiteOrigin(t *testing.T) {
 	c := g.login(t)
 	before := len(g.api.keys)
 	for path, form := range map[string]url.Values{
-		"/agents":             {"name": {"x"}, "per_purchase": {"1"}, "daily": {"1"}},
-		"/connections":        {"client_id": {"c"}, "client_secret": {"s"}},
-		"/connections/delete": {"idem": {"k"}},
-		"/logout":             nil,
-		"/login":              {"email": {"o@example.com"}, "password": {password}},
+		"/agents":                     {"name": {"x"}, "per_purchase": {"1"}, "daily": {"1"}},
+		"/connections":                {"client_id": {"c"}, "client_secret": {"s"}},
+		"/connections/delete":         {"idem": {"k"}},
+		"/connections/webhook":        {"url": {"https://hooks.example/x"}, "idem": {"k"}},
+		"/connections/webhook/delete": {"idem": {"k"}},
+		"/logout":                     nil,
+		"/login":                      {"email": {"o@example.com"}, "password": {password}},
 	} {
 		rec := g.do(http.MethodPost, path, form, c, "Origin", "https://evil.example", "Sec-Fetch-Site", "cross-site")
 		if rec.Code != http.StatusForbidden {
@@ -649,7 +674,7 @@ func TestPageForms_OversizedBodyRefused(t *testing.T) {
 	cookie := g.login(t)
 	sent := len(g.api.keys)
 	big := url.Values{"email": {strings.Repeat("a", 1<<20+1)}, "idem": {"k"}}
-	for _, path := range []string{"/signup", "/login", "/logout", "/agents", "/connections", "/connections/delete"} {
+	for _, path := range []string{"/signup", "/login", "/logout", "/agents", "/connections", "/connections/delete", "/connections/webhook", "/connections/webhook/delete"} {
 		if rec := g.do(http.MethodPost, path, big, cookie); rec.Code != http.StatusRequestEntityTooLarge {
 			t.Errorf("POST %s over 1 MiB = %d, want 413", path, rec.Code)
 		}

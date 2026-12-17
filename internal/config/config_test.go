@@ -3,7 +3,13 @@ package config_test
 import (
 	"bytes"
 	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/pem"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -36,6 +42,7 @@ func setEnv(t *testing.T, databaseURL, httpPort string) {
 	t.Setenv("ALLOWANCE_CHAIN_RPC_URL", "")
 	t.Setenv("ALLOWANCE_CHAIN_ID", "")
 	t.Setenv("ALLOWANCE_SELLER_HTTP_HOSTS", "")
+	t.Setenv("ALLOWANCE_SELLER_PRIVATE_HOSTS", "")
 	t.Setenv("ALLOWANCE_ENV", "")
 	// Every issuer URL in the shell, not only Drizzle's, so a stray one cannot break each test.
 	for _, kv := range os.Environ() {
@@ -65,6 +72,9 @@ func setEnv(t *testing.T, databaseURL, httpPort string) {
 	t.Setenv("ALLOWANCE_FAUCET_KEY", "")
 	t.Setenv("ALLOWANCE_FAUCET_GRANT", "")
 	t.Setenv("ALLOWANCE_FAUCET_PER_DAY", "")
+	for _, name := range cdpVars {
+		t.Setenv(name, "")
+	}
 	t.Setenv("ALLOWANCE_DATABASE_URL", databaseURL)
 	t.Setenv("ALLOWANCE_HTTP_PORT", httpPort)
 	t.Setenv("ALLOWANCE_JWT_KEY", jwtKey)
@@ -439,6 +449,26 @@ func TestLoadRejectsBadSellerHTTPHosts(t *testing.T) {
 		t.Setenv("ALLOWANCE_SELLER_HTTP_HOSTS", bad)
 		if _, err := config.Load(); err == nil {
 			t.Errorf("ALLOWANCE_SELLER_HTTP_HOSTS=%q was accepted", bad)
+		}
+	}
+}
+
+// ADR 0098: the trusted private seller hosts take the plain-http list's host-name rules and are honoured in production.
+func TestConfig_SellerPrivateHosts(t *testing.T) {
+	setEnv(t, "", "")
+	cfg, err := config.Load()
+	if err != nil || len(cfg.SellerPrivateHosts) != 0 {
+		t.Fatalf("default: %v, %v; want no hosts", cfg.SellerPrivateHosts, err)
+	}
+	t.Setenv("ALLOWANCE_SELLER_PRIVATE_HOSTS", " shop.internal , Seller.Corp ")
+	cfg, err = config.Load()
+	if err != nil || cfg.Env != "production" || fmt.Sprint(cfg.SellerPrivateHosts) != "[shop.internal seller.corp]" {
+		t.Fatalf("production list: env %q, hosts %v, err %v; want [shop.internal seller.corp]", cfg.Env, cfg.SellerPrivateHosts, err)
+	}
+	for _, bad := range []string{"seller:8443", "10.0.0.1", "a b", "seller,,shop", "https://seller", ","} {
+		t.Setenv("ALLOWANCE_SELLER_PRIVATE_HOSTS", bad)
+		if _, err := config.Load(); err == nil || !strings.Contains(err.Error(), "ALLOWANCE_SELLER_PRIVATE_HOSTS") {
+			t.Errorf("ALLOWANCE_SELLER_PRIVATE_HOSTS=%q: err %v, want a refusal that names the variable", bad, err)
 		}
 	}
 }
@@ -1011,6 +1041,209 @@ func TestConfig_ShopURL_OptionalAndChecked(t *testing.T) {
 			}
 			if err != nil || cfg.ShopURL != tc.want {
 				t.Fatalf("ShopURL = %q, %v, want %q", cfg.ShopURL, err, tc.want)
+			}
+		})
+	}
+}
+
+var cdpVars = []string{"ALLOWANCE_CUSTODY_CDP_KEY_ID", "ALLOWANCE_CUSTODY_CDP_KEY_SECRET", "ALLOWANCE_CUSTODY_CDP_WALLET_SECRET", "ALLOWANCE_CUSTODY_CDP_URL"}
+
+type cdpSecrets struct {
+	keyID, keySecret, walletSecret string
+	key                            ed25519.PrivateKey
+	walletKey                      *ecdsa.PrivateKey
+}
+
+// newCDPSecrets makes a fresh API key and wallet secret in the forms CDP hands out: no key literal sits in the repository.
+func newCDPSecrets(t *testing.T) cdpSecrets {
+	t.Helper()
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	walletKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(walletKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cdpSecrets{"organizations/o/apiKeys/k", base64.StdEncoding.EncodeToString(key), base64.StdEncoding.EncodeToString(der), key, walletKey}
+}
+
+func (s cdpSecrets) set(t *testing.T, which ...int) {
+	t.Helper()
+	values := []string{s.keyID, s.keySecret, s.walletSecret}
+	for _, i := range which {
+		t.Setenv(cdpVars[i], values[i])
+	}
+}
+
+func TestConfig_CDP_AllOrNone(t *testing.T) {
+	s := newCDPSecrets(t)
+	setEnv(t, "", "")
+	cfg, err := config.Load()
+	if err != nil || cfg.CustodyCDP != nil {
+		t.Fatalf("none set: %+v, %v; want provider custody off", cfg.CustodyCDP, err)
+	}
+	s.set(t, 0, 1, 2)
+	cfg, err = config.Load()
+	if err != nil || cfg.CustodyCDP == nil {
+		t.Fatalf("all three set: %v", err)
+	}
+	got := cfg.CustodyCDP
+	if got.KeyID != s.keyID || !got.Key.Equal(s.key) || !got.WalletKey.Equal(s.walletKey) || got.URL != "https://api.cdp.coinbase.com/platform" {
+		t.Errorf("parsed %v, want the keys and CDP's own URL", got)
+	}
+	for _, which := range [][]int{{0}, {1}, {2}, {0, 1}, {0, 2}, {1, 2}} {
+		setEnv(t, "", "")
+		s.set(t, which...)
+		if _, err := config.Load(); err == nil {
+			t.Errorf("only %v of the three set: loaded", which)
+		}
+	}
+	setEnv(t, "", "")
+	t.Setenv("ALLOWANCE_CUSTODY_CDP_URL", "https://cdp.example/platform")
+	if _, err := config.Load(); err == nil {
+		t.Error("the URL with no keys loaded, which would leave custody silently off")
+	}
+}
+
+func TestConfig_CDP_RefusedWhenHosted(t *testing.T) {
+	s := newCDPSecrets(t)
+	hosted := func() {
+		setEnv(t, "", "")
+		t.Setenv("ALLOWANCE_HOSTED", "true")
+		t.Setenv("ALLOWANCE_PUBLIC_URL", "https://demo.example")
+	}
+	hosted()
+	if _, err := config.Load(); err != nil {
+		t.Fatalf("hosted with no CDP setting: %v", err)
+	}
+	values := []string{s.keyID, s.keySecret, s.walletSecret, "https://cdp.example/platform"}
+	for i, name := range cdpVars {
+		hosted()
+		t.Setenv(name, values[i])
+		_, err := config.Load()
+		if err == nil || !strings.Contains(err.Error(), name) || strings.Contains(err.Error(), values[i]) {
+			t.Errorf("hosted with %s: %v; want a refusal naming it and not its value", name, err)
+		}
+	}
+	hosted()
+	s.set(t, 0, 1, 2)
+	if _, err := config.Load(); err == nil {
+		t.Error("hosted with every CDP secret: loaded")
+	}
+}
+
+func TestConfig_CDP_SecretsParsedAndNeverPrinted(t *testing.T) {
+	s := newCDPSecrets(t)
+	_, other, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecDER, err := x509.MarshalECPrivateKey(ecKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p384DER, err := x509.MarshalPKCS8PrivateKey(p384)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mismatched := append(append([]byte{}, s.key[:32]...), other[32:]...)
+	for name, bad := range map[string][2]string{
+		"key not base64":    {s.keySecret + "!", s.walletSecret},
+		"key of 32 bytes":   {base64.StdEncoding.EncodeToString(s.key[:32]), s.walletSecret},
+		"key halves differ": {base64.StdEncoding.EncodeToString(mismatched), s.walletSecret},
+		"key is PEM EC":     {string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: ecDER})), s.walletSecret},
+		"wallet not PKCS8":  {s.keySecret, base64.StdEncoding.EncodeToString(ecDER)},
+		"wallet on P-384":   {s.keySecret, base64.StdEncoding.EncodeToString(p384DER)},
+		"wallet not base64": {s.keySecret, "%%%"},
+	} {
+		setEnv(t, "", "")
+		t.Setenv(cdpVars[0], s.keyID)
+		t.Setenv(cdpVars[1], bad[0])
+		t.Setenv(cdpVars[2], bad[1])
+		_, err := config.Load()
+		if err == nil || strings.Contains(err.Error(), bad[0]) || strings.Contains(err.Error(), bad[1]) || strings.Contains(err.Error(), "BEGIN") {
+			t.Errorf("%s: %v; want a fixed refusal", name, err)
+		}
+		if name == "key is PEM EC" && (err == nil || !strings.Contains(err.Error(), "Ed25519")) {
+			t.Errorf("a PEM key's refusal does not say an Ed25519 key is needed: %v", err)
+		}
+	}
+
+	setEnv(t, "", "")
+	s.set(t, 0, 1, 2)
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	outputs := map[string]string{}
+	for name, v := range map[string]any{"config": cfg, "config pointer": &cfg, "cdp": *cfg.CustodyCDP, "cdp pointer": cfg.CustodyCDP} {
+		for _, verb := range []string{"%v", "%+v", "%#v", "%s"} {
+			outputs[name+" "+verb] = fmt.Sprintf(verb, v)
+		}
+		var buf bytes.Buffer
+		slog.New(slog.NewJSONHandler(&buf, nil)).Info("loaded", "v", v)
+		outputs[name+" slog"] = buf.String()
+	}
+	secrets := map[string]string{
+		"key secret": s.keySecret, "wallet secret": s.walletSecret, "key hex": hex.EncodeToString(s.key),
+		"key bytes": strings.Trim(fmt.Sprintf("%d", []byte(s.key)), "[]"), "wallet D": s.walletKey.D.String(), "wallet D hex": s.walletKey.D.Text(16),
+	}
+	for out, text := range outputs {
+		for secret, value := range secrets {
+			if strings.Contains(text, value) {
+				t.Errorf("%s leaks the %s", out, secret)
+			}
+		}
+	}
+	if !strings.Contains(outputs["config %v"], "custody_cdp=on") || !strings.Contains(outputs["config slog"], `"custody_cdp":"on"`) {
+		t.Errorf("the printed config does not say provider custody is on: %s", outputs["config %v"])
+	}
+	setEnv(t, "", "")
+	if cfg, _ := config.Load(); !strings.Contains(cfg.String(), "custody_cdp=off") {
+		t.Errorf("the printed config does not say provider custody is off: %s", cfg)
+	}
+}
+
+func TestConfig_CDP_URL(t *testing.T) {
+	s := newCDPSecrets(t)
+	for _, tc := range []struct {
+		name, env, url, want string
+		bad                  bool
+	}{
+		{name: "http outside local", url: "http://cdp.example/platform", bad: true},
+		{name: "http in local", env: "local", url: "http://cdpfake:8090/platform", want: "http://cdpfake:8090/platform"},
+		{name: "credentials", url: "https://u:p@cdp.example/platform", bad: true}, //nolint:gosec // a test URL, not a credential
+		{name: "query", url: "https://cdp.example/platform?x=1", bad: true},
+		{name: "fragment", url: "https://cdp.example/platform#x", bad: true},
+		{name: "trailing slash", url: "https://cdp.example/platform/", want: "https://cdp.example/platform"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setEnv(t, "", "")
+			s.set(t, 0, 1, 2)
+			t.Setenv("ALLOWANCE_ENV", tc.env)
+			t.Setenv("ALLOWANCE_CUSTODY_CDP_URL", tc.url)
+			cfg, err := config.Load()
+			if tc.bad {
+				if err == nil || !strings.Contains(err.Error(), "ALLOWANCE_CUSTODY_CDP_URL") || strings.Contains(err.Error(), "u:p") {
+					t.Fatalf("%v, want a refusal naming the setting and no credentials", err)
+				}
+				return
+			}
+			if err != nil || cfg.CustodyCDP == nil || cfg.CustodyCDP.URL != tc.want {
+				t.Fatalf("%v %v, want URL %q", cfg.CustodyCDP, err, tc.want)
 			}
 		})
 	}

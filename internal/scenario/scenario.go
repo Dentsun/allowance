@@ -27,6 +27,8 @@ var (
 	fakeOutcomes = []string{"approved", "insufficient_funds", "over_limit", "not_permitted", "restricted", "timeout"}
 	// confirmModes are the owner's confirm settings, and eventTypes the webhook events a delivery step may wait for (ADR 0091).
 	confirmModes = []string{string(api.Never), string(api.Always), string(api.Above)}
+	// custodyKinds are who may hold an agent's wallet key (ADR 0099).
+	custodyKinds = []string{string(api.WalletCustodyGateway), string(api.WalletCustodyOwner), string(api.WalletCustodyProvider)}
 	eventTypes   = []string{events.TypeAwaitingConfirmation, events.TypeApproved, events.TypeDeclined, events.TypeExpired, events.TypePaidNoDelivery, events.TypeRefunded}
 )
 
@@ -54,6 +56,9 @@ type Agent struct {
 	// Fund is minted to the agent's wallet. Empty means an empty wallet.
 	Fund   string `yaml:"fund"`
 	Frozen bool   `yaml:"frozen"`
+	// Custody is who holds the wallet's key: gateway (the default), owner or provider. For owner the harness makes a
+	// throwaway key and gives the gateway its address; for provider the stack's custody provider makes the account.
+	Custody string `yaml:"custody"`
 	// ExpiresIn sets the agent's expiry that long after it is created (a Go duration such as 3s).
 	ExpiresIn string `yaml:"expires_in"`
 	// Card is applied once the agent is connected to the issuer.
@@ -77,7 +82,7 @@ type Rules struct {
 	ConfirmAbove string `yaml:"confirm_above"`
 }
 
-// Step is one thing the harness does. Exactly one of Tool, Fault, Wait, Owner, Issuer, Check, Shop and Delivery is set.
+// Step is one thing the harness does. Exactly one of Tool, Fault, Wait, Owner, Issuer, Check, Shop, Delivery and Provider is set.
 type Step struct {
 	// Agent names who makes the call, or whom an issuer step, a check, an owner confirm or reject or a delivery is about. A call, an owner confirm or reject and a delivery default to the first agent.
 	Agent string         `yaml:"agent"`
@@ -99,6 +104,16 @@ type Step struct {
 	Shop    *ShopAction   `yaml:"shop"`
 	// Delivery reads the sample seller's log for a webhook delivery.
 	Delivery *Delivery `yaml:"delivery"`
+	// Provider counts the custody provider's signatures for the step's agent.
+	Provider *ProviderCheck `yaml:"provider"`
+}
+
+// ProviderCheck waits until the custody provider's fake has signed exactly Signs times for the step's agent's wallet,
+// read from the sample seller's log, which serves the fake. Within (default 30s) bounds the wait for a count that is
+// still short; a count above Signs fails at once.
+type ProviderCheck struct {
+	Signs  *int   `yaml:"signs"`
+	Within string `yaml:"within"`
 }
 
 // Delivery waits until the sample seller's log shows the delivery of Event about the purchase the step's agent made under the
@@ -125,6 +140,15 @@ type OwnerAction struct {
 	// Confirm and Reject answer the purchase the step's agent asked for under that request ID, which must be waiting.
 	Confirm string `yaml:"confirm"`
 	Reject  string `yaml:"reject"`
+	// SignConfirm confirms the purchase the same way for an owner-held wallet: it reads the payment, signs it with the
+	// agent's test key and sends the signature. WrongKey signs with a fresh key that is not the agent's.
+	SignConfirm string `yaml:"sign_confirm"`
+	WrongKey    bool   `yaml:"wrong_key"`
+	// Withdraw asks the gateway to send that many USD from the step's agent's wallet to a fixed address.
+	Withdraw string `yaml:"withdraw"`
+	// Refused says the gateway must refuse a Confirm, SignConfirm or Withdraw with that reason code; the step fails if it
+	// answers another reason or accepts.
+	Refused string `yaml:"refused"`
 	// Webhook sets the owner's webhook to this URL, and keeps the secret the gateway answers with for a delivery step.
 	Webhook string `yaml:"webhook"`
 	// Connect connects the agent to the issuer with Allocation (USD) moved to its card.
@@ -215,6 +239,9 @@ func Parse(data []byte) (*Scenario, error) {
 		if err := a.Rules.checkConfirm(); err != nil {
 			return nil, fmt.Errorf("scenario: agent %s: %w", a.ID, err)
 		}
+		if a.Custody != "" && !slices.Contains(custodyKinds, a.Custody) {
+			return nil, fmt.Errorf("scenario: agent %s: custody is one of %v", a.ID, custodyKinds)
+		}
 	}
 	for i, s := range sc.Steps {
 		if err := s.check(ids, sc.Issuer != nil); err != nil {
@@ -241,8 +268,8 @@ func (r Rules) checkConfirm() error {
 }
 
 func (s Step) check(ids map[string]bool, hasIssuer bool) error {
-	if count(s.Tool != "", s.Fault != nil, s.Wait != "", s.Owner != nil, s.Issuer != nil, s.Check != nil, s.Shop != nil, s.Delivery != nil) != 1 {
-		return errors.New("set exactly one of tool, fault, wait, owner, issuer, check, shop and delivery")
+	if count(s.Tool != "", s.Fault != nil, s.Wait != "", s.Owner != nil, s.Issuer != nil, s.Check != nil, s.Shop != nil, s.Delivery != nil, s.Provider != nil) != 1 {
+		return errors.New("set exactly one of tool, fault, wait, owner, issuer, check, shop, delivery and provider")
 	}
 	if s.Agent != "" && !ids[s.Agent] {
 		return fmt.Errorf("agent %q is not declared", s.Agent)
@@ -260,6 +287,8 @@ func (s Step) check(ids map[string]bool, hasIssuer bool) error {
 		}
 	case s.Delivery != nil:
 		return s.Delivery.check()
+	case s.Provider != nil:
+		return s.Provider.check()
 	case s.Owner != nil:
 		return s.Owner.check(ids)
 	case s.Issuer != nil:
@@ -312,9 +341,32 @@ func (d Delivery) check() error {
 	return nil
 }
 
+func (p ProviderCheck) check() error {
+	if p.Signs == nil || *p.Signs < 0 {
+		return errors.New("provider needs signs, the number of signatures the agent's wallet has had, 0 or more")
+	}
+	if p.Within != "" {
+		if _, err := time.ParseDuration(p.Within); err != nil {
+			return fmt.Errorf("within: %w", err)
+		}
+	}
+	return nil
+}
+
 func (o OwnerAction) check(ids map[string]bool) error {
-	if count(o.Connect != "", o.Disconnect != "", o.NewPair, o.Confirm != "", o.Reject != "", o.Webhook != "") != 1 {
-		return errors.New("owner needs exactly one of connect, disconnect, new_pair, confirm, reject and webhook")
+	if count(o.Connect != "", o.Disconnect != "", o.NewPair, o.Confirm != "", o.Reject != "", o.Webhook != "", o.SignConfirm != "", o.Withdraw != "") != 1 {
+		return errors.New("owner needs exactly one of connect, disconnect, new_pair, confirm, reject, webhook, sign_confirm and withdraw")
+	}
+	switch {
+	case o.WrongKey && o.SignConfirm == "":
+		return errors.New("wrong_key goes only with sign_confirm")
+	case o.Refused != "" && o.Confirm == "" && o.SignConfirm == "" && o.Withdraw == "":
+		return errors.New("refused goes only with confirm, sign_confirm and withdraw")
+	}
+	if o.Withdraw != "" {
+		if _, err := money.Parse(o.Withdraw); err != nil {
+			return fmt.Errorf("withdraw: %w", err)
+		}
 	}
 	if o.Webhook != "" && !strings.HasPrefix(o.Webhook, "http://") && !strings.HasPrefix(o.Webhook, "https://") {
 		return errors.New("webhook is a URL")

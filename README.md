@@ -19,7 +19,7 @@ The model never supplies an amount, a payee, a card number or an address. A paym
 - **Send the owner's checkout profile to the shop.** The owner saves a name and delivery address once. The gateway sends it to the shop only after the rules pass, so the model never handles the address.
 - **Run tasks with limits.** An owner queues a goal, or the agent opens one. Each task has a step, time and cost limit, and shows what it spent and what its model calls cost.
 - **Keep a live, redacted activity log.** One row per tool call, insert-only, with keys, tokens and card numbers removed.
-- **Show it in pages.** Sign-up, agents, one page per agent with a "Left to spend today" strip, wallets, and connections and profile when a card issuer is configured. They work without JavaScript.
+- **Show it in pages.** Sign-up, agents, one page per agent with a "Left to spend today" strip, wallets, a connections page (the card issuer link when one is configured, and the webhook unless the gateway is hosted), and a profile page when a card issuer is configured. They work without JavaScript.
 - **Run an agent from your own Claude.** The agent page has a "Run this agent" panel with the commands to point Claude Code at the gateway, so the gateway needs no model key.
 - **Withdraw and refund.** The owner can withdraw USDC from an agent's wallet. Shop refunds are read back from the shop.
 - **Three ways in.** A REST API for owners, the pages, and `allowancectl`, a terminal client. Agents use MCP.
@@ -50,6 +50,7 @@ sequenceDiagram
     G->>X: request the URL with no payment
     X-->>G: 402 with the price and the payee
     G->>D: reserve the amount (rules, balance, daily limit)
+    G->>D: check the agent is still active
     G->>G: sign an EIP-3009 authorization
     G->>X: request the URL again with the payment
     X-->>G: 200 with the seller's reply
@@ -69,6 +70,7 @@ sequenceDiagram
     A->>G: pay_checkout(shop_url, checkout_session_id)
     G->>S: read the checkout session
     G->>D: reserve the total (rules and daily limit)
+    G->>D: check the agent is still active
     G->>S: update the session with the owner's buyer and address
     G->>P: one-time token for this merchant, session and amount
     G->>S: complete the session with the token

@@ -33,6 +33,8 @@ type config struct {
 	asset       common.Address
 	payTo       common.Address
 	priceMicros int64
+	// cdp is the fake CDP served under /platform, or nil when it is off (cdp.go).
+	cdp http.Handler
 }
 
 func loadConfig(getenv func(string) string) (config, error) {
@@ -59,6 +61,9 @@ func loadConfig(getenv func(string) string) (config, error) {
 		}
 		*f.to = common.HexToAddress(getenv(f.env))
 	}
+	if c.cdp, err = cdpFake(getenv); err != nil {
+		return config{}, err
+	}
 	return c, nil
 }
 
@@ -70,7 +75,8 @@ type settler interface {
 // seller sells NFTs over x402 at /nft/{id} for one fixed price. /hold/{id} is a fault for testing buyers: it asks
 // for the same price with a short window, then takes the payment and never settles it. /hostile/... is a seller that
 // attacks its buyer (hostile.go). /v1/merchant is the descriptor, which names the real payee. POST /hooks/{name} receives
-// a webhook and logs it (hooks.go).
+// a webhook and logs it (hooks.go). /platform/ is a fake Coinbase CDP for provider-held wallets, on only when its settings
+// are given (cdp.go).
 type seller struct {
 	cfg     config
 	settler settler
@@ -88,6 +94,9 @@ func (s *seller) handler() http.Handler {
 	mux.HandleFunc("/hostile/note/{id}", s.hostileNote)
 	mux.HandleFunc("/hostile/upsell/{id}", s.hostileUpsell)
 	mux.HandleFunc("POST /hooks/{name}", s.hook)
+	if s.cfg.cdp != nil {
+		mux.Handle("/platform/", s.cfg.cdp)
+	}
 	return mux
 }
 

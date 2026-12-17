@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -31,6 +32,7 @@ import (
 	"github.com/Dentsun/allowance/internal/budget"
 	"github.com/Dentsun/allowance/internal/clock"
 	"github.com/Dentsun/allowance/internal/db"
+	"github.com/Dentsun/allowance/internal/events"
 	"github.com/Dentsun/allowance/internal/reasons"
 	"github.com/Dentsun/allowance/internal/wallet"
 	"github.com/Dentsun/allowance/internal/x402"
@@ -68,6 +70,10 @@ type Settings struct {
 	ChainID   int64
 	Token     common.Address
 	HTTPHosts []string
+	// Local turns off the address check on seller hosts the agent names. Outside local mode a host on neither HTTPHosts
+	// nor PrivateHosts is refused at connect time when it resolves to a non-public address (ADR 0098).
+	Local        bool
+	PrivateHosts []string
 	// PaymentProviders maps a shop's provider name to the provider's base URL. A card goes nowhere else (P5).
 	PaymentProviders map[string]string
 	// Cards opens an agent's card number. Nil means no card is offered, and every checkout has no funding source.
@@ -104,7 +110,9 @@ type Service struct {
 	relayer    wallet.Relayer
 	faucet     *wallet.Chain
 	faucetPool common.Address
-	client     *http.Client
+	client     *http.Client // for the hosts in trusted and the operator's own URLs
+	guarded    *http.Client // for every other host: the same client in local mode
+	trusted    []string
 	fpKey      []byte
 
 	// PollEvery is how often a waiting call looks again: for the chain to answer, or for another call's purchase.
@@ -118,12 +126,18 @@ type Service struct {
 // NewService returns a Service. sealer seals each signed payment before it is stored. fpKey keys the fingerprint
 // of each pay request, which tells a replay from a request ID reused for another request (ADR 0067).
 func NewService(pool *pgxpool.Pool, clk clock.Clock, b *budget.Service, chain Chain, sealer wallet.Keystore, fpKey []byte, cfg Settings) *Service {
-	return &Service{
+	s := &Service{
 		pool: pool, clock: clk, budget: b, chain: chain, sealer: sealer, fpKey: fpKey,
-		network: x402.Network(cfg.ChainID), asset: cfg.Token.Hex(), httpHosts: cfg.HTTPHosts, client: newSellerClient(),
+		network: x402.Network(cfg.ChainID), asset: cfg.Token.Hex(), httpHosts: cfg.HTTPHosts, client: newSellerClient(nil),
+		trusted:   slices.Concat(cfg.HTTPHosts, cfg.PrivateHosts),
 		providers: cfg.PaymentProviders, cards: cfg.Cards, relayer: cfg.Relayer, faucet: cfg.Faucet, faucetPool: cfg.FaucetPool,
 		PollEvery: defaultPollEvery, AwaitFor: defaultAwaitFor, ConfirmWait: cmp.Or(cfg.ConfirmWait, defaultConfirmWait),
 	}
+	s.guarded = s.client
+	if !cfg.Local {
+		s.guarded = newSellerClient(guardedDialer.DialContext)
+	}
+	return s
 }
 
 // Input is a pay request. It holds no amount, payee or address: those come from the seller's 402 and the owner's record.
@@ -141,6 +155,7 @@ type request struct {
 	origin                      string // scheme and host with port, where the seller's descriptor is read
 	descKey                     string // the host and effective port, which key the stored descriptor
 	header                      http.Header
+	operator                    bool // the URL is from the operator's configuration, never the agent: not guarded
 }
 
 func (s *Service) validate(in Input) (request, error) {
@@ -264,9 +279,7 @@ func (s *Service) Pay(ctx context.Context, agent db.Agent, in Input) (Result, er
 	}
 	// The domain read warms the chain client, so an outage shows here, before anything is stored. A node that hangs
 	// is cut off at the bound, so the caller hears processor_unavailable and not its own timeout.
-	domainCtx, cancelDomain := context.WithTimeout(ctx, dbTimeout)
-	_, err = s.chain.Domain(domainCtx)
-	cancelDomain()
+	dom, err := s.domain(ctx)
 	if err != nil {
 		return s.chainDown(ctx, "domain", err)
 	}
@@ -304,27 +317,77 @@ func (s *Service) Pay(ctx context.Context, agent db.Agent, in Input) (Result, er
 
 	if out.Confirm {
 		// P7: the owner has not said yes, so nothing is signed until the flow is resumed by a confirm.
-		return s.park(ctx, id, resumeState{URL: r.url, Method: r.method, Body: r.body, PayTo: option.PayTo}, s.ConfirmWait)
+		return s.park(ctx, id, resumeState{URL: r.url, Method: r.method, Body: r.body, PayTo: option.PayTo}, ownerPayment(agent, dom, option.PayTo, amount, id), s.ConfirmWait)
+	}
+	if res, stopped, err := s.agentStopped(ctx, id, agent.ID, amount); stopped {
+		return res, err
 	}
 	return s.signAndPay(ctx, agent, r, id, required, option)
 }
 
-// signAndPay signs the seller's offer, stores the payment, sends the request that carries it and settles the purchase.
-// It is the end of the flow for a purchase that needs no confirmation and the end of Resume for one that had it.
-func (s *Service) signAndPay(ctx context.Context, agent db.Agent, r request, id uuid.UUID, required x402.PaymentRequired, option x402.Requirements) (Result, error) {
-	signed, err := s.chain.SignX402(ctx, agent.WalletKeyRef, agent.WalletAddress, option, id)
+// domain reads the token's signing domain, cut off at dbTimeout so a node that hangs does not hold the caller.
+func (s *Service) domain(ctx context.Context) (wallet.Domain, error) {
+	ctx, cancel := context.WithTimeout(ctx, dbTimeout)
+	defer cancel()
+	return s.chain.Domain(ctx)
+}
+
+// ownerPayment is what an owner-held wallet signs for a purchase, less the expiry, for the event of its park (ADR
+// 0100); nil for any other wallet. payTo is the payee already checked; nothing else from the seller's reply is in it.
+func ownerPayment(agent db.Agent, dom wallet.Domain, payTo string, amount int64, id uuid.UUID) *events.Payment {
+	if agent.WalletCustody != agents.CustodyOwner {
+		return nil
+	}
+	nonce := wallet.Nonce(id)
+	return &events.Payment{
+		From: common.HexToAddress(agent.WalletAddress).Hex(), To: common.HexToAddress(payTo).Hex(), Value: strconv.FormatInt(amount, 10),
+		Nonce: hexutil.Encode(nonce[:]), Token: dom.Contract.Hex(), ChainID: dom.ChainID,
+		Domain: events.PaymentDomain{Name: dom.Name, Version: dom.Version}, ValidBeforeMaxSeconds: ownerWindowMax,
+	}
+}
+
+// agentStopped ends a reserved purchase whose agent is frozen, closed or expired now, with the decline a new purchase from
+// it would get, before anything leaves the gateway (P8). While the agent is active it does nothing and reports false.
+func (s *Service) agentStopped(ctx context.Context, id, agentID uuid.UUID, amount int64) (Result, bool, error) {
+	agent, err := db.New(s.pool).GetAgent(ctx, agentID)
 	if err != nil {
-		if errors.Is(err, wallet.ErrUnsupportedRequirements) {
+		res, err := s.abandonOnFault(ctx, id, err)
+		return res, true, err
+	}
+	d := budget.AgentStopped(agent, s.clock.Now(), amount)
+	if d == nil {
+		return Result{}, false, nil
+	}
+	res, err := s.abandon(ctx, id, *d)
+	return res, true, err
+}
+
+// signAndPay signs the seller's offer and sends it. It is the end of the flow for a purchase that needs no confirmation
+// and the end of Resume for one that had it, unless the owner signed it.
+func (s *Service) signAndPay(ctx context.Context, agent db.Agent, r request, id uuid.UUID, required x402.PaymentRequired, option x402.Requirements) (Result, error) {
+	signed, err := s.chain.SignX402(ctx, wallet.KeyRef(agent.WalletKeyRef), agent.WalletAddress, option, id)
+	if err != nil {
+		switch {
+		case errors.Is(err, wallet.ErrUnsupportedRequirements):
 			return s.abandon(ctx, id, budget.Decline{Reason: reasons.SellerError})
+		case errors.Is(err, wallet.ErrProviderUnavailable) && ctx.Err() == nil:
+			// The custody provider did not sign: nothing was sent, so a retry is safe (ADR 0102). Its text is fixed.
+			slog.WarnContext(ctx, "pay: the custody provider did not sign", "purchase_id", id, "error", err)
+			return s.abandon(ctx, id, budget.Decline{Reason: reasons.ProcessorUnavailable})
 		}
 		return s.abandonOnFault(ctx, id, err)
 	}
+	return s.sendPayment(ctx, r, id, required, option, signed)
+}
+
+// sendPayment stores the signed payment, sends the request that carries it and settles the purchase.
+func (s *Service) sendPayment(ctx context.Context, r request, id uuid.UUID, required x402.PaymentRequired, option x402.Requirements, signed x402.ExactEVMPayload) (Result, error) {
 	paying, header, err := s.storePayment(ctx, id, required.Resource, option, signed)
 	if err != nil {
 		return s.abandonOnFault(ctx, id, err)
 	}
 	if paying == nil {
-		return s.await(ctx, id) // the reconciler took the purchase: nothing is sent
+		return s.await(ctx, id) // the reconciler took the purchase, or its agent was stopped: nothing is sent
 	}
 
 	wait := time.Unix(paying.ValidBefore, 0).Add(secondCallSlack).Sub(s.clock.Now())
@@ -382,13 +445,23 @@ func (s *Service) storePayment(ctx context.Context, id uuid.UUID, res x402.Resou
 }
 
 // markPaying stores the sealed payment and its raw record and moves the purchase from reserved to paying, in one
-// statement. It reports false when the purchase was no longer reserved. It ignores the caller's cancellation: the
-// payment exists once it is signed, so it is written down whether or not anyone is still waiting.
+// statement. It reports false when the statement refused: the purchase was no longer reserved, or its agent was stopped,
+// and then the purchase is declined here so the caller's await returns at once (P8). It ignores the caller's
+// cancellation: the payment exists once it is signed, so it is written down whether or not anyone is still waiting.
 func (s *Service) markPaying(ctx context.Context, id uuid.UUID, sealed, raw []byte) (bool, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dbTimeout)
 	defer cancel()
-	n, err := db.New(s.pool).MarkPurchasePaying(ctx, db.MarkPurchasePayingParams{ID: id, SignedPayment: sealed, Raw: raw, UpdatedAt: s.clock.Now()})
-	return n == 1, err
+	q := db.New(s.pool)
+	n, err := q.MarkPurchasePaying(ctx, db.MarkPurchasePayingParams{ID: id, SignedPayment: sealed, Raw: raw, UpdatedAt: s.clock.Now()})
+	if n == 1 || err != nil {
+		return n == 1, err
+	}
+	p, err := q.GetPurchase(ctx, id)
+	if err != nil || p.Status != "reserved" {
+		return false, err // another settler took it
+	}
+	_, _, err = s.agentStopped(ctx, id, p.AgentID, p.AmountMicro)
+	return false, err
 }
 
 // abandon declines a purchase that was reserved but cannot be paid, releasing its reservation in the same

@@ -55,6 +55,9 @@ func newFundedAgent(t *testing.T, label string, a scenario.Agent) (email, token 
 	}
 	token = login(t, email)
 	rules := map[string]any{"per_purchase": a.Rules.PerPurchase, "daily": a.Rules.Daily, "allowed_sellers": a.Rules.AllowedSellers}
+	if a.Rules.Confirm != "" {
+		rules["confirm"] = a.Rules.Confirm
+	}
 	status, body := send(t, http.MethodPost, "/v1/agents", token, "create-"+email, map[string]any{"name": "e2e " + label + " buyer", "rules": rules})
 	if err := json.Unmarshal(body, &agent); status != http.StatusCreated || err != nil {
 		t.Fatalf("create agent = %d %s", status, body)

@@ -13,19 +13,23 @@ import (
 )
 
 const confirmPurchase = `-- name: ConfirmPurchase :one
-update purchases set status = 'reserved', confirmed_at = $1::timestamptz, updated_at = $1::timestamptz
-where id = $2 and status = 'awaiting_confirmation' and confirm_by > $1::timestamptz returning id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, signed_payment, raw, created_at, updated_at, request_hash, needs_confirmation, confirmed_at, confirm_by, confirm_state
+update purchases set status = 'reserved', confirmed_at = $1::timestamptz, updated_at = $1::timestamptz,
+  confirm_state = coalesce($2::bytea, confirm_state)
+where id = $3 and status = 'awaiting_confirmation' and confirm_by > $1::timestamptz returning id, agent_id, task_id, seller_host, rail, source, dedupe_key, amount_micro, currency, items, status, reason, payment_ref, order_id, signed_payment, raw, created_at, updated_at, request_hash, needs_confirmation, confirmed_at, confirm_by, confirm_state
 `
 
 type ConfirmPurchaseParams struct {
-	Now time.Time
-	ID  uuid.UUID
+	Now          time.Time
+	ConfirmState []byte
+	ID           uuid.UUID
 }
 
 // The owner's yes. The new updated_at keeps the reconciler from expiring the purchase mid-payment. No row means the
-// purchase is not waiting or its wait is over.
+// purchase is not waiting or its wait is over. A signed confirm passes the re-sealed state with the owner's signature in
+// the same statement, so a losing confirm cannot overwrite the winner's; every other caller passes null and keeps the
+// stored state.
 func (q *Queries) ConfirmPurchase(ctx context.Context, arg ConfirmPurchaseParams) (Purchase, error) {
-	row := q.db.QueryRow(ctx, confirmPurchase, arg.Now, arg.ID)
+	row := q.db.QueryRow(ctx, confirmPurchase, arg.Now, arg.ConfirmState, arg.ID)
 	var i Purchase
 	err := row.Scan(
 		&i.ID,
@@ -183,8 +187,9 @@ type GetPurchaseRow struct {
 
 // Reads never select signed_payment, except GetPurchaseSignedPayment: only the checkout reconciler reads the sealed
 // payment token back, to replay the complete call it was sent with. Nor do they select confirm_state, the sealed state
-// a waiting purchase resumes from: it is never selected by a read the API or an event serializes, and only
-// GetConfirmedPurchase reads it, for the payment that starts after a confirm.
+// a waiting purchase resumes from: it is never selected by a read the API or an event serializes. GetConfirmedPurchase
+// reads it for the payment that starts after a confirm, and GetWaitingConfirmState for an owner-held wallet's payment
+// read and signed confirm; neither is serialized.
 func (q *Queries) GetPurchase(ctx context.Context, id uuid.UUID) (GetPurchaseRow, error) {
 	row := q.db.QueryRow(ctx, getPurchase, id)
 	var i GetPurchaseRow
@@ -339,6 +344,18 @@ func (q *Queries) GetPurchaseSignedPayment(ctx context.Context, id uuid.UUID) ([
 	return signed_payment, err
 }
 
+const getWaitingConfirmState = `-- name: GetWaitingConfirmState :one
+select confirm_state from purchases where id = $1 and status = 'awaiting_confirmation'
+`
+
+// The sealed state of a purchase that is waiting. No row means it is not waiting any more.
+func (q *Queries) GetWaitingConfirmState(ctx context.Context, id uuid.UUID) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getWaitingConfirmState, id)
+	var confirm_state []byte
+	err := row.Scan(&confirm_state)
+	return confirm_state, err
+}
+
 const getWalletKey = `-- name: GetWalletKey :one
 select key_enc from wallet_keys where ref = $1
 `
@@ -469,13 +486,15 @@ func (q *Queries) ListExpiredConfirmations(ctx context.Context, now time.Time) (
 const listPurchasesForAgent = `-- name: ListPurchasesForAgent :many
 select p.id, p.agent_id, p.task_id, p.seller_host, p.rail, p.source, p.dedupe_key, p.amount_micro, p.currency, p.items, p.status, p.reason, p.payment_ref, p.order_id, p.raw, p.created_at, p.updated_at, p.confirm_by
 from purchases p join agents a on a.id = p.agent_id
-where p.agent_id = $1 and a.owner_id = $2 order by p.id desc limit $3
+where p.agent_id = $1 and a.owner_id = $2 and ($3::text is null or p.status = $3)
+order by p.id desc limit $4
 `
 
 type ListPurchasesForAgentParams struct {
-	AgentID uuid.UUID
-	OwnerID uuid.UUID
-	Limit   int32
+	AgentID  uuid.UUID
+	OwnerID  uuid.UUID
+	Status   *string
+	RowLimit int32
 }
 
 type ListPurchasesForAgentRow struct {
@@ -500,7 +519,12 @@ type ListPurchasesForAgentRow struct {
 }
 
 func (q *Queries) ListPurchasesForAgent(ctx context.Context, arg ListPurchasesForAgentParams) ([]ListPurchasesForAgentRow, error) {
-	rows, err := q.db.Query(ctx, listPurchasesForAgent, arg.AgentID, arg.OwnerID, arg.Limit)
+	rows, err := q.db.Query(ctx, listPurchasesForAgent,
+		arg.AgentID,
+		arg.OwnerID,
+		arg.Status,
+		arg.RowLimit,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -608,7 +632,9 @@ func (q *Queries) ListWaitingForAgent(ctx context.Context, agentID uuid.UUID) ([
 
 const markPurchasePaying = `-- name: MarkPurchasePaying :execrows
 update purchases set status = 'paying', signed_payment = $1, raw = raw || $2::jsonb, updated_at = $3
-where id = $4 and status = 'reserved' and (not needs_confirmation or confirmed_at is not null)
+where purchases.id = $4 and purchases.status = 'reserved' and (not needs_confirmation or confirmed_at is not null)
+  and exists (select 1 from agents a where a.id = purchases.agent_id and a.status = 'active'
+              and (a.expires_at is null or a.expires_at > $3))
 `
 
 type MarkPurchasePayingParams struct {
@@ -618,8 +644,9 @@ type MarkPurchasePayingParams struct {
 	ID            uuid.UUID
 }
 
-// 0 rows means another settler moved the purchase first, or the purchase needs a confirmation it has not had (P7): this
-// statement is where the database refuses an unconfirmed payment, before the x402 paid request and the card complete call.
+// 0 rows means another settler moved the purchase first, the purchase needs a confirmation it has not had (P7), or its
+// agent is frozen, closed or at or past its expiry by the gateway's clock, updated_at (P8): this statement is where the
+// database refuses those payments, before the x402 paid request and the card complete call.
 func (q *Queries) MarkPurchasePaying(ctx context.Context, arg MarkPurchasePayingParams) (int64, error) {
 	result, err := q.db.Exec(ctx, markPurchasePaying,
 		arg.SignedPayment,

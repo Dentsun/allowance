@@ -42,6 +42,8 @@ h1 { margin: 0; font-size: 28px; line-height: 34px; font-weight: 600; letter-spa
 .page { display: flex; flex-direction: column; gap: var(--space-5); }
 .stack { display: flex; flex-direction: column; gap: 10px; }
 .divided { border-top: 1px solid var(--line); padding-top: 20px; gap: var(--space-2); }
+.custody { border: 0; margin: 0; padding: 0; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.custody legend { padding: 0; margin-bottom: 10px; }
 
 /* Panels: one solid surface with a 1px edge; the head is a title over a hairline, with no fill and no icon. */
 .panel { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }

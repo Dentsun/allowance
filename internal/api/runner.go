@@ -5,10 +5,12 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Dentsun/allowance/internal/agents"
@@ -71,6 +73,36 @@ func (s *server) claimTask(w http.ResponseWriter, r *http.Request) {
 		writeInternal(w, r, "claim task", err)
 	default:
 		s.writeTask(w, r, http.StatusOK, t)
+	}
+}
+
+// runnerPurchase is all a runner reads of a purchase: enough to wait for its owner's answer (ADR 0104).
+type runnerPurchase struct {
+	ID        uuid.UUID  `json:"id"`
+	Status    string     `json:"status"`
+	ConfirmBy *time.Time `json:"confirm_by,omitempty"`
+}
+
+// readPurchase answers one of the agent's own purchases; any other is 404. A read: no step, no cost, no activity row.
+func (s *server) readPurchase(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		writeError(w, http.StatusNotFound, reasonNotFound)
+		return
+	}
+	p, err := s.q(r).GetPurchase(r.Context(), id)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows) || err == nil && p.AgentID != agentFrom(r.Context()).ID:
+		writeError(w, http.StatusNotFound, reasonNotFound)
+	case err != nil:
+		writeInternal(w, r, "runner: read purchase", err)
+	default:
+		out := runnerPurchase{ID: p.ID, Status: p.Status}
+		if p.ConfirmBy != nil {
+			by := p.ConfirmBy.UTC()
+			out.ConfirmBy = &by
+		}
+		writeJSON(w, http.StatusOK, out)
 	}
 }
 

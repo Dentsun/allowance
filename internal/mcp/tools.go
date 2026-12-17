@@ -436,7 +436,7 @@ func (d Deps) listPurchases(ctx context.Context, req *sdk.CallToolRequest, in li
 	if limit < 1 || limit > maxLimit {
 		return toolError(msgBadLimit), listOutput{}, nil
 	}
-	rows, err := db.New(d.Pool).ListPurchasesForAgent(ctx, db.ListPurchasesForAgentParams{AgentID: agent.ID, OwnerID: agent.OwnerID, Limit: int32(limit)}) //nolint:gosec // limit is 1 to 50
+	rows, err := db.New(d.Pool).ListPurchasesForAgent(ctx, db.ListPurchasesForAgentParams{AgentID: agent.ID, OwnerID: agent.OwnerID, RowLimit: int32(limit)}) //nolint:gosec // limit is 1 to 50
 	if err != nil {
 		slog.ErrorContext(ctx, "mcp: list_purchases", "agent_id", agent.ID, "error", err)
 		return toolError(msgInternal), listOutput{}, nil

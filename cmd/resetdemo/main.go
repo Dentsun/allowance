@@ -204,7 +204,7 @@ func (sw sweeper) sweep(ctx context.Context, q *db.Queries, deadline time.Time) 
 			From: common.HexToAddress(a.WalletAddress), To: *sw.to, Value: balance, Nonce: wallet.Nonce(uuid.New()),
 			ValidBefore: uint64(deadline.Unix()), //nolint:gosec // a time after 1970
 		}
-		sig, err := sw.chain.SignAuthorization(ctx, a.WalletKeyRef, auth)
+		sig, err := sw.chain.SignAuthorization(ctx, wallet.KeyRef(a.WalletKeyRef), auth)
 		if err != nil {
 			return s, fmt.Errorf("resetdemo: sign a sweep: %w", err)
 		}
