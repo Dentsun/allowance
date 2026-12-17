@@ -55,6 +55,31 @@ func (g runnerRoutes) post(ctx context.Context, path, idemKey string, in, out an
 	return resp.StatusCode, nil
 }
 
+// purchaseState is what GET /runner/purchases/{id} answers (ADR 0104).
+type purchaseState struct {
+	Status    string     `json:"status"`
+	ConfirmBy *time.Time `json:"confirm_by"`
+}
+
+// purchase reads one of the agent's purchases. It takes no step and reports no cost. Any failure is errGateway.
+func (g runnerRoutes) purchase(ctx context.Context, id uuid.UUID) (purchaseState, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, g.base+"/runner/purchases/"+id.String(), nil)
+	if err != nil {
+		return purchaseState{}, errGateway
+	}
+	req.Header.Set("Authorization", "Bearer "+string(g.key))
+	resp, err := g.client.Do(req) //nolint:gosec // the operator names the gateway
+	if err != nil {
+		return purchaseState{}, errGateway
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var p purchaseState
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&p) != nil {
+		return purchaseState{}, errGateway
+	}
+	return p, nil
+}
+
 // claim moves the agent's queued task to running.
 func (g runnerRoutes) claim(ctx context.Context) (api.Task, error) {
 	var t api.Task

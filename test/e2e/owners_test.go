@@ -25,15 +25,24 @@ func baseURL() string {
 // send makes one JSON request to the running gateway and returns the status and body.
 func send(t *testing.T, method, path, token, key string, body any) (int, []byte) {
 	t.Helper()
+	status, out, err := sendCtx(context.Background(), method, path, token, key, body)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+	return status, out
+}
+
+// sendCtx is send for a goroutine other than the test's own, which must not call t.Fatal.
+func sendCtx(ctx context.Context, method, path, token, key string, body any) (int, []byte, error) {
 	var buf bytes.Buffer
 	if body != nil {
 		if err := json.NewEncoder(&buf).Encode(body); err != nil {
-			t.Fatal(err)
+			return 0, nil, err
 		}
 	}
-	req, err := http.NewRequestWithContext(context.Background(), method, baseURL()+path, &buf)
+	req, err := http.NewRequestWithContext(ctx, method, baseURL()+path, &buf)
 	if err != nil {
-		t.Fatal(err)
+		return 0, nil, err
 	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -43,14 +52,11 @@ func send(t *testing.T, method, path, token, key string, body any) (int, []byte)
 	}
 	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req) //nolint:gosec // the host is fixed and the port comes from the test environment
 	if err != nil {
-		t.Fatalf("%s %s: %v", method, path, err)
+		return 0, nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	out, err := io.ReadAll(resp.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return resp.StatusCode, out
+	return resp.StatusCode, out, err
 }
 
 func TestOwnerSignUpLoginAndProfile(t *testing.T) {
