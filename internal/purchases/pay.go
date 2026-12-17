@@ -68,6 +68,10 @@ type Settings struct {
 	ChainID   int64
 	Token     common.Address
 	HTTPHosts []string
+	// Local turns off the address check on seller hosts the agent names. Outside local mode a host on neither HTTPHosts
+	// nor PrivateHosts is refused at connect time when it resolves to a non-public address (ADR 0098).
+	Local        bool
+	PrivateHosts []string
 	// PaymentProviders maps a shop's provider name to the provider's base URL. A card goes nowhere else (P5).
 	PaymentProviders map[string]string
 	// Cards opens an agent's card number. Nil means no card is offered, and every checkout has no funding source.
@@ -104,7 +108,9 @@ type Service struct {
 	relayer    wallet.Relayer
 	faucet     *wallet.Chain
 	faucetPool common.Address
-	client     *http.Client
+	client     *http.Client // for the hosts in trusted and the operator's own URLs
+	guarded    *http.Client // for every other host: the same client in local mode
+	trusted    []string
 	fpKey      []byte
 
 	// PollEvery is how often a waiting call looks again: for the chain to answer, or for another call's purchase.
@@ -118,12 +124,18 @@ type Service struct {
 // NewService returns a Service. sealer seals each signed payment before it is stored. fpKey keys the fingerprint
 // of each pay request, which tells a replay from a request ID reused for another request (ADR 0067).
 func NewService(pool *pgxpool.Pool, clk clock.Clock, b *budget.Service, chain Chain, sealer wallet.Keystore, fpKey []byte, cfg Settings) *Service {
-	return &Service{
+	s := &Service{
 		pool: pool, clock: clk, budget: b, chain: chain, sealer: sealer, fpKey: fpKey,
-		network: x402.Network(cfg.ChainID), asset: cfg.Token.Hex(), httpHosts: cfg.HTTPHosts, client: newSellerClient(),
+		network: x402.Network(cfg.ChainID), asset: cfg.Token.Hex(), httpHosts: cfg.HTTPHosts, client: newSellerClient(nil),
+		trusted:   slices.Concat(cfg.HTTPHosts, cfg.PrivateHosts),
 		providers: cfg.PaymentProviders, cards: cfg.Cards, relayer: cfg.Relayer, faucet: cfg.Faucet, faucetPool: cfg.FaucetPool,
 		PollEvery: defaultPollEvery, AwaitFor: defaultAwaitFor, ConfirmWait: cmp.Or(cfg.ConfirmWait, defaultConfirmWait),
 	}
+	s.guarded = s.client
+	if !cfg.Local {
+		s.guarded = newSellerClient(guardedDialer.DialContext)
+	}
+	return s
 }
 
 // Input is a pay request. It holds no amount, payee or address: those come from the seller's 402 and the owner's record.
@@ -141,6 +153,7 @@ type request struct {
 	origin                      string // scheme and host with port, where the seller's descriptor is read
 	descKey                     string // the host and effective port, which key the stored descriptor
 	header                      http.Header
+	operator                    bool // the URL is from the operator's configuration, never the agent: not guarded
 }
 
 func (s *Service) validate(in Input) (request, error) {

@@ -252,7 +252,7 @@ func run() error {
 	} else {
 		slog.Info("withdrawals on", "relayer_mode", relayer.Mode())
 	}
-	settings := purchases.Settings{ChainID: cfg.ChainID, Token: cfg.TokenAddress, HTTPHosts: cfg.SellerHTTPHosts, PaymentProviders: cfg.PaymentProviders, Cards: agentLinks, Relayer: relayer, ConfirmWait: cfg.ConfirmWait}
+	settings := purchases.Settings{ChainID: cfg.ChainID, Token: cfg.TokenAddress, HTTPHosts: cfg.SellerHTTPHosts, Local: cfg.Env == "local", PrivateHosts: cfg.SellerPrivateHosts, PaymentProviders: cfg.PaymentProviders, Cards: agentLinks, Relayer: relayer, ConfirmWait: cfg.ConfirmWait}
 	// Never log the pool key or its address (ADR 0055). Off, the reconciler fails any grant left pending with pool_empty.
 	var faucet *api.Faucet
 	if cfg.FaucetOn() {

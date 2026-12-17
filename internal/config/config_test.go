@@ -36,6 +36,7 @@ func setEnv(t *testing.T, databaseURL, httpPort string) {
 	t.Setenv("ALLOWANCE_CHAIN_RPC_URL", "")
 	t.Setenv("ALLOWANCE_CHAIN_ID", "")
 	t.Setenv("ALLOWANCE_SELLER_HTTP_HOSTS", "")
+	t.Setenv("ALLOWANCE_SELLER_PRIVATE_HOSTS", "")
 	t.Setenv("ALLOWANCE_ENV", "")
 	// Every issuer URL in the shell, not only Drizzle's, so a stray one cannot break each test.
 	for _, kv := range os.Environ() {
@@ -439,6 +440,26 @@ func TestLoadRejectsBadSellerHTTPHosts(t *testing.T) {
 		t.Setenv("ALLOWANCE_SELLER_HTTP_HOSTS", bad)
 		if _, err := config.Load(); err == nil {
 			t.Errorf("ALLOWANCE_SELLER_HTTP_HOSTS=%q was accepted", bad)
+		}
+	}
+}
+
+// ADR 0098: the trusted private seller hosts take the plain-http list's host-name rules and are honoured in production.
+func TestConfig_SellerPrivateHosts(t *testing.T) {
+	setEnv(t, "", "")
+	cfg, err := config.Load()
+	if err != nil || len(cfg.SellerPrivateHosts) != 0 {
+		t.Fatalf("default: %v, %v; want no hosts", cfg.SellerPrivateHosts, err)
+	}
+	t.Setenv("ALLOWANCE_SELLER_PRIVATE_HOSTS", " shop.internal , Seller.Corp ")
+	cfg, err = config.Load()
+	if err != nil || cfg.Env != "production" || fmt.Sprint(cfg.SellerPrivateHosts) != "[shop.internal seller.corp]" {
+		t.Fatalf("production list: env %q, hosts %v, err %v; want [shop.internal seller.corp]", cfg.Env, cfg.SellerPrivateHosts, err)
+	}
+	for _, bad := range []string{"seller:8443", "10.0.0.1", "a b", "seller,,shop", "https://seller", ","} {
+		t.Setenv("ALLOWANCE_SELLER_PRIVATE_HOSTS", bad)
+		if _, err := config.Load(); err == nil || !strings.Contains(err.Error(), "ALLOWANCE_SELLER_PRIVATE_HOSTS") {
+			t.Errorf("ALLOWANCE_SELLER_PRIVATE_HOSTS=%q: err %v, want a refusal that names the variable", bad, err)
 		}
 	}
 }
