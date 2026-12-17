@@ -69,6 +69,7 @@ type Event struct {
 	NextAttemptAt *time.Time
 	DeliveredAt   *time.Time
 	GaveUpAt      *time.Time
+	Seq           int64
 }
 
 type FaucetDay struct {

@@ -31,6 +31,8 @@ type gateway struct {
 	webhookKeys []string
 	// purchaseCalls is "verb key" for every confirm and reject request, in order.
 	purchaseCalls []string
+	// eventsAfter is the after of every events read, in order.
+	eventsAfter []string
 }
 
 func newGateway(t *testing.T) *gateway {
@@ -105,6 +107,11 @@ func newGateway(t *testing.T) *gateway {
 			return
 		}
 		_, _ = w.Write([]byte(strings.Replace(purchase, "STATUS", "declined", 1)))
+	})
+	mux.HandleFunc("GET /v1/events", func(w http.ResponseWriter, r *http.Request) {
+		g.eventsAfter = append(g.eventsAfter, r.URL.Query().Get("after"))
+		_, _ = w.Write([]byte(`{"events":[{"seq":12,"id":"0190a000-0000-7000-8000-0000000000c1","type":"purchase.approved","created_at":"2030-01-01T00:00:00Z",
+			"data":{"purchase":{"id":"0190a000-0000-7000-8000-0000000000b1","amount":"1.50","currency":"USDC"}}}],"next_after":12}`))
 	})
 	g.Server = httptest.NewServer(mux)
 	t.Cleanup(g.Close)
@@ -199,6 +206,30 @@ func TestWebhook_SetShowRemove(t *testing.T) {
 	for _, bad := range [][]string{{"webhook"}, {"webhook", "set"}, {"webhook", "set", "a", "b"}, {"webhook", "bogus"}, {"webhook", "show", "x"}} {
 		if _, err := do(g, bad...); err == nil || !strings.Contains(err.Error(), "usage") {
 			t.Errorf("%v: err = %v, want the usage", bad, err)
+		}
+	}
+}
+
+func TestEvents_List(t *testing.T) {
+	g := newGateway(t)
+	out, err := do(g, "events", "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"12", "purchase.approved", "0190a000-0000-7000-8000-0000000000b1", "1.50 USDC", "--after 12"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output %q lacks %q", out, want)
+		}
+	}
+	if _, err := do(g, "events", "list", "--after", "40"); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(g.eventsAfter, []string{"0", "40"}) {
+		t.Fatalf("after sent = %v, want 0 then 40", g.eventsAfter)
+	}
+	for _, bad := range [][]string{{"events"}, {"events", "bogus"}, {"events", "list", "x"}, {"events", "list", "--after", "x"}, {"events", "list", "--after", "-1"}} {
+		if _, err := do(g, bad...); err == nil {
+			t.Errorf("%v: want an error", bad)
 		}
 	}
 }

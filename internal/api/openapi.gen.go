@@ -516,6 +516,30 @@ type Error struct {
 	Reason string `json:"reason"`
 }
 
+// Event defines model for Event.
+type Event struct {
+	CreatedAt time.Time `json:"created_at"`
+	Data      struct {
+		// Purchase The purchase as the webhook body carries it.
+		Purchase any `json:"purchase"`
+	} `json:"data"`
+	Id openapi_types.UUID `json:"id"`
+
+	// Seq The event's number, an order with gaps.
+	Seq int64 `json:"seq"`
+
+	// Type purchase.awaiting_confirmation, purchase.approved, purchase.declined, purchase.expired, purchase.paid_no_delivery or purchase.refunded.
+	Type string `json:"type"`
+}
+
+// EventPage defines model for EventPage.
+type EventPage struct {
+	Events []Event `json:"events"`
+
+	// NextAfter The after to send next. It never passes an event younger than ten seconds, which a number written just before it may still be waiting behind.
+	NextAfter int64 `json:"next_after"`
+}
+
 // IssuerAmount defines model for IssuerAmount.
 type IssuerAmount struct {
 	// Amount USD, a decimal string in whole cents, above zero.
@@ -1034,6 +1058,15 @@ type CreateWithdrawalParams struct {
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
 }
 
+// ListEventsParams defines parameters for ListEvents.
+type ListEventsParams struct {
+	// After Return the events numbered above this. Defaults to 0, the first event.
+	After *int64 `form:"after,omitempty" json:"after,omitempty"`
+
+	// Limit How many events to return, 1 to 100. Defaults to 50.
+	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
 // DeleteIssuerConnectionParams defines parameters for DeleteIssuerConnection.
 type DeleteIssuerConnectionParams struct {
 	// IdempotencyKey 1 to 255 visible ASCII characters (0x21 to 0x7E, no spaces). Sign-up keys share one namespace, so send a random key such as a UUID. The same key with the same request replays the first reply.
@@ -1198,6 +1231,9 @@ type ServerInterface interface {
 	// CreateWithdrawal Withdraw USDC from the agent's wallet
 	// (POST /v1/agents/{id}/wallet/withdrawals)
 	CreateWithdrawal(w http.ResponseWriter, r *http.Request, id Id, params CreateWithdrawalParams)
+	// ListEvents Read the signed-in owner's past purchase events
+	// (GET /v1/events)
+	ListEvents(w http.ResponseWriter, r *http.Request, params ListEventsParams)
 	// ListIssuerConnections List the owner's issuer connections
 	// (GET /v1/issuer-connections)
 	ListIssuerConnections(w http.ResponseWriter, r *http.Request)
@@ -1374,6 +1410,12 @@ func (_ Unimplemented) ListWithdrawals(w http.ResponseWriter, r *http.Request, i
 // CreateWithdrawal Withdraw USDC from the agent's wallet
 // (POST /v1/agents/{id}/wallet/withdrawals)
 func (_ Unimplemented) CreateWithdrawal(w http.ResponseWriter, r *http.Request, id Id, params CreateWithdrawalParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ListEvents Read the signed-in owner's past purchase events
+// (GET /v1/events)
+func (_ Unimplemented) ListEvents(w http.ResponseWriter, r *http.Request, params ListEventsParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -2484,6 +2526,52 @@ func (siw *ServerInterfaceWrapper) CreateWithdrawal(w http.ResponseWriter, r *ht
 	handler.ServeHTTP(w, r)
 }
 
+// ListEvents operation middleware
+func (siw *ServerInterfaceWrapper) ListEvents(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListEventsParams
+
+	// ------------- Optional query parameter "after" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "after", r.URL.Query(), &params.After, runtime.BindQueryParameterOptions{Type: "integer", Format: "int64"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "after"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "after", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListEvents(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ListIssuerConnections operation middleware
 func (siw *ServerInterfaceWrapper) ListIssuerConnections(w http.ResponseWriter, r *http.Request) {
 
@@ -3214,6 +3302,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Put(options.BaseURL+"/v1/webhook", wrapper.PutWebhook)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/v1/events", wrapper.ListEvents)
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/v1/agents", wrapper.ListAgents)

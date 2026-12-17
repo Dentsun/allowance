@@ -12,6 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/pressly/goose/v3"
 
 	"github.com/Dentsun/allowance/db/migrations"
 	"github.com/Dentsun/allowance/internal/dbtest"
@@ -194,6 +196,78 @@ func TestMigrations_OwnerProfilesCountryCheck(t *testing.T) {
 		if _, err := pool.Exec(ctx, upsert, ownerID, good); err != nil {
 			t.Errorf("country %q: %v", good, err)
 		}
+	}
+}
+
+// ADR 0097: the migration numbers the events already written in their old delivery order (created_at, then ID), and
+// an event written after it gets a higher number.
+func TestMigration_EventSeq_BackfillsInOldOrder(t *testing.T) {
+	ctx := context.Background()
+	pool := dbtest.New(t)
+	if _, err := pool.Exec(ctx, `drop schema public cascade; create schema public;`); err != nil {
+		t.Fatal(err)
+	}
+	sqlDB := stdlib.OpenDBFromPool(pool)
+	defer func() { _ = sqlDB.Close() }()
+	p, err := goose.NewProvider(goose.DialectPostgres, sqlDB, migrations.FS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.UpTo(ctx, 12); err != nil {
+		t.Fatal(err)
+	}
+	var purchase string
+	err = pool.QueryRow(ctx, `with o as (insert into owners (email, password_hash) values ('a@b.co', 'x') returning id),
+		a as (insert into agents (owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref)
+			select id, 'bot', '\x01', 'alw_', '0x01', 'ref' from o returning id)
+		insert into purchases (agent_id, seller_host, rail, source, dedupe_key, amount_micro, currency, status)
+		select id, 'shop.test', 'x402', 'wallet', 'k1', 1, 'USD', 'approved' from a returning id`).Scan(&purchase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Written in an order that is neither the ID order nor the time order; two share a time, so the ID breaks the tie.
+	rows := []struct{ id, typ, at string }{
+		{"00000000-0000-7000-8000-000000000003", "purchase.approved", "2026-01-01T00:00:02Z"},
+		{"00000000-0000-7000-8000-000000000001", "purchase.declined", "2026-01-01T00:00:03Z"},
+		{"00000000-0000-7000-8000-000000000004", "purchase.expired", "2026-01-01T00:00:01Z"},
+		{"00000000-0000-7000-8000-000000000002", "purchase.refunded", "2026-01-01T00:00:02Z"},
+	}
+	for _, r := range rows {
+		if _, err := pool.Exec(ctx, `insert into events (id, owner_id, agent_id, purchase_id, type, payload, created_at)
+			select $1, a.owner_id, a.id, p.id, $2, '{}', $3 from purchases p join agents a on a.id = p.agent_id where p.id = $4`,
+			r.id, r.typ, r.at, purchase); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := p.UpTo(ctx, 13); err != nil {
+		t.Fatal(err)
+	}
+	seqRows, err := pool.Query(ctx, `select type from events order by seq`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := pgx.CollectRows(seqRows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"purchase.expired", "purchase.refunded", "purchase.approved", "purchase.declined"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("seq order = %v, want %v", got, want)
+	}
+	if n := dbtest.Count(t, pool, `select count(*) from events where seq between 1 and 4`); n != 4 {
+		t.Fatalf("%d events numbered 1 to 4, want 4", n)
+	}
+	var next int64
+	if err := pool.QueryRow(ctx, `insert into events (owner_id, agent_id, purchase_id, type, payload)
+		select a.owner_id, a.id, p.id, 'purchase.awaiting_confirmation', '{}' from purchases p join agents a on a.id = p.agent_id
+		where p.id = $1 returning seq`, purchase).Scan(&next); err != nil {
+		t.Fatal(err)
+	}
+	if next != 5 {
+		t.Fatalf("the next event got seq %d, want 5", next)
+	}
+	if _, err := pool.Exec(ctx, `update events set seq = 9 where seq = 5`); sqlState(err) != "428C9" {
+		t.Fatalf("writing seq: %v, want it refused (generated always)", err)
 	}
 }
 
