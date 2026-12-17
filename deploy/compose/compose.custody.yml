@@ -1,0 +1,29 @@
+# Provider custody for the end-to-end suite (ADRs 0085 and 0102). It turns on the gateway's Coinbase CDP adapter and
+# points it at the fake CDP the sample seller serves under /platform (examples/seller), so B28 can run a provider-held
+# wallet with no account, key or network. make test-e2e layers it on compose.yml; give make down the same value if you
+# bring the stack up by hand:
+#   make up COMPOSE_EXTRA=deploy/compose/compose.custody.yml
+# It adds no service. The default quickstart stack does not have it, and the hosted override must not (a hosted
+# gateway refuses provider custody).
+#
+# The two secrets are throwaway keys made for this file. They open nothing, and only the fake in the seller knows the
+# matching public halves, so gitleaks is told to pass them. Never put a real CDP key here.
+x-fake-cdp:
+  key-id: &cdp-key-id "organizations/e2e-fake/apiKeys/e2e-fake"
+  key-secret: &cdp-key-secret "8pn9fOk+xp8Hc71d36Var4g8Z/olNWYLz6FAYJ6lImHxQNsYQf78soeWK1bKdg21jTUMoMQmyKD/qKnRo1cRdg==" # gitleaks:allow
+  wallet-secret: &cdp-wallet-secret "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgVCErL8DrSNyvwiRbyp+HpXdKEkFc0AQ8fvr3ZczHP5ShRANCAATp8kaIoOLYAOXg/ezmoarJGfZPB/Mc/o+tJGbRjaEPLbPgupvsfwubQa+PprAnJpmS3qMiEWA0ii1fFiFm5PYz" # gitleaks:allow
+
+services:
+  gateway:
+    environment:
+      ALLOWANCE_CUSTODY_CDP_KEY_ID: *cdp-key-id
+      ALLOWANCE_CUSTODY_CDP_KEY_SECRET: *cdp-key-secret
+      ALLOWANCE_CUSTODY_CDP_WALLET_SECRET: *cdp-wallet-secret
+      # Plain http is allowed because the stack is ALLOWANCE_ENV=local. The /platform prefix stays: the fake checks the tokens' uri.
+      ALLOWANCE_CUSTODY_CDP_URL: http://seller:8080/platform
+
+  seller:
+    environment:
+      SELLER_CDP_KEY_ID: *cdp-key-id
+      SELLER_CDP_KEY_SECRET: *cdp-key-secret
+      SELLER_CDP_WALLET_SECRET: *cdp-wallet-secret

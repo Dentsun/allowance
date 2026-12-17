@@ -17,12 +17,17 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/google/uuid"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Dentsun/allowance/internal/api"
 	"github.com/Dentsun/allowance/internal/devchain/devchaintest"
+	"github.com/Dentsun/allowance/internal/wallet"
 )
 
 type payIn struct {
@@ -64,6 +69,50 @@ type fakeGateway struct {
 	profiles []api.ProfileInput
 	// agentBodies records each POST /v1/agents body; purchaseCalls each confirm or reject; webhooks each PUT /v1/webhook body.
 	agentBodies, purchaseCalls, webhooks []string
+	// ownerAddress is the wallet of the last owner-held agent created. While it is set a confirm must carry a signature
+	// by it over the payment the fake served (confirmResults records each answer), and withdrawals are refused unless
+	// withdrawalsAccepted.
+	ownerAddress        string
+	confirmResults      []string
+	withdrawals         []string
+	withdrawalsAccepted bool
+}
+
+// payee and price are the payment the fake gateway asks an owner-held wallet to sign.
+var payee = common.HexToAddress("0x70997970C51812dc3A010C7d01b50e0d17dc79C8")
+
+const price = 1_500_000
+
+func (g *fakeGateway) domain() wallet.Domain {
+	return wallet.Domain{Name: "USDC", Version: "2", ChainID: 31337, Contract: common.HexToAddress(mockUSDC)}
+}
+
+// answerConfirm is the gateway's answer to a confirm: with no owner-held agent it accepts everything; with one it
+// wants the owner's signature, as the real gateway does.
+func (g *fakeGateway) answerConfirm(purchase uuid.UUID, body []byte) (status int, reason string) {
+	if g.ownerAddress == "" {
+		return http.StatusAccepted, ""
+	}
+	var in api.OwnerSignature
+	if len(body) == 0 {
+		return http.StatusUnprocessableEntity, "signature_required"
+	}
+	if json.Unmarshal(body, &in) != nil {
+		return http.StatusBadRequest, "invalid_request"
+	}
+	sig, err := hexutil.Decode(in.Signature)
+	if err != nil || len(sig) != 65 || sig[64] < 27 {
+		return http.StatusUnprocessableEntity, "signature_invalid"
+	}
+	sig[64] -= 27
+	a := wallet.NewAuthorization(common.HexToAddress(g.ownerAddress), payee, price, purchase)
+	a.ValidBefore = uint64(in.ValidBefore) //nolint:gosec // a test time
+	digest := g.domain().Digest(a)
+	pub, err := crypto.SigToPub(digest[:], sig)
+	if err != nil || crypto.PubkeyToAddress(*pub) != common.HexToAddress(g.ownerAddress) || in.ValidBefore < time.Now().Unix()+30 || in.ValidBefore > time.Now().Unix()+300 {
+		return http.StatusUnprocessableEntity, "signature_invalid"
+	}
+	return http.StatusAccepted, ""
 }
 
 // purchaseOf is the purchase ID the fake pay tool gives a request ID.
@@ -101,20 +150,27 @@ func newFakeGateway(t *testing.T, opts ...func(*fakeGateway)) *fakeGateway {
 		_, _ = w.Write([]byte(`{}`))
 	})
 	mux.HandleFunc("POST /v1/agents", func(w http.ResponseWriter, r *http.Request) {
-		var in struct{ Name string }
+		var in struct {
+			Name   string
+			Wallet struct{ Address string }
+		}
 		raw, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(raw, &in)
+		address := "0x70997970C51812dc3A010C7d01b50e0d17dc79C8"
 		g.mu.Lock()
 		g.agentBodies = append(g.agentBodies, string(raw))
 		g.created = append(g.created, in.Name)
 		n := len(g.created)
+		if in.Wallet.Address != "" {
+			address, g.ownerAddress = in.Wallet.Address, in.Wallet.Address
+		}
 		g.mu.Unlock()
 		if n == g.failCreateAt {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
 		w.WriteHeader(http.StatusCreated)
-		_, _ = fmt.Fprintf(w, `{"id":"0190a000-0000-7000-8000-00000000000%d","key":"alw_key%d","wallet_address":"0x70997970C51812dc3A010C7d01b50e0d17dc79C8"}`, n, n)
+		_, _ = fmt.Fprintf(w, `{"id":"0190a000-0000-7000-8000-00000000000%d","key":"alw_key%d","wallet_address":%q}`, n, n, address)
 	})
 	mux.HandleFunc("PATCH /v1/agents/{id}", func(w http.ResponseWriter, _ *http.Request) {
 		g.mu.Lock()
@@ -124,13 +180,49 @@ func newFakeGateway(t *testing.T, opts ...func(*fakeGateway)) *fakeGateway {
 	})
 	for _, verb := range []string{"confirm", "reject"} {
 		mux.HandleFunc("POST /v1/purchases/{id}/"+verb, func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			id, _ := uuid.Parse(r.PathValue("id"))
+			status, reason := http.StatusAccepted, ""
+			if verb == "confirm" {
+				status, reason = g.answerConfirm(id, raw)
+			}
 			g.mu.Lock()
-			g.purchaseCalls = append(g.purchaseCalls, verb+" "+r.PathValue("id"))
+			call := verb + " " + r.PathValue("id")
+			if len(raw) > 0 {
+				call += " " + string(raw)
+			}
+			g.purchaseCalls = append(g.purchaseCalls, call)
+			if verb == "confirm" {
+				g.confirmResults = append(g.confirmResults, strings.TrimSpace(fmt.Sprint(status, " ", reason)))
+			}
 			g.mu.Unlock()
-			w.WriteHeader(http.StatusAccepted)
+			w.WriteHeader(status)
+			if reason != "" {
+				_, _ = fmt.Fprintf(w, `{"reason":%q}`, reason)
+				return
+			}
 			_, _ = w.Write([]byte(`{}`))
 		})
 	}
+	mux.HandleFunc("GET /v1/purchases/{id}/payment", func(w http.ResponseWriter, r *http.Request) {
+		id, _ := uuid.Parse(r.PathValue("id"))
+		a := wallet.NewAuthorization(common.HexToAddress(g.ownerAddress), payee, price, id)
+		a.ValidBefore = uint64(time.Now().Unix() + 300) //nolint:gosec // a test time
+		_ = json.NewEncoder(w).Encode(g.domain().TypedData(a))
+	})
+	mux.HandleFunc("POST /v1/agents/{id}/wallet/withdrawals", func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		g.mu.Lock()
+		g.withdrawals = append(g.withdrawals, string(raw))
+		g.mu.Unlock()
+		if !g.withdrawalsAccepted {
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"reason":"wallet_not_gateway_held"}`))
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte(`{}`))
+	})
 	mux.HandleFunc("PUT /v1/webhook", func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		g.mu.Lock()
