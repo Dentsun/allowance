@@ -50,6 +50,8 @@ type server struct {
 	loginEmailLimit *ratelimit.Limiter
 	resumePayment   func(uuid.UUID) bool
 	realMoney       bool
+	// custody makes provider-held agents' accounts; nil means provider custody is not offered.
+	custody ProviderCustody
 }
 
 func (s *server) q(r *http.Request) *db.Queries {

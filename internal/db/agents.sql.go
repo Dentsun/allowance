@@ -27,8 +27,9 @@ func (q *Queries) AddAllowedSeller(ctx context.Context, arg AddAllowedSellerPara
 }
 
 const createAgent = `-- name: CreateAgent :one
-insert into agents (owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, wallet_custody, expires_at)
-values ($1, $2, $3, $4, $5, $6, $7, $8) returning id, owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, status, expires_at, created_at, wallet_custody
+insert into agents (owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, wallet_custody, expires_at, id)
+values ($1, $2, $3, $4, $5, $6, $7, $8,
+  coalesce($9::uuid, uuidv7())) returning id, owner_id, name, key_hash, key_prefix, wallet_address, wallet_key_ref, status, expires_at, created_at, wallet_custody
 `
 
 type CreateAgentParams struct {
@@ -40,8 +41,10 @@ type CreateAgentParams struct {
 	WalletKeyRef  *string
 	WalletCustody string
 	ExpiresAt     *time.Time
+	ID            *uuid.UUID
 }
 
+// id is optional: a provider-held agent's ID is made first, to name its account at the provider (ADR 0102).
 func (q *Queries) CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent, error) {
 	row := q.db.QueryRow(ctx, createAgent,
 		arg.OwnerID,
@@ -52,6 +55,7 @@ func (q *Queries) CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent
 		arg.WalletKeyRef,
 		arg.WalletCustody,
 		arg.ExpiresAt,
+		arg.ID,
 	)
 	var i Agent
 	err := row.Scan(

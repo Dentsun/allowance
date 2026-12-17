@@ -404,7 +404,7 @@ type Agent struct {
 	// WalletAddress The agent's own wallet, 0x plus 40 hex digits, EIP-55 checksummed.
 	WalletAddress string `json:"wallet_address"`
 
-	// WalletCustody Who holds the wallet's key, fixed when the agent is created. gateway: the gateway holds it and signs. owner: the owner holds it; every purchase waits for a confirmation and withdrawals are refused. provider: a key custody provider holds it (not offered yet).
+	// WalletCustody Who holds the wallet's key, fixed when the agent is created. gateway: the gateway holds it and signs. owner: the owner holds it; every purchase waits for a confirmation and withdrawals are refused. provider: the gateway's custody provider holds it and signs when the gateway asks.
 	WalletCustody WalletCustody `json:"wallet_custody"`
 }
 
@@ -492,7 +492,7 @@ type AgentWithKey struct {
 	// WalletAddress The agent's own wallet, 0x plus 40 hex digits, EIP-55 checksummed.
 	WalletAddress string `json:"wallet_address"`
 
-	// WalletCustody Who holds the wallet's key, fixed when the agent is created. gateway: the gateway holds it and signs. owner: the owner holds it; every purchase waits for a confirmation and withdrawals are refused. provider: a key custody provider holds it (not offered yet).
+	// WalletCustody Who holds the wallet's key, fixed when the agent is created. gateway: the gateway holds it and signs. owner: the owner holds it; every purchase waits for a confirmation and withdrawals are refused. provider: the gateway's custody provider holds it and signs when the gateway asks.
 	WalletCustody WalletCustody `json:"wallet_custody"`
 }
 
@@ -542,7 +542,7 @@ type Credentials struct {
 type Error struct {
 	Message string `json:"message"`
 
-	// Reason One of invalid_request, unauthorized, invalid_credentials, not_found, method_not_allowed, email_taken, agent_closed, idempotency_conflict, precondition_failed, request_too_large, connection_rejected, missing_scope, account_not_single, connection_in_use, issuer_unavailable, no_connection, already_connected, not_connected, issuer_conflict, insufficient_funds, task_open, task_not_open, balance_unavailable, insufficient_wallet_funds, withdrawals_off, webhooks_off, chain_unavailable, wallet_address_taken, custody_not_offered, confirm_must_be_always, wallet_not_gateway_held, signature_required, signature_not_expected, signature_invalid, internal_error.
+	// Reason One of invalid_request, unauthorized, invalid_credentials, not_found, method_not_allowed, email_taken, agent_closed, idempotency_conflict, precondition_failed, request_too_large, connection_rejected, missing_scope, account_not_single, connection_in_use, issuer_unavailable, no_connection, already_connected, not_connected, issuer_conflict, insufficient_funds, task_open, task_not_open, balance_unavailable, insufficient_wallet_funds, withdrawals_off, webhooks_off, chain_unavailable, wallet_address_taken, custody_not_offered, custody_unavailable, confirm_must_be_always, wallet_not_gateway_held, signature_required, signature_not_expected, signature_invalid, internal_error.
 	Reason string `json:"reason"`
 }
 
@@ -897,15 +897,15 @@ type WalletBalance struct {
 	Reserved string `json:"reserved"`
 }
 
-// WalletCustody Who holds the wallet's key, fixed when the agent is created. gateway: the gateway holds it and signs. owner: the owner holds it; every purchase waits for a confirmation and withdrawals are refused. provider: a key custody provider holds it (not offered yet).
+// WalletCustody Who holds the wallet's key, fixed when the agent is created. gateway: the gateway holds it and signs. owner: the owner holds it; every purchase waits for a confirmation and withdrawals are refused. provider: the gateway's custody provider holds it and signs when the gateway asks.
 type WalletCustody string
 
 // WalletInput Optional. Without it the agent is gateway-held.
 type WalletInput struct {
-	// Address Required with custody owner and refused with any other kind: the owner's wallet, 0x plus 40 hex digits, all lower case, all upper case or with a valid EIP-55 checksum, and not used by any other agent. With custody owner, rules.confirm must be always, or left out (it then defaults to always).
+	// Address Required with custody owner and refused with any other kind: the owner's wallet, 0x plus 40 hex digits, all lower case, all upper case or with a valid EIP-55 checksum, and not used by any other agent. With custody owner, rules.confirm must be always, or left out (it then defaults to always). Custody provider needs no address: it asks the configured custody provider for a new account.
 	Address *string `json:"address,omitempty"`
 
-	// Custody Who holds the wallet's key, fixed when the agent is created. gateway: the gateway holds it and signs. owner: the owner holds it; every purchase waits for a confirmation and withdrawals are refused. provider: a key custody provider holds it (not offered yet).
+	// Custody Who holds the wallet's key, fixed when the agent is created. gateway: the gateway holds it and signs. owner: the owner holds it; every purchase waits for a confirmation and withdrawals are refused. provider: the gateway's custody provider holds it and signs when the gateway asks.
 	Custody WalletCustody `json:"custody"`
 }
 
@@ -984,6 +984,9 @@ type ConflictAgentOrKey = Error
 
 // ConflictPurchaseWaiting defines model for ConflictPurchaseWaiting.
 type ConflictPurchaseWaiting = Error
+
+// CustodyUnavailable defines model for CustodyUnavailable.
+type CustodyUnavailable = Error
 
 // IdempotencyConflict defines model for IdempotencyConflict.
 type IdempotencyConflict = Error

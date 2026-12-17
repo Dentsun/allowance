@@ -122,7 +122,11 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(http.StatusConflict, "wallet_address_taken")
 			return
 		}
-		if wallet, _ := in["wallet"].(map[string]any); wallet != nil && !common.IsHexAddress(fmt.Sprint(wallet["address"])) {
+		if in["name"] == providerDownName {
+			fail(http.StatusBadGateway, "custody_unavailable")
+			return
+		}
+		if wallet, _ := in["wallet"].(map[string]any); wallet != nil && wallet["custody"] != "provider" && !common.IsHexAddress(fmt.Sprint(wallet["address"])) {
 			fail(http.StatusBadRequest, "invalid_request")
 			return
 		}
@@ -223,7 +227,10 @@ type rig struct {
 	toks *owners.Tokens
 }
 
-func newRig(t *testing.T) *rig {
+func newRig(t *testing.T) *rig { return newRigWith(t, func(*Deps) {}) }
+
+// newRigWith is newRig with opt changing the pages' Deps first.
+func newRigWith(t *testing.T, opt func(*Deps)) *rig {
 	t.Helper()
 	clk := clock.NewFake(time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC))
 	tokens, err := owners.NewTokens([]byte(strings.Repeat("k", 32)), clk)
@@ -231,7 +238,9 @@ func newRig(t *testing.T) *rig {
 		t.Fatal(err)
 	}
 	f := &fakeAPI{tokens: tokens}
-	return &rig{h: New(Deps{API: f, Tokens: tokens, Issuer: "drizzle", IssuerLabel: "Drizzle"}), api: f, clk: clk, toks: tokens}
+	d := Deps{API: f, Tokens: tokens, Issuer: "drizzle", IssuerLabel: "Drizzle"}
+	opt(&d)
+	return &rig{h: New(d), api: f, clk: clk, toks: tokens}
 }
 
 func (g *rig) do(method, path string, form url.Values, cookie *http.Cookie, hdr ...string) *httptest.ResponseRecorder {

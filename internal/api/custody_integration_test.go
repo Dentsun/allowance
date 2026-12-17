@@ -9,9 +9,15 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Dentsun/allowance/internal/api"
+	"github.com/Dentsun/allowance/internal/clock"
 	"github.com/Dentsun/allowance/internal/dbtest"
+	"github.com/Dentsun/allowance/internal/wallet/cdp"
+	"github.com/Dentsun/allowance/internal/wallet/cdp/cdpfake"
 )
 
 // ADR 0099: the custody kind is fixed on the agent. An owner-held agent's wallet is the owner's address; the gateway
@@ -176,6 +182,108 @@ func TestCreateAgent_Custody_Concurrent(t *testing.T) {
 	}
 	if n := e.count("select count(*) from wallet_keys"); n != 0 {
 		t.Errorf("%d wallet key rows, want none", n)
+	}
+}
+
+// ADR 0102: with a custody provider configured, custody provider makes the agent an account at the provider, named by
+// its ID, before anything is written.
+
+func providerBody(extra string) string {
+	return `{"name":"Held","rules":{"per_purchase":"1.5","daily":"10","allowed_sellers":["seller.test"]` + extra + `},"wallet":{"custody":"provider"}}`
+}
+
+// newProviderEnv is an env whose gateway offers provider custody through a CDP client in front of the fake. The fake,
+// the client and the env share one clock.
+func newProviderEnv(t *testing.T, pool *pgxpool.Pool) (*env, *cdpfake.Fake, *cdp.Client) {
+	t.Helper()
+	clk := clock.NewFake(t0)
+	f, client := cdpfake.Serve(t, clk)
+	client.Timeout = 300 * time.Millisecond
+	return newEnvWith(t, pool, true, clk, nil, func(d *api.Deps) { d.Custody = client }), f, client
+}
+
+func TestCreateAgent_ProviderHeld_StoresAddressAndReference(t *testing.T) {
+	e, f, _ := newProviderEnv(t, dbtest.New(t))
+	_, token := e.signUp("a@example.com")
+	rec, a := e.createAgent(token, "p1", providerBody(`,"confirm":"never"`))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if a.WalletCustody != api.WalletCustodyProvider || a.WalletAddress == "" || a.WalletAddress != f.Address(a.Id.String()) {
+		t.Fatalf("agent %+v: want custody provider and the address of the provider's account named by the agent ID", a.Agent)
+	}
+	if a.Rules.Confirm != api.Never {
+		t.Errorf("confirm %q: a provider-held agent keeps the rules it was given", a.Rules.Confirm)
+	}
+	if n := e.count("select count(*) from agents where id = $1 and wallet_custody = 'provider' and wallet_key_ref = 'cdp:' || wallet_address", a.Id); n != 1 {
+		t.Error("the row does not hold the reference cdp:<address>")
+	}
+	if n := e.count("select count(*) from wallet_keys"); n != 0 {
+		t.Errorf("%d wallet key rows, want none", n)
+	}
+	if err := e.authenticate(a.Key); err != nil {
+		t.Errorf("the agent key does not authenticate: %v", err)
+	}
+}
+
+func TestCreateAgent_ProviderHeld_Duplicate(t *testing.T) {
+	e, f, _ := newProviderEnv(t, dbtest.New(t))
+	_, token := e.signUp("a@example.com")
+	body := providerBody("")
+	first, _ := e.createAgent(token, "same", body)
+	second, _ := e.createAgent(token, "same", body)
+	if first.Code != http.StatusCreated || first.Body.String() != second.Body.String() {
+		t.Fatalf("replies differ:\n%d %s\n%d %s", first.Code, first.Body, second.Code, second.Body)
+	}
+	if n := e.count("select count(*) from agents"); n != 1 || f.Creates() != 1 {
+		t.Errorf("%d agents and %d provider accounts, want 1 and 1", n, f.Creates())
+	}
+}
+
+func TestCreateAgent_ProviderHeld_Concurrent(t *testing.T) {
+	e, f, _ := newProviderEnv(t, dbtest.NewLimited(t, 2))
+	_, token := e.signUp("a@example.com")
+	body := providerBody("")
+	same := burst(t, 20, func(_ int, ctx context.Context) *httptest.ResponseRecorder {
+		return e.callCtx(ctx, http.MethodPost, "/v1/agents", token, "shared", body)
+	})
+	for i, rec := range same {
+		if rec.Code != http.StatusCreated || rec.Body.String() != same[0].Body.String() {
+			t.Errorf("same key, reply %d: %d %s", i, rec.Code, rec.Body)
+		}
+	}
+	if n := e.count("select count(*) from agents"); n != 1 || f.Creates() != 1 {
+		t.Errorf("%d agents and %d provider accounts, want one of each", n, f.Creates())
+	}
+}
+
+func TestCDP_ProviderDown_CreateAgentWritesNothing(t *testing.T) {
+	e, f, _ := newProviderEnv(t, dbtest.New(t))
+	_, token := e.signUp("a@example.com")
+	body := providerBody("")
+	for name, fault := range map[string]func(){
+		"fails":  func() { f.Fail(http.StatusServiceUnavailable) },
+		"stalls": func() { f.Stall(5 * time.Second) },
+	} {
+		before := e.count("select count(*) from agents")
+		fault()
+		rec := e.call(http.MethodPost, "/v1/agents", token, "down-"+name, body)
+		wantError(t, rec, http.StatusBadGateway, "custody_unavailable")
+		if strings.Contains(rec.Body.String(), cdpfake.LeakMarker) {
+			t.Errorf("%s: the reply holds the provider's text", name)
+		}
+		if n := e.count("select count(*) from agents") - before + e.count("select count(*) from wallet_keys"); n != 0 {
+			t.Fatalf("%s: %d rows written", name, n)
+		}
+		f.Fail(0)
+		f.Stall(0)
+		// The failure was not stored under the key: the same request now succeeds.
+		if rec := e.call(http.MethodPost, "/v1/agents", token, "down-"+name, body); rec.Code != http.StatusCreated {
+			t.Errorf("%s: the retry got %d %s", name, rec.Code, rec.Body)
+		}
+	}
+	if n := e.count("select count(*) from agents"); n != 2 {
+		t.Errorf("%d agents after the two retries, want 2", n)
 	}
 }
 

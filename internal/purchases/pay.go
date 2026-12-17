@@ -367,8 +367,13 @@ func (s *Service) agentStopped(ctx context.Context, id, agentID uuid.UUID, amoun
 func (s *Service) signAndPay(ctx context.Context, agent db.Agent, r request, id uuid.UUID, required x402.PaymentRequired, option x402.Requirements) (Result, error) {
 	signed, err := s.chain.SignX402(ctx, wallet.KeyRef(agent.WalletKeyRef), agent.WalletAddress, option, id)
 	if err != nil {
-		if errors.Is(err, wallet.ErrUnsupportedRequirements) {
+		switch {
+		case errors.Is(err, wallet.ErrUnsupportedRequirements):
 			return s.abandon(ctx, id, budget.Decline{Reason: reasons.SellerError})
+		case errors.Is(err, wallet.ErrProviderUnavailable) && ctx.Err() == nil:
+			// The custody provider did not sign: nothing was sent, so a retry is safe (ADR 0102). Its text is fixed.
+			slog.WarnContext(ctx, "pay: the custody provider did not sign", "purchase_id", id, "error", err)
+			return s.abandon(ctx, id, budget.Decline{Reason: reasons.ProcessorUnavailable})
 		}
 		return s.abandonOnFault(ctx, id, err)
 	}

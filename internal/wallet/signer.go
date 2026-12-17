@@ -88,6 +88,11 @@ func (s keySigner) SignHash(_ context.Context, _ string, digest [32]byte) ([]byt
 // signature the owner sent can pay from it (ADR 0099).
 var ErrOwnerSigns = errors.New("wallet: the owner signs for this wallet; the gateway holds no key")
 
+// ErrProviderUnavailable is a custody provider that did not answer, timed out or answered with an error or a malformed
+// reply (ADR 0102). Errors wrapping it carry only the operation and a status code, never the provider's own text; a
+// payment it stops declines with a retryable reason.
+var ErrProviderUnavailable = errors.New("wallet: the custody provider did not answer")
+
 // KeyRef is an agent's stored key reference, or the empty one an owner-held wallet has, which the routing signer refuses.
 func KeyRef(ref *string) string {
 	if ref == nil {

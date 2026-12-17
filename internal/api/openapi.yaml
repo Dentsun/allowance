@@ -280,7 +280,9 @@ paths:
       description: >
         Creates the agent, its rules and its wallet. With no wallet, or custody gateway, the gateway makes a new wallet
         and holds its key. With custody owner the owner's address becomes the agent's wallet: the gateway holds no key
-        for it, every purchase waits for the owner's confirmation and withdrawals are refused. The custody kind never
+        for it, every purchase waits for the owner's confirmation and withdrawals are refused. With custody provider the
+        gateway asks its custody provider for a new account, named by the agent's ID, before anything is written; that
+        account's address becomes the wallet and the provider signs its payments and withdrawals. The custody kind never
         changes. The reply carries the agent key once; it is never shown again.
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -304,8 +306,8 @@ paths:
         '409':
           description: >
             Another agent already uses this wallet address (reason wallet_address_taken), this gateway does not offer
-            the custody kind (reason custody_not_offered), or the Idempotency-Key was used for a different request
-            (reason idempotency_conflict).
+            the custody kind (reason custody_not_offered: custody provider with no custody provider configured), or the
+            Idempotency-Key was used for a different request (reason idempotency_conflict).
           content:
             application/json:
               schema:
@@ -314,6 +316,8 @@ paths:
           $ref: '#/components/responses/RequestTooLarge'
         '422':
           $ref: '#/components/responses/ConfirmMustBeAlways'
+        '502':
+          $ref: '#/components/responses/CustodyUnavailable'
     get:
       operationId: listAgents
       summary: List the owner's agents
@@ -1524,8 +1528,8 @@ components:
       enum: [gateway, owner, provider]
       description: >
         Who holds the wallet's key, fixed when the agent is created. gateway: the gateway holds it and signs. owner: the
-        owner holds it; every purchase waits for a confirmation and withdrawals are refused. provider: a key custody
-        provider holds it (not offered yet).
+        owner holds it; every purchase waits for a confirmation and withdrawals are refused. provider: the gateway's
+        custody provider holds it and signs when the gateway asks.
     WalletInput:
       type: object
       required: [custody]
@@ -1538,7 +1542,8 @@ components:
           description: >
             Required with custody owner and refused with any other kind: the owner's wallet, 0x plus 40 hex digits,
             all lower case, all upper case or with a valid EIP-55 checksum, and not used by any other agent. With custody
-            owner, rules.confirm must be always, or left out (it then defaults to always).
+            owner, rules.confirm must be always, or left out (it then defaults to always). Custody provider needs no
+            address: it asks the configured custody provider for a new account.
     AgentUpdate:
       type: object
       description: At least one field.
@@ -1963,7 +1968,7 @@ components:
             email_taken, agent_closed, idempotency_conflict, precondition_failed, request_too_large, connection_rejected, missing_scope,
             account_not_single, connection_in_use, issuer_unavailable, no_connection, already_connected, not_connected, issuer_conflict, insufficient_funds, task_open, task_not_open, balance_unavailable,
             insufficient_wallet_funds, withdrawals_off, webhooks_off, chain_unavailable, wallet_address_taken, custody_not_offered,
-            confirm_must_be_always, wallet_not_gateway_held, signature_required, signature_not_expected, signature_invalid,
+            custody_unavailable, confirm_must_be_always, wallet_not_gateway_held, signature_required, signature_not_expected, signature_invalid,
             internal_error.
         message:
           type: string
@@ -2062,6 +2067,12 @@ components:
             $ref: '#/components/schemas/Error'
     IssuerUnavailable:
       description: The issuer could not be reached or answered with an error (reason issuer_unavailable). Nothing is saved; repeat the request.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    CustodyUnavailable:
+      description: The custody provider could not be reached or answered with an error (reason custody_unavailable). No agent is written; repeat the request.
       content:
         application/json:
           schema:
