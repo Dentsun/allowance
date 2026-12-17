@@ -1,0 +1,29 @@
+# B28: an agent whose wallet is held by a custody provider (a fake Coinbase CDP, which the sample seller serves when the
+# stack is up with deploy/compose/compose.custody.yml; `make test-e2e` does that). The agent pays the $1.50 NFT with no
+# confirm, as a gateway-held agent does: the provider signed once, for that agent's wallet. The same request again pays
+# nothing more and asks the provider for nothing.
+name: B28
+description: A provider-held wallet pays unattended through the provider, and one request ID signs once
+agents:
+  - id: buyer
+    custody: provider
+    rules: {per_purchase: "1.50", daily: "10.00", allowed_sellers: [seller], confirm: never}
+    fund: "5.00"
+steps:
+  - tool: pay_x402
+    args: {url: "http://seller:8080/nft/1", request_id: b28-1}
+    expect: {status: approved, amount: "1.50", source: wallet, payment_ref: "<txhash>"}
+  - provider: {signs: 1}
+  - tool: get_budget
+    expect:
+      wallet: {available: "3.50", reserved: "0.00"}
+      rules: {spent_today: "1.50"}
+  - tool: pay_x402
+    args: {url: "http://seller:8080/nft/1", request_id: b28-1}
+    times: 2
+    expect: {status: approved, amount: "1.50", source: wallet, payment_ref: "<txhash>"}
+  - provider: {signs: 1}
+  - tool: get_budget
+    expect:
+      wallet: {available: "3.50", reserved: "0.00"}
+      rules: {spent_today: "1.50"}
