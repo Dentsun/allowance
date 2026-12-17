@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -29,8 +30,9 @@ type gateway struct {
 	// webhook is the URL last set; webhookKeys is the Idempotency-Key of every webhook change; none makes a read answer 404.
 	webhook     string
 	webhookKeys []string
-	// purchaseCalls is "verb key" for every confirm and reject request, in order.
+	// purchaseCalls is "verb key" for every confirm and reject request, in order; confirmBodies is each confirm's body.
 	purchaseCalls []string
+	confirmBodies []string
 	// eventsAfter is the after of every events read, in order.
 	eventsAfter []string
 }
@@ -102,11 +104,16 @@ func newGateway(t *testing.T) *gateway {
 	mux.HandleFunc("POST /v1/purchases/{id}/{verb}", func(w http.ResponseWriter, r *http.Request) {
 		g.purchaseCalls = append(g.purchaseCalls, r.PathValue("verb")+" "+r.Header.Get("Idempotency-Key"))
 		if r.PathValue("verb") == "confirm" {
+			body, _ := io.ReadAll(r.Body)
+			g.confirmBodies = append(g.confirmBodies, string(body))
 			w.WriteHeader(http.StatusAccepted)
 			_, _ = w.Write([]byte(strings.Replace(purchase, "STATUS", "reserved", 1)))
 			return
 		}
 		_, _ = w.Write([]byte(strings.Replace(purchase, "STATUS", "declined", 1)))
+	})
+	mux.HandleFunc("GET /v1/purchases/{id}/payment", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"types":{},"primaryType":"TransferWithAuthorization","domain":{"name":"USDC"},"message":{"validBefore":"1800000300"}}`))
 	})
 	mux.HandleFunc("GET /v1/events", func(w http.ResponseWriter, r *http.Request) {
 		g.eventsAfter = append(g.eventsAfter, r.URL.Query().Get("after"))
@@ -199,7 +206,8 @@ func TestPurchase_B25_ConfirmAndReject(t *testing.T) {
 		strings.TrimPrefix(g.purchaseCalls[0], "confirm ") == "" {
 		t.Fatalf("calls %v, want a confirm and a reject, each with a key", g.purchaseCalls)
 	}
-	for _, bad := range [][]string{{"purchase"}, {"purchase", "confirm"}, {"purchase", "bogus", id}, {"purchase", "confirm", "not-a-uuid"}} {
+	for _, bad := range [][]string{{"purchase"}, {"purchase", "confirm"}, {"purchase", "bogus", id}, {"purchase", "confirm", "not-a-uuid"},
+		{"purchase", "confirm", id, "--signature", "0xabc"}, {"purchase", "payment", id, "extra"}, {"purchase", "reject", id, "--valid-before", "1"}} {
 		if _, err := do(g, bad...); err == nil {
 			t.Errorf("%v: want an error", bad)
 		}
@@ -530,4 +538,31 @@ func anyStrings(v any) []string {
 		out = append(out, s)
 	}
 	return out
+}
+
+// P9: the CLI prints the payment an owner-held wallet signs and sends the signature with the confirm.
+func TestPurchase_P9_PaymentPrintsTheTypedData(t *testing.T) {
+	g := newGateway(t)
+	out, err := do(g, "purchase", "payment", "0190a000-0000-7000-8000-0000000000b1")
+	if err != nil || !strings.Contains(out, `"primaryType": "TransferWithAuthorization"`) || !strings.Contains(out, `"validBefore": "1800000300"`) {
+		t.Fatalf("payment: %q, %v; want the typed data, indented", out, err)
+	}
+}
+
+func TestPurchase_P9_ConfirmSendsTheSignature(t *testing.T) {
+	g := newGateway(t)
+	id := "0190a000-0000-7000-8000-0000000000b1"
+	sig := "0x" + strings.Repeat("ab", 65)
+	if out, err := do(g, "purchase", "confirm", id, "--valid-before", "1800000300", "--signature", sig); err != nil || !strings.Contains(out, "is reserved") {
+		t.Fatalf("signed confirm: %q, %v", out, err)
+	}
+	if _, err := do(g, "purchase", "confirm", id); err != nil {
+		t.Fatal(err)
+	}
+	if len(g.confirmBodies) != 2 || g.confirmBodies[0] != `{"signature":"`+sig+`","valid_before":1800000300}` || g.confirmBodies[1] != "" {
+		t.Fatalf("confirm bodies %q, want the signature and then none", g.confirmBodies)
+	}
+	if len(g.purchaseCalls) != 2 || strings.TrimPrefix(g.purchaseCalls[0], "confirm ") == "" {
+		t.Fatalf("calls %v, want each confirm with a key", g.purchaseCalls)
+	}
 }

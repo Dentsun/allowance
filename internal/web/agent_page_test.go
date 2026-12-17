@@ -1211,11 +1211,11 @@ func TestAgentPage_B25_RefusalsReadAsSentences(t *testing.T) {
 	for _, tc := range []struct{ reason, want string }{
 		{"purchase_not_waiting", "no longer waiting"},
 		{"agent_not_active", "frozen, closed or expired"},
-		{"wallet_not_gateway_held", "your own wallet"},
+		{"signature_required", "your own wallet"},
 		{"idempotency_conflict", "already submitted"},
 	} {
 		for _, verb := range []string{"confirm", "reject"} {
-			if verb == "reject" && (tc.reason == "agent_not_active" || tc.reason == "wallet_not_gateway_held") {
+			if verb == "reject" && (tc.reason == "agent_not_active" || tc.reason == "signature_required") {
 				continue // the API never answers a reject with it
 			}
 			g := newAgentRig(t)
@@ -1225,6 +1225,16 @@ func TestAgentPage_B25_RefusalsReadAsSentences(t *testing.T) {
 				t.Errorf("%s refused with %s: want a sentence with %q and no success line: %s", verb, tc.reason, tc.want, body)
 			}
 		}
+	}
+}
+
+// P9: a confirm of an owner-held wallet's payment without a signature names the commands that sign it.
+func TestAgentPage_OwnerHeld_ConfirmWithoutSignatureNamesTheCLI(t *testing.T) {
+	g := newAgentRig(t)
+	g.api.confirmRefusal = "signature_required"
+	body := g.do(http.MethodPost, "/agents/"+agentID+"/purchases/"+waitingID+"/confirm", url.Values{"idem": {"k"}}, g.cookie).Body.String()
+	if !strings.Contains(body, "allowancectl purchase payment") || !strings.Contains(body, "allowancectl purchase confirm") || strings.Contains(body, "Confirmed.") {
+		t.Errorf("want the sentence naming allowancectl purchase payment and confirm: %s", body)
 	}
 }
 

@@ -163,6 +163,19 @@ func (c *Client) ConfirmPurchase(ctx context.Context, id uuid.UUID) (api.Purchas
 	return out, c.do(ctx, http.MethodPost, "/v1/purchases/"+id.String()+"/confirm", nil, &out)
 }
 
+// ConfirmSignedPurchase says yes to a wallet payment from an owner-held wallet, with the owner's signature of the
+// payment PurchasePayment returned.
+func (c *Client) ConfirmSignedPurchase(ctx context.Context, id uuid.UUID, sig api.OwnerSignature) (api.Purchase, error) {
+	var out api.Purchase
+	return out, c.do(ctx, http.MethodPost, "/v1/purchases/"+id.String()+"/confirm", sig, &out)
+}
+
+// PurchasePayment reads the payment an owner-held wallet signs for a waiting purchase, as EIP-712 typed data.
+func (c *Client) PurchasePayment(ctx context.Context, id uuid.UUID) (json.RawMessage, error) {
+	var out json.RawMessage
+	return out, c.do(ctx, http.MethodGet, "/v1/purchases/"+id.String()+"/payment", nil, &out)
+}
+
 // RejectPurchase says no to a purchase that waits for the owner: it is declined and nothing is paid.
 func (c *Client) RejectPurchase(ctx context.Context, id uuid.UUID) (api.Purchase, error) {
 	var out api.Purchase

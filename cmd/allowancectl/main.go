@@ -3,9 +3,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -38,6 +40,8 @@ const usage = `usage: allowancectl <command>
   agent withdraw <id> <to-address> <amount> [--key K]   withdraw USDC from the agent's wallet
   agent withdrawals <id>
   purchase confirm <id> | reject <id>        answer a purchase that waits for you
+  purchase payment <id>                      print the payment your own wallet signs (an owner-held wallet)
+  purchase confirm <id> --valid-before N --signature 0x...   confirm it with your wallet's signature
   webhook set <url>                          send purchase events to this URL; the signing secret is shown once
   webhook show | remove
   events list [--after N]                    purchase events numbered above N (default 0), oldest first
@@ -92,7 +96,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, out io.
 			return err
 		}
 		return listEvents(ctx, c, args[2:], out)
-	case args[0] == "purchase" && len(args) == 3:
+	case args[0] == "purchase" && len(args) >= 3:
 		if err := c.Login(ctx, email, password); err != nil {
 			return err
 		}
@@ -106,17 +110,44 @@ func run(ctx context.Context, args []string, getenv func(string) string, out io.
 	return errors.New(usage)
 }
 
+// purchaseCommand answers a waiting purchase, or prints the payment an owner-held wallet signs for it. A confirm takes
+// --valid-before and --signature together, for an owner-held wallet's payment (ADR 0100), or neither.
 func purchaseCommand(ctx context.Context, c *ownerclient.Client, args []string, out io.Writer) error {
-	verb, arg := args[0], args[1] //nolint:gosec // run passes exactly two arguments
+	verb, arg := args[0], args[1] //nolint:gosec // run passes at least two arguments
+	fs := flag.NewFlagSet("purchase "+verb, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	validBefore := fs.Int64("valid-before", 0, "the validBefore the payment was signed with")
+	signature := fs.String("signature", "", "your wallet's signature of the payment, 0x and 130 hex digits")
+	if err := fs.Parse(args[2:]); err != nil || fs.NArg() != 0 {
+		return errors.New(usage)
+	}
+	flags := 0
+	fs.Visit(func(*flag.Flag) { flags++ })
+	if (verb != "confirm" && flags != 0) || flags == 1 {
+		return errors.New(usage)
+	}
 	id, err := uuid.Parse(arg)
 	if err != nil {
 		return err
 	}
 	var p api.Purchase
-	switch verb {
-	case "confirm":
+	switch {
+	case verb == "payment":
+		raw, err := c.PurchasePayment(ctx, id)
+		if err != nil {
+			return err
+		}
+		var pretty bytes.Buffer
+		if err := json.Indent(&pretty, raw, "", "  "); err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintln(out, pretty.String())
+		return nil
+	case verb == "confirm" && flags == 2:
+		p, err = c.ConfirmSignedPurchase(ctx, id, api.OwnerSignature{ValidBefore: *validBefore, Signature: *signature})
+	case verb == "confirm":
 		p, err = c.ConfirmPurchase(ctx, id)
-	case "reject":
+	case verb == "reject":
 		p, err = c.RejectPurchase(ctx, id)
 	default:
 		return errors.New(usage)
